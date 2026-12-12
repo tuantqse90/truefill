@@ -9,6 +9,9 @@ much of the profit survives a real fill, then run it on paper against live price
 
 ![The Chart: markets, candles with a bot's trades, the venue's live order book](docs/img/chart.jpg)
 
+**[Watch the tour](https://github.com/tuantqse90/truefill/releases/tag/tour-2026-12-12)**: every screen in 8 minutes,
+no voice, captions in English or Vietnamese.
+
 ## Contents
 
 - [What it does](#what-it-does)
