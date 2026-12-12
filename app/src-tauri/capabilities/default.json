@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "The window may start dragging itself and nothing else: every other thing goes through the rpc command.",
+  "windows": ["main"],
+  "permissions": ["core:window:allow-start-dragging", "core:event:default"]
+}

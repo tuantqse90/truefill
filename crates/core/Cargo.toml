@@ -1,0 +1,11 @@
+[package]
+name = "truefill-core"
+description = "Truefill's maths: series, 140 indicators, rules, the bar engine and its statistics. No I/O."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "Apache-2.0"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true

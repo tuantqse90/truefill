@@ -1,0 +1,550 @@
+//! `test.*`: run a bot on past bars and say what happened.
+//!
+//! A test is three runs of the same bot: the whole range, the stretch the person tuned on (`search`) and the last
+//! days kept unseen. The bot runs in a Python process; the figures around the runs (holding the coin instead,
+//! months, where the money went, the four checks) are computed here. So is everything the Test screens show next
+//! to a run: the bars and open profit Replay plays (`replay`), the grid of Optimise with its best and its honest
+//! cell (`optimise`, kept as `optimise/<bot>.json`), two saved tests side by side (`compare`), a report as a file
+//! (`export`).
+
+use std::collections::HashMap;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use serde_json::{json, Map, Value};
+use truefill_core::Data;
+
+use crate::ctx::{bad, failed, flag, int_or, missing, now_ms, num_or, safe_name, str_of, write_atomic, Fail, Host, Key, Res};
+
+/// Everything this area writes (saved tests and their list, a finished search, an export) goes through here one at
+/// a time: a screen may ask twice at once, and two writers of one file would trip over each other.
+static WRITES: Mutex<()> = Mutex::new(());
+
+const DAY: f64 = 86_400_000.0;
+
+pub fn call(h: &Arc<Host>, verb: &str, a: &Value) -> Res {
+    match verb {
+        "run" => { let s = Setup::read(h, a)?; run(h, &s, Duration::from_secs(30), None, &mut |_| {}) }
+        "start" => start(h, a),
+        "optimise" => optimise(h, a),
+        "optimised" => { let stem = safe_name(str_of(a, "file")?, ".py")?; Ok(h.read::<Value>(&format!("optimise/{}.json", stem.trim_end_matches(".py"))).unwrap_or(Value::Null)) }
+        "replay" => replay(h, a),
+        "compare" => compare(h, a),
+        "export" => export(h, a),
+        "get" => saved(h, &a["id"]),
+        "list" => Ok(list(h, a["file"].as_str())),
+        "delete" => { let _one = WRITES.lock().unwrap_or_else(|e| e.into_inner()); let id = safe_name(str_of(a, "id")?, "")?; let _ = std::fs::remove_file(h.path(&format!("tests/{id}.json"))); index_drop(h, &id)?; Ok(list(h, None)) }
+        _ => super::unknown("test", verb),
+    }
+}
+
+/// Everything that decides a test's result.
+pub struct Setup {
+    pub file: String,
+    pub path: String,
+    pub class: Option<String>,
+    pub key: Key,
+    pub params: Value,
+    pub cap: f64,
+    pub fee: f64,
+    /// Every order is this many times what the bot asked for; funding charged or left out.
+    pub lev: f64,
+    pub funding: bool,
+    /// First bar traded, bar after the last, first unseen bar.
+    pub i0: usize,
+    pub i1: usize,
+    pub split: usize,
+    pub save: bool,
+}
+
+impl Setup {
+    pub fn read(h: &Arc<Host>, a: &Value) -> Result<(Setup, Arc<Data>), Fail> {
+        let file = safe_name(str_of(a, "file")?, ".py")?;
+        let path = super::bots::path(h, &file)?;
+        if !path.exists() { return Err(missing(format!("there is no bot file {file}"))); }
+        // no market given: the bot's own
+        let (key, d) = if a["market"].is_object() { h.market(a)? } else { h.market(&json!({ "market": super::bots::market_of(h, &file) }))? };
+        let set = super::app::settings(h);
+        let step = step_of(&key, &d);
+        let warm = int_or(a, "warm", 300).min(d.n.saturating_sub(2)).max(2);
+        // the range: bar numbers (`i0`, `i1`) or times (`from`, `to`), else everything after the warm-up
+        let at = |t: i64| d.t.partition_point(|x| *x < t);
+        let i0 = a["i0"].as_u64().map(|x| x as usize).or_else(|| a["from"].as_i64().map(at)).unwrap_or(warm).clamp(2.min(d.n), d.n);
+        // a bar that has not closed is not history yet (a download may have stored it half made): no test trades it
+        let end = d.t.partition_point(|x| x.saturating_add(step) <= now_ms()).max(i0);
+        let i1 = a["i1"].as_u64().map(|x| x as usize).or_else(|| a["to"].as_i64().map(|t| at(t + 1))).unwrap_or(end).clamp(i0, end);
+        if i1 <= i0 + 1 { return Err(bad("the range holds no bars to trade")); }
+        let days = num_or(a, "unseen_days", set["unseen_days"].as_f64().unwrap_or(100.0)).max(0.0);
+        let unseen = ((days * DAY) / step as f64).round() as usize;
+        // the unseen stretch is never more than half the range, and none at all on a range too short to split
+        let split = if unseen == 0 || i1 - i0 < 40 { i1 } else { i1 - unseen.min((i1 - i0) / 2) };
+        let fee = a["fee"].as_f64().or_else(|| set["fees"][&key.venue].as_f64()).unwrap_or(0.00028);
+        let lev = lev_of(a, &set)?;
+        Ok((Setup { path: path.display().to_string(), file, class: a["name"].as_str().map(String::from), key, params: if a["params"].is_object() { a["params"].clone() } else { json!({}) },
+            cap: num_or(a, "cap", set["cash"].as_f64().unwrap_or(10_000.0)), fee, lev, funding: a["funding"].as_bool().unwrap_or(true), i0, i1, split, save: flag(a, "save") }, d))
+    }
+}
+
+/// The most a test's orders are multiplied by.
+pub const LEV_MOST: f64 = 100.0;
+
+/// The leverage asked for, else the one new tests start with.
+pub fn lev_of(a: &Value, set: &Value) -> Result<f64, Fail> {
+    let lev = num_or(a, "lev", set["lev"].as_f64().unwrap_or(1.0));
+    if !(lev >= 1.0 && lev <= LEV_MOST) { return Err(bad(format!("Leverage is between 1x and {LEV_MOST:.0}x."))); }
+    Ok(lev)
+}
+
+/// Milliseconds one bar lasts.
+fn step_of(key: &Key, d: &Data) -> i64 {
+    truefill_data::step_ms(&key.tf).unwrap_or_else(|| d.t.get(1).copied().unwrap_or(3_600_000) - d.t.first().copied().unwrap_or(0)).max(1)
+}
+
+fn one(h: &Arc<Host>, s: &Setup, data: &str, i0: usize, i1: usize, limit: Duration, cancel: Option<&AtomicBool>, on_event: &mut dyn FnMut(&Value)) -> Result<Value, Fail> {
+    h.workers.call(&json!({ "cmd": "test", "file": s.path, "data": data, "params": s.params, "i0": i0, "i1": i1, "cap": s.cap, "fee": s.fee, "lev": s.lev, "funding": s.funding, "name": s.class }), limit, cancel, on_event)
+}
+
+/// A bot's own mistake, or its process running out of time, as the answer the Code screen shows.
+fn trouble(file: &str, e: Fail) -> Value {
+    json!({ "error": { "type": match e.code { "timeout" => "Timeout", "cancelled" => "Stopped", "python" => "Python", _ => "Error" }, "message": e.message, "file": file, "line": null, "function": null, "text": "", "trace": [] }, "printed": e.detail })
+}
+
+fn brief(r: &Value) -> Value {
+    json!({ "net": r["net"], "n": r["n"], "dd": r["dd"], "win": r["win"], "pf": r["pf"], "sharpe": r["sharpe"], "fees": r["fees"], "fund": r["fund"] })
+}
+
+/// The numbers of a bot (its `Param`s) with the range each may take: `{name, value, lo, hi, step, percent, whole,
+/// line, col, end}`. With `used` (the values one run had) `value` is the run's and `saved` the file's.
+fn numbers(h: &Arc<Host>, file: &str, class: &Value, used: Option<&Value>) -> Value {
+    let about = super::bots::describe(h, file).unwrap_or(Value::Null);
+    let bots = about["bots"].as_array().cloned().unwrap_or_default();
+    let Some(c) = bots.iter().find(|b| b["name"] == *class).or(bots.first()) else { return json!([]) };
+    Value::Array(c["params"].as_array().map(|ps| ps.iter().map(|p| {
+        let mut p = p.clone();
+        p["saved"] = p["value"].clone();
+        if let Some(v) = used.map(|u| &u[p["name"].as_str().unwrap_or("")]).filter(|v| !v.is_null()) { p["value"] = v.clone(); }
+        p
+    }).collect()).unwrap_or_default())
+}
+
+fn rounded(v: &Value, k: f64) -> Value {
+    Value::Array(v.as_array().map(|a| a.iter().map(|x| x.as_f64().map(|f| json!((f * k).round() / k)).unwrap_or(Value::Null)).collect()).unwrap_or_default())
+}
+
+/// Run the test. A mistake in the bot is an answer (`{error: {type, message, line, …}}`), not a failure.
+pub fn run(h: &Arc<Host>, (s, d): &(Setup, Arc<Data>), limit: Duration, cancel: Option<&AtomicBool>, on_event: &mut dyn FnMut(&Value)) -> Res {
+    let data = h.dataset(&s.key)?.display().to_string();
+    let all = match one(h, s, &data, s.i0, s.i1, limit, cancel, on_event) {
+        Ok(a) if a["ok"] == true => a,
+        Ok(a) => return Ok(json!({ "error": a["error"], "printed": a["printed"], "file": s.file })),
+        Err(e) if e.code == "cancelled" => return Err(e),
+        Err(e) => { let mut t = trouble(&s.path, e); t["file"] = json!(s.file); return Ok(t); }
+    };
+    let r = &all["result"];
+    let part = |i0: usize, i1: usize| -> Value {
+        if i1 <= i0 + 1 { return Value::Null; }
+        match one(h, s, &data, i0, i1, limit, cancel, &mut |_| {}) { Ok(a) if a["ok"] == true => brief(&a["result"]), _ => Value::Null }
+    };
+    let (search, unseen) = if s.split < s.i1 { (part(s.i0, s.split), part(s.split, s.i1)) } else { (Value::Null, Value::Null) };
+    let f = |k: &str| r[k].as_f64().unwrap_or(0.0);
+    let (net, n) = (f("net"), r["n"].as_u64().unwrap_or(0));
+
+    // holding the coin instead, from the same bar with the same money
+    let c0 = d.c[s.i0];
+    let hold: Vec<f64> = (s.i0..s.i1).map(|i| s.cap * d.c[i] / c0).collect();
+    let hold_net = hold.last().copied().unwrap_or(s.cap) - s.cap;
+
+    // equity by calendar month (UTC): where it stood when the month began and when it ended
+    let eq: Vec<f64> = r["eq"].as_array().map(|a| a.iter().map(|x| x.as_f64().unwrap_or(f64::NAN)).collect()).unwrap_or_default();
+    let (mut months, mut prev, mut pm): (Vec<Value>, f64, i64) = (Vec::new(), s.cap, -1);
+    let mut cur: Option<(i64, f64, f64)> = None;
+    for (k, e) in eq.iter().enumerate() {
+        let t = d.t[s.i0 + k];
+        let m = month_of(t);
+        if m != pm { if let Some((t0, a, z)) = cur.take() { months.push(json!({ "t": t0, "start": a, "end": z, "ret": z / a - 1.0 })); } cur = Some((t, prev, prev)); pm = m; }
+        if let Some(c) = cur.as_mut() { c.2 = *e; }
+        prev = *e;
+    }
+    if let Some((t0, a, z)) = cur { months.push(json!({ "t": t0, "start": a, "end": z, "ret": z / a - 1.0 })); }
+
+    // longs and shorts apart
+    let empty = Vec::new();
+    let trades = r["trades"].as_array().unwrap_or(&empty);
+    let side = |sgn: i64| -> Value {
+        let l: Vec<f64> = trades.iter().filter(|t| t["side"].as_i64() == Some(sgn)).map(|t| t["net"].as_f64().unwrap_or(0.0)).collect();
+        let sum: f64 = l.iter().sum();
+        json!({ "n": l.len(), "win": l.iter().filter(|x| **x > 0.0).count() as f64 / l.len().max(1) as f64, "avg": sum / l.len().max(1) as f64, "net": sum })
+    };
+
+    // can you trust it: profit on the unseen days, better than holding, enough trades, and (once checked) true fill
+    let un = unseen["net"].as_f64();
+    let fill = h.read::<Value>(&format!("fills/{}.json", s.file.trim_end_matches(".py"))).filter(|v| (v["params"] == s.params || v["params"] == r["params"]) && v["market"] == json!(s.key));
+    let mut checks = vec![
+        json!({ "key": "unseen", "label": "Profit on unseen days", "ok": un.map(|x| x > 0.0), "value": un }),
+        json!({ "key": "hold", "label": format!("Beats holding {}", s.key.symbol), "ok": net > hold_net, "value": hold_net }),
+        json!({ "key": "trades", "label": "Enough trades", "ok": n >= 30, "value": n }),
+    ];
+    checks.push(match &fill { Some(v) => json!({ "key": "fill", "label": "Keeps half at true fill", "ok": v["kept"].as_f64().map(|k| k >= 0.5), "value": v["kept"] }), None => json!({ "key": "fill", "label": "Keeps half at true fill", "ok": null, "value": null }) });
+    // a check that has not been made is not a pass: the score is out of all four
+    let score = checks.iter().filter(|c| c["ok"] == true).count();
+
+    // how long each stretch is: its bars times the length of one bar
+    let step = step_of(&s.key, d);
+    let days = |a: usize, b: usize| b.saturating_sub(a) as f64 * step as f64 / DAY;
+
+    let mut out = json!({
+        "bot": { "file": s.file, "name": r["bot"] }, "market": s.key, "params": r["params"], "numbers": numbers(h, &s.file, &r["bot"], Some(&r["params"])), "cap": s.cap, "fee": s.fee,
+        "lev": s.lev, "funding": s.funding,
+        "i0": s.i0, "i1": s.i1, "split": s.split, "t0": d.t[s.i0], "t1": d.t[s.i1 - 1], "t_split": d.t.get(s.split).copied(), "step": step,
+        "days": days(s.i0, s.i1), "span": { "all": days(s.i0, s.i1), "search": days(s.i0, s.split), "unseen": days(s.split, s.i1) },
+        "data": { "bars": d.n, "first": d.t[0], "last": d.t[d.n - 1] }, "times": &d.t[s.i0..s.i1],
+        "all": r, "ret": net / s.cap, "search": search, "unseen": unseen, "hold": hold.iter().map(|x| (x * 100.0).round() / 100.0).collect::<Vec<_>>(), "hold_net": hold_net, "months": months,
+        "money": { "gross": net + f("fees") + f("fund"), "fees": f("fees"), "fund": f("fund"), "net": net },
+        "sides": { "long": side(1), "short": side(-1) }, "checks": checks, "score": score, "of": checks.len(),
+        "log": r["log"], "printed": all["printed"], "t": now_ms(),
+    });
+    // the curves are for drawing: cents and millionths are enough, and a saved test stays small
+    let (e2, d2) = (rounded(&r["eq"], 100.0), rounded(&r["dn"], 1e6));
+    if let Some(o) = out["all"].as_object_mut() { o.remove("log"); o.remove("params"); o.remove("bot"); o.insert("eq".into(), e2); o.insert("dn".into(), d2); }
+    if s.save {
+        // one save at a time: two at once would both read the list of tests before either wrote it
+        let _one = WRITES.lock().unwrap_or_else(|e| e.into_inner());
+        // the same bot, numbers, market and range tested again is the same test: it keeps its id
+        let sig = sig_of(s, d, r, &out["numbers"]);
+        let id = index(h).iter().find(|t| t["sig"] == sig.as_str()).and_then(|t| t["id"].as_str().map(String::from)).unwrap_or_else(|| h.id());
+        out["id"] = json!(id);
+        out["sig"] = json!(sig);
+        h.write(&format!("tests/{id}.json"), &out)?;
+        index_add(h, &out)?;
+    }
+    Ok(out)
+}
+
+/// What decides a result, as one short string: the bot's code, its numbers, the market, the range, the money.
+fn sig_of(s: &Setup, d: &Data, r: &Value, numbers: &Value) -> String {
+    let mut x: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut eat = |b: &[u8]| for c in b { x ^= *c as u64; x = x.wrapping_mul(0x0000_0100_0000_01b3); };
+    // the code with its numbers blanked: 15 / 140 written in the file and 15 / 140 tried from the Report are one test
+    let code = std::fs::read(&s.path).unwrap_or_default();
+    let mut lines: Vec<Vec<u8>> = code.split(|c| *c == b'\n').map(|l| l.to_vec()).collect();
+    let mut spans: Vec<(usize, usize, usize)> = numbers.as_array().map(|n| n.iter().filter_map(|p| Some((p["line"].as_u64()? as usize, p["col"].as_u64()? as usize, p["end"].as_u64()? as usize))).collect()).unwrap_or_default();
+    spans.sort_by(|a, b| b.cmp(a));
+    for (line, col, end) in spans { if let Some(l) = lines.get_mut(line.wrapping_sub(1)) { if col <= end && end <= l.len() { l.splice(col..end, *b"_"); } } }
+    for l in &lines { eat(l); eat(b"\n"); }
+    eat(format!("|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}", s.key.id(), r["bot"], r["params"], s.cap, s.fee, s.i0, s.i1, s.split, d.n, d.t[s.i0], d.c[s.i1 - 1]).as_bytes());
+    // a test at 1x with funding keeps the id it had before these two existed
+    if s.lev != 1.0 || !s.funding { eat(format!("|{}|{}", s.lev, s.funding).as_bytes()); }
+    format!("{x:016x}")
+}
+
+/// Year, month (1 to 12), day, hour, minute of a time, UTC (civil-from-days, Howard Hinnant).
+pub fn civil(t: i64) -> (i64, i64, i64, i64, i64) {
+    let z = t.div_euclid(86_400_000) + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
+    let ms = t.rem_euclid(86_400_000);
+    (y, m, day, ms / 3_600_000, ms / 60_000 % 60)
+}
+
+/// Months since 1970.
+fn month_of(t: i64) -> i64 { let (y, m, ..) = civil(t); y * 12 + m - 1 }
+
+/// The same test as a job, for long histories: the Running screen watches it and can stop it. The result is saved.
+fn start(h: &Arc<Host>, a: &Value) -> Res {
+    let mut a = a.clone();
+    a["save"] = json!(true);
+    let s = Setup::read(h, &a)?;
+    let about = json!({ "file": s.0.file, "market": s.0.key, "bars": s.0.i1 - s.0.i0 });
+    let id = h.jobs.start(h, "test", about, move |h, job| {
+        let (total, began) = (s.0.i1 - s.0.i0, now_ms());
+        let r = run(h, &s, Duration::from_secs(1800), Some(&job.cancel), &mut |e| { job.progress(json!({ "done": e["done"], "total": total, "equity": e["equity"], "trades": e["trades"], "t": e["t"] })); })?;
+        if !job.cancelled() {
+            let name = r["bot"]["name"].as_str().map(String::from).unwrap_or_else(|| s.0.file.trim_end_matches(".py").to_string());
+            let link = format!("bot/{}/report", s.0.file);
+            match (r["error"].is_null(), r["all"]["net"].as_f64()) {
+                (true, Some(net)) => super::tell::done(h, began, format!("{name}: the test is done"), format!("{} in {} trades", super::paper::run::usd0(net), r["all"]["n"].as_u64().unwrap_or(0)), link, Some(if net >= 0.0 { "up" } else { "dn" })),
+                _ => super::tell::done(h, began, format!("{name}: the test stopped"), r["error"]["message"].as_str().unwrap_or("The bot made a mistake").to_string(), link, Some("dn")),
+            }
+        }
+        Ok(json!({ "id": r["id"], "error": r["error"], "net": r["all"]["net"], "n": r["all"]["n"] }))
+    });
+    Ok(json!({ "job": id }))
+}
+
+/// Values of one parameter to try: a list, or `{from, to, step}`.
+fn values(v: &Value) -> Result<Vec<Value>, Fail> {
+    if let Some(a) = v.as_array() { return Ok(a.clone()); }
+    let (a, z, s) = (num_or(v, "from", f64::NAN), num_or(v, "to", f64::NAN), num_or(v, "step", f64::NAN));
+    if !(s > 0.0) || !(z >= a) { return Err(bad("a range is {from, to, step}")); }
+    let n = ((z - a) / s + 1e-9).floor() as usize + 1;
+    if n > 400 { return Err(bad("a range is at most 400 values")); }
+    Ok((0..n).map(|k| { let x = a + k as f64 * s; if x.fract().abs() < 1e-9 && s.fract() == 0.0 && a.fract() == 0.0 { json!(x.round() as i64) } else { json!((x * 1e9).round() / 1e9) } }).collect())
+}
+
+/// Try every combination of `grid` on the search stretch, then run each on the unseen days too: a job.
+/// Result: `{keys, values, rows: [{params, search: {net, n, dd, …}, unseen: {…}}], best, honest, both, top, days}`.
+/// `best` is the row that earned most in the search; `honest` the one that earned on both stretches and whose
+/// weaker stretch (profit a day) is the strongest; `both` how many rows earned on both; `top` the nine best of the
+/// search; `asked` the grid as it was asked (to fill the form again). `order` names the parameters in the order
+/// their axes are wanted. A finished run is kept as `optimise/<bot>.json` (`test.optimised` reads it); a stopped
+/// one keeps nothing.
+fn optimise(h: &Arc<Host>, a: &Value) -> Res {
+    let s = Setup::read(h, a)?;
+    let grid = a["grid"].as_object().ok_or_else(|| bad("grid is {parameter: values}"))?;
+    // the axes in the order the person chose them (`order`), else by name
+    let mut keys: Vec<String> = grid.keys().cloned().collect();
+    if let Some(order) = a["order"].as_array() { keys.sort_by_key(|k| order.iter().position(|o| o.as_str() == Some(k.as_str())).unwrap_or(usize::MAX)); }
+    let vals: Vec<Vec<Value>> = keys.iter().map(|k| values(&grid[k])).collect::<Result<_, _>>()?;
+    let asked = a["grid"].clone();
+    let cells: usize = vals.iter().map(|v| v.len()).product();
+    if cells == 0 || cells > 20_000 { return Err(bad("an optimise run is 1 to 20,000 combinations")); }
+    let about = json!({ "file": s.0.file, "market": s.0.key, "cells": cells, "keys": keys });
+    let id = h.jobs.start(h, "optimise", about, move |h, job| {
+        let (s, d) = &s;
+        let began = now_ms();
+        let data = h.dataset(&s.key)?.display().to_string();
+        let grid: Map<String, Value> = keys.iter().cloned().zip(vals.iter().map(|v| Value::Array(v.clone()))).collect();
+        let two = s.split < s.i1;
+        let total = if two { cells * 2 } else { cells };
+        job.progress(json!({ "done": 0, "total": total }));
+        let ask = |i0: usize, i1: usize, base: usize, job: &crate::jobs::Run| -> Result<Vec<Value>, Fail> {
+            let cmd = json!({ "cmd": "optimise", "file": s.path, "data": data, "grid": grid, "fixed": s.params, "i0": i0, "i1": i1, "cap": s.cap, "fee": s.fee, "lev": s.lev, "funding": s.funding, "name": s.class });
+            let a = h.workers.call(&cmd, Duration::from_secs(3600), Some(&job.cancel), &mut |e| { job.progress(json!({ "done": base + e["done"].as_u64().unwrap_or(0) as usize * cells / 100, "total": total })); })?;
+            if a["ok"] != true { return Err(Fail::new("bot", a["error"]["message"].as_str().unwrap_or("the bot failed").to_string()).with(a["error"].clone())); }
+            Ok(a["result"]["rows"].as_array().cloned().unwrap_or_default())
+        };
+        let search = ask(s.i0, s.split, 0, job)?;
+        let unseen = if two { ask(s.split, s.i1, cells, job)? } else { Vec::new() };
+        if job.cancelled() { return Err(Fail::new("cancelled", "Stopped")); }
+        let rows: Vec<Value> = search.iter().enumerate().map(|(k, r)| json!({ "params": r["params"], "search": brief(r), "unseen": unseen.get(k).map(brief) })).collect();
+        let net = |r: &Value, k: &str| r[k]["net"].as_f64();
+        let best = rows.iter().enumerate().max_by(|a, b| net(a.1, "search").unwrap_or(f64::MIN).total_cmp(&net(b.1, "search").unwrap_or(f64::MIN))).map(|(k, _)| k);
+        let step = step_of(&s.key, d);
+        let (ds, du) = ((s.split - s.i0) as f64 * step as f64 / DAY, (s.i1 - s.split) as f64 * step as f64 / DAY);
+        let good = |r: &Value| -> Option<f64> { let (a, b) = (net(r, "search")?, net(r, "unseen")?); if a > 0.0 && b > 0.0 && ds > 0.0 && du > 0.0 { Some((a / ds).min(b / du)) } else { None } };
+        let both = rows.iter().filter(|r| good(r).is_some()).count();
+        let honest = rows.iter().enumerate().filter_map(|(k, r)| good(r).map(|g| (k, g))).max_by(|a, b| a.1.total_cmp(&b.1)).map(|x| x.0);
+        let mut top: Vec<usize> = (0..rows.len()).collect();
+        top.sort_by(|a, b| net(&rows[*b], "search").unwrap_or(f64::MIN).total_cmp(&net(&rows[*a], "search").unwrap_or(f64::MIN)));
+        top.truncate(9);
+        let out = json!({ "keys": keys, "values": vals, "rows": rows, "best": best, "honest": honest, "both": both, "top": top, "cells": cells, "days": { "search": ds, "unseen": du },
+            "i0": s.i0, "split": s.split, "i1": s.i1, "t0": d.t[s.i0], "t1": d.t[s.i1 - 1], "market": s.key, "file": s.file, "fixed": s.params, "cap": s.cap, "fee": s.fee, "lev": s.lev, "funding": s.funding,
+            "numbers": numbers(h, &s.file, &json!(s.class), None), "asked": asked, "t": now_ms() });
+        { let _one = WRITES.lock().unwrap_or_else(|e| e.into_inner()); h.write(&format!("optimise/{}.json", s.file.trim_end_matches(".py")), &out)?; }
+        super::tell::done(h, began, format!("{}: the optimise run is done", s.class.as_deref().unwrap_or(s.file.trim_end_matches(".py"))),
+            format!("{cells} combinations, {both} earned on both stretches"), format!("bot/{}/optimise", s.file), None);
+        Ok(out)
+    });
+    Ok(json!({ "job": id }))
+}
+
+fn saved(h: &Host, id: &Value) -> Res {
+    let id = safe_name(id.as_str().ok_or_else(|| bad("say which test"))?, "")?;
+    h.read::<Value>(&format!("tests/{id}.json")).ok_or_else(|| missing("that test is gone"))
+}
+
+/// What Replay plays: one test (`test` = a saved one's id, else the bot as its file is now, run once), the bars it
+/// ran on with some before them, the profit of the open position at every close, and the lines of the indicators
+/// the bot's file defines itself. Bars are numbered as the test numbered them: `bars.from` is the number of the
+/// first one sent, so a trade's `i` is `bars.t[i - bars.from]`.
+fn replay(h: &Arc<Host>, a: &Value) -> Res {
+    let mut test = if a["test"].is_string() { saved(h, &a["test"])? } else { let s = Setup::read(h, a)?; run(h, &s, Duration::from_secs(30), None, &mut |_| {})? };
+    if !test["error"].is_null() { return Ok(test); }
+    let key: Key = serde_json::from_value(test["market"].clone()).map_err(|_| failed("this test does not say which market it ran on"))?;
+    let d = h.data(&key)?;
+    let (i0, i1) = (test["i0"].as_u64().unwrap_or(0) as usize, test["i1"].as_u64().unwrap_or(0) as usize);
+    let (t0, t1) = (test["t0"].as_i64().unwrap_or(0), test["t1"].as_i64().unwrap_or(0));
+    // where the test's first bar is among the bars held today (more history may have arrived since it ran)
+    let at = d.t.partition_point(|x| *x < t0);
+    if i1 <= i0 || at + (i1 - i0) > d.n || d.t[at] != t0 || d.t[at + (i1 - i0) - 1] != t1 {
+        return Err(Fail::new("stale", "The bars of this market changed since this test ran. Run the test again."));
+    }
+    let (lo, hi) = (at.saturating_sub(240), at + (i1 - i0));
+    let shift = at as i64 - i0 as i64;
+
+    let empty = Vec::new();
+    let mut open = vec![0.0; i1 - i0];
+    for t in test["all"]["trades"].as_array().unwrap_or(&empty) {
+        let (i, j) = (t["i"].as_u64().unwrap_or(0) as usize, t["j"].as_u64().unwrap_or(0) as usize);
+        let (side, q, inp) = (t["side"].as_f64().unwrap_or(0.0), t["q"].as_f64().unwrap_or(0.0), t["inp"].as_f64().unwrap_or(0.0));
+        for k in i.max(i0)..j.min(i1) { open[k - i0] = ((side * q * (d.c[(k as i64 + shift) as usize] - inp)) * 100.0).round() / 100.0; }
+    }
+
+    // the indicators the bot's file defines itself, computed by the bot's own process
+    let (mut plots, mut failed_plots) = (Vec::new(), Vec::new());
+    let file = test["bot"]["file"].as_str().unwrap_or("").to_string();
+    if let Some(p) = super::bots::path(h, &file).ok().filter(|p| p.exists()) {
+        let about = super::bots::describe(h, &file).unwrap_or(Value::Null);
+        let inds = about["indicators"].as_array().cloned().unwrap_or_default();
+        let data = if inds.is_empty() { String::new() } else { h.dataset(&key)?.display().to_string() };
+        for ind in &inds {
+            let name = ind["name"].as_str().unwrap_or("");
+            match h.workers.call(&json!({ "cmd": "draw", "file": p.display().to_string(), "data": data, "params": {}, "name": name }), Duration::from_secs(10), None, &mut |_| {}) {
+                Ok(v) if v["ok"] == true => {
+                    let r = &v["result"];
+                    let cut = |y: &Value| -> Value { y.as_array().map(|y| json!(y[lo.min(y.len())..hi.min(y.len())])).unwrap_or_else(|| json!([])) };
+                    plots.push(json!({ "name": r["name"], "pane": r["pane"], "levels": r["levels"],
+                        "lines": r["lines"].as_array().map(|ls| ls.iter().map(|l| json!({ "name": l["name"], "y": cut(&l["y"]) })).collect::<Vec<_>>()).unwrap_or_default(),
+                        "marks": r["marks"].as_array().map(|m| m.iter().filter_map(|x| x.as_i64()).filter(|x| *x >= lo as i64 && *x < hi as i64).map(|x| x - shift).collect::<Vec<_>>()).unwrap_or_default() }));
+                }
+                Ok(v) => failed_plots.push(json!({ "name": name, "message": v["error"]["message"] })),
+                Err(e) => failed_plots.push(json!({ "name": name, "message": e.message })),
+            }
+        }
+    }
+
+    if let Some(o) = test.as_object_mut() { for k in ["hold", "months", "times", "log", "printed"] { o.remove(k); } }
+    if let Some(o) = test["all"].as_object_mut() { o.remove("dn"); }
+    let cut = |s: &[f64]| s[lo..hi].to_vec();
+    Ok(json!({ "test": test, "bars": { "from": lo as i64 - shift, "t": &d.t[lo..hi], "o": cut(&d.o), "h": cut(&d.h), "l": cut(&d.l), "c": cut(&d.c) },
+        "open": open, "plots": plots, "plot_errors": failed_plots, "step": step_of(&key, &d) }))
+}
+
+/// Two saved tests side by side: both (with their equity lines), the figures row by row with which one is better,
+/// and the numbers that differ between them.
+fn compare(h: &Arc<Host>, a: &Value) -> Res {
+    let (mut x, mut y) = (saved(h, &a["a"])?, saved(h, &a["b"])?);
+    // a row: its key, where the figure is, and whether more of it is better (1), less (-1) or neither (0)
+    let rows: [(&str, &[&str], i32); 8] = [("search", &["search", "net"], 1), ("unseen", &["unseen", "net"], 1), ("dd", &["all", "dd"], -1), ("sharpe", &["all", "sharpe"], 1),
+        ("pf", &["all", "pf"], 1), ("n", &["all", "n"], 0), ("win", &["all", "win"], 1), ("fees", &["all", "fees"], -1)];
+    let at = |t: &Value, path: &[&str]| -> Option<f64> { let mut v = t; for k in path { v = &v[*k]; } v.as_f64() };
+    let rows: Vec<Value> = rows.iter().map(|(key, path, way)| {
+        let (p, q) = (at(&x, path), at(&y, path));
+        let better = match (p, q) { (Some(p), Some(q)) if *way != 0 && p != q => Some(if (q - p) * *way as f64 > 0.0 { "b" } else { "a" }), _ => None };
+        json!({ "key": key, "a": p, "b": q, "better": better })
+    }).collect();
+    let none = Map::new();
+    let (pa, pb) = (x["params"].as_object().unwrap_or(&none), y["params"].as_object().unwrap_or(&none));
+    let percent = |name: &str| -> bool { [&x, &y].iter().any(|t| t["numbers"].as_array().map(|n| n.iter().any(|p| p["name"] == name && p["percent"] == true)).unwrap_or(false)) };
+    let mut names: Vec<&String> = pa.keys().collect();
+    for k in pb.keys() { if !pa.contains_key(k) { names.push(k); } }
+    let changed: Vec<Value> = names.iter().filter(|k| pa.get(**k) != pb.get(**k)).map(|k| json!({ "name": k, "a": pa.get(*k), "b": pb.get(*k), "percent": percent(k) })).collect();
+    let same = json!({ "bot": x["bot"]["file"] == y["bot"]["file"], "market": x["market"] == y["market"], "range": x["t0"] == y["t0"] && x["t1"] == y["t1"], "split": x["t_split"] == y["t_split"] });
+    for t in [&mut x, &mut y] {
+        if let Some(o) = t.as_object_mut() { for k in ["hold", "months", "log", "printed"] { o.remove(k); } }
+        if let Some(o) = t["all"].as_object_mut() { o.remove("dn"); o.remove("trades"); }
+    }
+    Ok(json!({ "a": x, "b": y, "rows": rows, "changed": changed, "same": same }))
+}
+
+/// A saved test as a file a spreadsheet opens: the figures, then every trade. Written to `exports/` in the app's
+/// folder; the answer says where.
+fn export(h: &Arc<Host>, a: &Value) -> Res {
+    let t = saved(h, &a["id"])?;
+    let id = t["id"].as_str().unwrap_or("test");
+    let stem = t["bot"]["file"].as_str().unwrap_or("bot").trim_end_matches(".py").to_string();
+    let when = |v: &Value| v.as_i64().map(|t| { let (y, m, d, hh, mm) = civil(t); format!("{y:04}-{m:02}-{d:02} {hh:02}:{mm:02}") }).unwrap_or_default();
+    let cell = |s: &str| if s.contains(',') || s.contains('"') || s.contains('\n') { format!("\"{}\"", s.replace('"', "\"\"")) } else { s.to_string() };
+    let num = |v: &Value, d: usize| v.as_f64().map(|x| format!("{x:.d$}")).unwrap_or_default();
+    let mut s = String::new();
+    let mut line = |k: &str, v: String| { s.push_str(&cell(k)); s.push(','); s.push_str(&cell(&v)); s.push('\n'); };
+    line("Bot", format!("{} ({})", t["bot"]["name"].as_str().unwrap_or(""), t["bot"]["file"].as_str().unwrap_or("")));
+    line("Market", format!("{} {} {}", t["market"]["symbol"].as_str().unwrap_or(""), t["market"]["tf"].as_str().unwrap_or(""), t["market"]["venue"].as_str().unwrap_or("")));
+    line("From (UTC)", when(&t["t0"]));
+    line("To (UTC)", when(&t["t1"]));
+    line("Unseen from (UTC)", when(&t["t_split"]));
+    line("Deposit", num(&t["cap"], 2));
+    line("Taker fee", num(&t["fee"], 6));
+    line("Leverage", num(&json!(t["lev"].as_f64().unwrap_or(1.0)), 2));
+    line("Funding charged", cell(if t["funding"].as_bool().unwrap_or(true) { "yes" } else { "no" }));
+    if let Some(p) = t["params"].as_object() { for (k, v) in p { line(k, v.to_string()); } }
+    line("Net profit", num(&t["all"]["net"], 2));
+    line("Return", num(&t["ret"], 4));
+    line("Worst drop", num(&t["all"]["dd"], 4));
+    line("Sharpe", num(&t["all"]["sharpe"], 2));
+    line("Profit factor", num(&t["all"]["pf"], 2));
+    line("Trades", t["all"]["n"].to_string());
+    line("Won", num(&t["all"]["win"], 4));
+    line("Before costs", num(&t["money"]["gross"], 2));
+    line("Fees", num(&t["money"]["fees"], 2));
+    line("Funding", num(&t["money"]["fund"], 2));
+    line("Net profit, searched", num(&t["search"]["net"], 2));
+    line("Net profit, unseen", num(&t["unseen"]["net"], 2));
+    line("Holding instead", num(&t["hold_net"], 2));
+    s.push_str("\nOpened (UTC),Closed (UTC),Side,Size,Entry,Exit,Exit reason,Before costs,Fee,Funding,Profit\n");
+    for x in t["all"]["trades"].as_array().into_iter().flatten() {
+        let row = [when(&x["t_in"]), when(&x["t_out"]), if x["side"].as_f64().unwrap_or(0.0) > 0.0 { "Buy".into() } else { "Sell".into() }, num(&x["q"], 4), x["inp"].to_string(), x["out"].to_string(),
+            cell(x["why"].as_str().unwrap_or("")), num(&x["gross"], 2), num(&x["fee"], 2), num(&x["fund"], 2), num(&x["net"], 2)];
+        s.push_str(&row.join(","));
+        s.push('\n');
+    }
+    let name = format!("{stem}-{id}.csv");
+    let p = h.path("exports").join(&name);
+    std::fs::create_dir_all(h.path("exports"))?;
+    { let _one = WRITES.lock().unwrap_or_else(|e| e.into_inner()); write_atomic(&p, s.as_bytes())?; }
+    Ok(json!({ "path": p.display().to_string(), "name": name, "trades": t["all"]["n"] }))
+}
+
+// ---- what is kept under a bot's file name follows the file
+
+/// A bot's file was renamed: its saved tests, its kept search and its true fill check follow it.
+pub fn moved(h: &Host, old: &str, new: &str) -> Result<(), Fail> {
+    let _one = WRITES.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut v, mut any) = (index(h), false);
+    for t in v.iter_mut().filter(|t| t["file"] == old) {
+        t["file"] = json!(new);
+        any = true;
+        let Some(id) = t["id"].as_str() else { continue };
+        if let Some(mut full) = h.read::<Value>(&format!("tests/{id}.json")) { full["bot"]["file"] = json!(new); h.write(&format!("tests/{id}.json"), &full)?; }
+    }
+    if any { h.write("tests/index.json", &v)?; }
+    for dir in ["optimise", "fills"] {
+        let (from, to) = (format!("{dir}/{}.json", old.trim_end_matches(".py")), format!("{dir}/{}.json", new.trim_end_matches(".py")));
+        let Some(mut kept) = h.read::<Value>(&from) else { continue };
+        if kept["file"].is_string() { kept["file"] = json!(new); }
+        h.write(&to, &kept)?;
+        let _ = std::fs::remove_file(h.path(&from));
+    }
+    Ok(())
+}
+
+/// A bot's file was deleted: its saved tests, its kept search and its true fill check go with it.
+pub fn gone(h: &Host, file: &str) -> Result<(), Fail> {
+    let _one = WRITES.lock().unwrap_or_else(|e| e.into_inner());
+    let (keep, drop): (Vec<Value>, Vec<Value>) = index(h).into_iter().partition(|t| t["file"] != file);
+    for id in drop.iter().filter_map(|t| t["id"].as_str()) { let _ = std::fs::remove_file(h.path(&format!("tests/{id}.json"))); }
+    if !drop.is_empty() { h.write("tests/index.json", &keep)?; }
+    for dir in ["optimise", "fills"] { let _ = std::fs::remove_file(h.path(&format!("{dir}/{}.json", file.trim_end_matches(".py")))); }
+    Ok(())
+}
+
+// ---- the list of saved tests: one small file, newest first
+fn index(h: &Host) -> Vec<Value> { h.read::<Vec<Value>>("tests/index.json").unwrap_or_default() }
+
+fn index_add(h: &Host, t: &Value) -> Result<(), Fail> {
+    let mut v: Vec<Value> = index(h).into_iter().filter(|x| x["id"] != t["id"]).collect();
+    // which of the numbers are shares, so a list can write 0.02 as 2%
+    let percent: Vec<&Value> = t["numbers"].as_array().map(|n| n.iter().filter(|p| p["percent"] == true).map(|p| &p["name"]).collect()).unwrap_or_default();
+    v.insert(0, json!({ "id": t["id"], "t": t["t"], "file": t["bot"]["file"], "name": t["bot"]["name"], "market": t["market"], "params": t["params"], "net": t["all"]["net"], "n": t["all"]["n"],
+        "dd": t["all"]["dd"], "sharpe": t["all"]["sharpe"], "win": t["all"]["win"], "unseen": t["unseen"]["net"], "days": t["days"], "score": t["score"], "of": t["of"],
+        "sig": t["sig"], "t0": t["t0"], "t1": t["t1"], "cap": t["cap"], "percent": percent }));
+    // keep the newest 500; older result files go with their lines
+    for old in v.drain(500.min(v.len())..).collect::<Vec<_>>() { if let Some(id) = old["id"].as_str() { let _ = std::fs::remove_file(h.path(&format!("tests/{id}.json"))); } }
+    h.write("tests/index.json", &v)
+}
+
+fn index_drop(h: &Host, id: &str) -> Result<(), Fail> {
+    let v: Vec<Value> = index(h).into_iter().filter(|t| t["id"] != id).collect();
+    h.write("tests/index.json", &v)
+}
+
+fn list(h: &Host, file: Option<&str>) -> Value {
+    Value::Array(index(h).into_iter().filter(|t| file.map(|f| t["file"] == f).unwrap_or(true)).collect())
+}
+
+/// The newest saved test of each bot file, for the list of bots.
+/// Every saved test's line of the list, newest first.
+pub fn lines(h: &Host) -> Vec<Value> { index(h) }
+
+pub fn latest(h: &Host) -> HashMap<String, Value> {
+    let mut m = HashMap::new();
+    for t in index(h) { if let Some(f) = t["file"].as_str() { m.entry(f.to_string()).or_insert(t.clone()); } }
+    m
+}

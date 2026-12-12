@@ -1,0 +1,26 @@
+[workspace]
+resolver = "2"
+members = ["crates/core", "crates/data", "crates/fill", "crates/live", "crates/host", "crates/dev", "crates/py", "app/src-tauri"]
+# `cargo build` and `cargo test` with no package named skip the app shell (it needs the built screens and pulls in the whole window toolkit)
+default-members = ["crates/core", "crates/data", "crates/host", "crates/dev"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+# float_roundtrip: without it 17-digit numbers of the golden files parse one bit off, which flips ill-conditioned formulas (vwap bands)
+serde_json = { version = "1", features = ["float_roundtrip"] }
+
+# Disk is short: no debug info, one target folder.
+[profile.dev]
+debug = false
+opt-level = 1
+
+[profile.release]
+debug = false
+lto = "thin"
+codegen-units = 4
+strip = true

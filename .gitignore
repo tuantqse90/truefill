@@ -1,0 +1,11 @@
+target/
+golden/out/
+node_modules/
+dist/
+.venv/
+__pycache__/
+*.so
+*.pyd
+app/src-tauri/gen/
+app/src-tauri/resources/python/
+.DS_Store

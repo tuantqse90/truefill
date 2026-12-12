@@ -1,0 +1,286 @@
+//! `fill.*`: true fill. A bot's trades from the candle test are priced again on the order book that was recorded
+//! while they happened (`live.record`), and one order can be tried at any recorded moment.
+//!
+//! Every price comes from `truefill-fill`; this file finds the recorded events, runs the candle test, adds up
+//! and keeps the answer in `fills/<bot>.json`, which the Report reads for its fourth check.
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use serde_json::{json, Value};
+use truefill_core::engine::Trade;
+use truefill_fill::{self as tf, Cfg, Event};
+
+use super::live::{self, Mk};
+use crate::ctx::{bad, now_ms, Fail, Host, Key, Res};
+
+/// How far before an order the events are read, so the venue replay has its lead.
+const LEAD_MS: i64 = 6_000;
+const DAY_MS: i64 = 86_400_000;
+/// A check reads the recording this much at a time: a trade that is held for days is never in memory whole (a day
+/// of a busy market is twenty million events).
+const PAGE_MS: i64 = 120_000;
+
+pub fn call(h: &Arc<Host>, verb: &str, a: &Value) -> Res {
+    match verb {
+        "state" => state(h, a),
+        "start" => start(h, a),
+        "stage" => stage(h, a),
+        "click" => click(h, a),
+        "costs" => costs(h, a),
+        _ => super::unknown("fill", verb),
+    }
+}
+
+/// The delay a new check starts from, and the part of it the venue itself adds. Lighter holds the taker orders of
+/// a standard account for 300 ms before they reach the book.
+fn delays(venue: &str) -> (u64, u64) {
+    match venue { "lighter" => (350, 300), _ => (100, 0) }
+}
+
+fn cfg(h: &Host, venue: &str, a: &Value) -> Cfg {
+    let fee = a["fee"].as_f64().or_else(|| super::app::settings(h)["fees"][venue].as_f64()).unwrap_or(0.00028);
+    Cfg::new(a["delay_ms"].as_u64().unwrap_or(delays(venue).0).min(60_000), fee)
+}
+
+fn stem(file: &str) -> &str { file.trim_end_matches(".py") }
+
+/// The market of a call: `args.market`, else the bot's own, else the chart's.
+fn key(h: &Arc<Host>, a: &Value) -> Result<Key, Fail> {
+    if a["market"].is_object() { return h.key(a); }
+    match a["file"].as_str() { Some(f) => h.key(&json!({ "market": super::bots::market_of(h, f) })), None => h.key(a) }
+}
+
+/// The recorded stretches of a market, oldest first: `(from, to)` of each file, two files that follow each other
+/// without a hole counted as one (two days read from the venue's files, a day and a recording made inside it).
+fn parts(rec: &Value) -> Vec<(i64, i64)> {
+    let mut files: Vec<(i64, i64)> = rec["parts"].as_array().into_iter().flatten().filter_map(|p| Some((p["from"].as_i64()?, p["to"].as_i64()?))).collect();
+    files.sort();
+    let mut out: Vec<(i64, i64)> = Vec::new();
+    for (from, to) in files {
+        match out.last_mut() {
+            Some(last) if from - last.1 <= tf::GAP_MS => last.1 = last.1.max(to),
+            _ => out.push((from, to)),
+        }
+    }
+    out
+}
+
+fn recording(h: &Arc<Host>, k: &Key) -> Result<Value, Fail> {
+    let r = live::call(h, "recordings", &json!({ "market": k }))?;
+    Ok(r["list"].get(0).cloned().unwrap_or(Value::Null))
+}
+
+fn state(h: &Arc<Host>, a: &Value) -> Res {
+    let k = key(h, a)?;
+    let rec = recording(h, &k)?;
+    let (delay, hold) = delays(&k.venue);
+    let last = a["file"].as_str().and_then(|f| h.read::<Value>(&format!("fills/{}.json", stem(f)))).filter(|v| v["market"] == json!(k));
+    // the stretch the board opens on: the newest 100 seconds on record
+    let window = parts(&rec).last().map(|&(from, to)| json!({ "t0": (to - 100_000).max(from), "t1": to }));
+    Ok(json!({
+        "market": k, "recording": rec, "delay_ms": delay, "hold_ms": hold, "fee": cfg(h, &k.venue, a).taker_fee,
+        // the venue publishes its own book of past days: `live.past` lists them
+        "past": live::publishes(&k.venue),
+        "sizes": [5_000, 15_000, 50_000, 100_000, 200_000, 300_000, 500_000], "window": window, "last": last,
+    }))
+}
+
+// ---- the recorded events of a stretch, kept for the next call (the board asks about the same stretch many times)
+
+#[derive(Default)]
+struct Held {
+    last: Mutex<Option<(String, i64, i64, Arc<Vec<Event>>)>>,
+}
+
+fn events(h: &Arc<Host>, k: &Key, t0: i64, t1: i64) -> Arc<Vec<Event>> {
+    let held = h.state::<Held>();
+    let id = format!("{}/{}", k.venue, k.symbol);
+    if let Some((i, a, b, ev)) = held.last.lock().unwrap().as_ref() { if *i == id && *a == t0 && *b == t1 { return ev.clone(); } }
+    let ev = Arc::new(live::events(h, &Mk { venue: k.venue.clone(), symbol: k.symbol.clone() }, t0, t1));
+    *held.last.lock().unwrap() = Some((id, t0, t1, ev.clone()));
+    ev
+}
+
+fn span(a: &Value) -> Result<(i64, i64), Fail> {
+    match (a["t0"].as_i64(), a["t1"].as_i64()) {
+        (Some(t0), Some(t1)) if t1 > t0 && t1 - t0 <= 3_600_000 => Ok((t0, t1)),
+        (Some(_), Some(_)) => Err(bad("the stretch is at most one hour")),
+        _ => Err(bad("say the stretch: t0 and t1")),
+    }
+}
+
+/// `fill.stage {market, t0, t1, cols?, rows?}`: the recorded book over a stretch, as a grid the screen paints.
+/// Cells are scaled here (the strongest rows at 255, asks above zero and bids below), so the screen maps a number
+/// to a colour and computes nothing.
+fn stage(h: &Arc<Host>, a: &Value) -> Res {
+    let k = key(h, a)?;
+    let (t0, t1) = span(a)?;
+    let cols = a["cols"].as_u64().unwrap_or(360).clamp(20, 800) as usize;
+    let rows = a["rows"].as_u64().unwrap_or(140).clamp(20, 400) as usize;
+    let ev = events(h, &k, t0 - LEAD_MS, t1);
+    if ev.is_empty() { return Ok(json!({ "empty": true, "t0": t0, "t1": t1 })); }
+    let s = tf::stage(&ev, t0, t1, cols, rows);
+    let cells = cells(&s.depth);
+    let cover = tf::coverage(&ev, Cfg::default().gap_ms);
+    Ok(json!({
+        "t0": s.t0, "t1": s.t1, "cols": s.cols, "rows": s.rows, "step_ms": s.step_ms, "lo": s.lo, "tick": s.tick, "cells": cells,
+        "bid": s.bid, "ask": s.ask, "mid": s.mid, "trades": s.trades, "gaps": cover.gaps, "events": cover.events,
+    }))
+}
+
+/// The grid's cells for the screen: -255 to 255, asks above zero and bids below. Scaled by the 97th percentile of
+/// the cells that hold anything, so one huge wall does not dim the rest.
+pub(super) fn cells(depth: &[f32]) -> Vec<i16> {
+    let mut sizes: Vec<f32> = depth.iter().map(|x| x.abs()).filter(|x| *x > 0.0).collect();
+    sizes.sort_by(|a, b| a.total_cmp(b));
+    let top = sizes.get(sizes.len().saturating_sub(1) * 97 / 100).copied().unwrap_or(1.0).max(f32::MIN_POSITIVE);
+    depth.iter().map(|x| ((x.abs() / top).min(1.0).sqrt() * 255.0).round() as i16 * if *x < 0.0 { -1 } else { 1 }).collect()
+}
+
+fn order(a: &Value) -> Result<(i8, f64), Fail> {
+    let side = match a["side"].as_i64() { Some(x) if x > 0 => 1, Some(x) if x < 0 => -1, _ => return Err(bad("side is 1 (buy) or -1 (sell)")) };
+    let usd = a["usd"].as_f64().filter(|x| *x > 0.0).ok_or_else(|| bad("usd is the order's size"))?;
+    Ok((side, usd))
+}
+
+/// `fill.click {market, t0, t1, t, side, usd, delay_ms?}`: one order at one recorded moment.
+fn click(h: &Arc<Host>, a: &Value) -> Res {
+    let k = key(h, a)?;
+    let (t0, t1) = span(a)?;
+    let (side, usd) = order(a)?;
+    let t = a["t"].as_i64().ok_or_else(|| bad("t is the moment of the order"))?;
+    let ev = events(h, &k, t0 - LEAD_MS, t1);
+    Ok(match tf::click(&ev, t, side, usd, &cfg(h, &k.venue, a)) {
+        Ok(c) => json!({ "t": t, "side": side, "usd": usd, "fill": c }),
+        Err(e) => json!({ "t": t, "side": side, "usd": usd, "fill": null, "why": e, "message": e.to_string() }),
+    })
+}
+
+/// `fill.costs {market, t0, t1, side, usd, delay_ms?, n?}`: what the same order costs at `n` moments of the
+/// stretch (the strip under the book), with the average and the worst.
+fn costs(h: &Arc<Host>, a: &Value) -> Res {
+    let k = key(h, a)?;
+    let (t0, t1) = span(a)?;
+    let (side, usd) = order(a)?;
+    let n = a["n"].as_i64().unwrap_or(180).clamp(10, 600);
+    let ev = events(h, &k, t0 - LEAD_MS, t1);
+    let c = cfg(h, &k.venue, a);
+    let list: Vec<(i64, Option<f64>)> = tf::costs(&ev, side, usd, &c, ((t1 - t0) / n).max(1)).into_iter().filter(|x| x.0 >= t0).collect();
+    let priced: Vec<(i64, f64)> = list.iter().filter_map(|x| x.1.map(|b| (x.0, b))).collect();
+    let worst = priced.iter().copied().max_by(|a, b| a.1.total_cmp(&b.1));
+    Ok(json!({
+        "list": list, "n": priced.len(), "thin": list.len() - priced.len(),
+        "avg_bps": if priced.is_empty() { None } else { Some(priced.iter().map(|x| x.1).sum::<f64>() / priced.len() as f64) },
+        "worst_bps": worst.map(|x| x.1), "worst_t": worst.map(|x| x.0), "most": priced.iter().map(|x| x.1.abs()).fold(0.0, f64::max),
+    }))
+}
+
+// ---- the check
+
+fn trade(v: &Value) -> Option<Trade> {
+    let f = |k: &str| v[k].as_f64();
+    Some(Trade {
+        side: v["side"].as_i64()? as i8, i: v["i"].as_u64()? as usize, j: v["j"].as_u64()? as usize, t_in: v["t_in"].as_i64()?, t_out: v["t_out"].as_i64()?,
+        inp: f("inp")?, out: f("out")?, q: f("q")?, why: v["why"].as_str().unwrap_or("").to_string(), gross: f("gross")?, fee: f("fee")?, fund: f("fund")?, net: f("net")?,
+        stop: f("stop"), take: f("take"),
+    })
+}
+
+/// `fill.start {file, market?, params?, delay_ms?}`: a job. Brings the candles up to now, runs the candle test,
+/// then prices every trade that happened while the order book was being recorded.
+fn start(h: &Arc<Host>, a: &Value) -> Res {
+    let file = a["file"].as_str().ok_or_else(|| bad("file is the bot"))?.to_string();
+    let k = key(h, a)?;
+    let rec = recording(h, &k)?;
+    let stretches = parts(&rec);
+    if stretches.is_empty() { return Err(bad(format!("There is no recording of {} yet. Record its order book first.", k.symbol))); }
+    let c = cfg(h, &k.venue, a);
+    let a = a.clone();
+    let id = h.jobs.start(h, "fill", json!({ "file": file, "market": k }), move |h, job| {
+        let say = |phase: &str, more: Value| { let mut p = json!({ "phase": phase }); if let (Some(o), Value::Object(m)) = (p.as_object_mut(), more) { o.extend(m); } job.progress(p); };
+
+        // 1. candles up to now: a trade can only be checked when its bars are on this Mac
+        say("candles", json!({}));
+        if let (Some(v), Some(info)) = (truefill_data::venue(&k.venue), h.store.info(&k.venue, &k.symbol, &k.tf)) {
+            let _ = truefill_data::download(&h.store, v.as_ref(), &k.symbol, &k.tf, info.last, now_ms(), &mut |_| {}, &job.cancel);
+        }
+
+        // 2. the candle test
+        say("test", json!({}));
+        let setup = super::test::Setup::read(h, &json!({ "file": file, "market": k, "params": a["params"] }))?;
+        let r = super::test::run(h, &setup, Duration::from_secs(1800), Some(&job.cancel), &mut |_| {})?;
+        if !r["error"].is_null() { return Ok(json!({ "error": r["error"], "file": file })); }
+        let trades: Vec<Trade> = r["all"]["trades"].as_array().into_iter().flatten().filter_map(trade).collect();
+        let step = truefill_data::step_ms(&k.tf).unwrap_or(3_600_000);
+
+        // 3. each trade that lies inside one recorded stretch, on the book of its own hours
+        let (first, last) = (stretches[0].0, stretches[stretches.len() - 1].1);
+        let d0 = first.div_euclid(DAY_MS);
+        let mut days: Vec<Value> = (d0..=last.div_euclid(DAY_MS)).map(|d| json!({ "t": d * DAY_MS, "trades": 0, "net": null, "done": false })).collect();
+        let inside: Vec<&Trade> = trades.iter().filter(|t| stretches.iter().any(|&(f, to)| t.t_in >= f && t.t_out <= to)).collect();
+        let (mut rows, mut skips) = (Vec::<Value>::new(), Vec::<Value>::new());
+        let (mut candles, mut true_net, mut delay, mut stop, mut book) = (0.0, 0.0, 0.0, 0.0, 0.0);
+        let mut src = live::source(h, &Mk { venue: k.venue.clone(), symbol: k.symbol.clone() });
+        for (n, t) in inside.iter().enumerate() {
+            if job.cancelled() { return Err(Fail::new("cancelled", "stopped")); }
+            let di = (t.t_in.div_euclid(DAY_MS) - d0) as usize;
+            say("book", json!({ "done": n, "total": inside.len(), "covered": rows.len(), "true_net": true_net, "candles": candles, "day": t.t_in.div_euclid(DAY_MS) * DAY_MS, "days": days }));
+            // a stretch at a time; once the job is stopped nothing more is read, and the answer is thrown away
+            let one = tf::check_paged(&mut |from, to| if job.cancelled() { Vec::new() } else { src.events(from, to) }, std::slice::from_ref(*t), step, &c, PAGE_MS);
+            if job.cancelled() { return Err(Fail::new("cancelled", "stopped")); }
+            for row in &one.rows {
+                candles += row.candles; true_net += row.true_net; delay += row.delay; stop += row.stop; book += row.book;
+                let mut v = json!(row);
+                v["i"] = json!(n);
+                v["t_out"] = json!(t.t_out);
+                v["q"] = json!(t.q);
+                rows.push(v);
+                if let Some(day) = days.get_mut(di) { day["trades"] = json!(day["trades"].as_u64().unwrap_or(0) + 1); day["net"] = json!(day["net"].as_f64().unwrap_or(0.0) + row.true_net); }
+            }
+            for s in &one.skips { skips.push(json!({ "i": n, "t_in": s.t_in, "at": s.at, "why": s.why, "message": s.why.to_string() })); }
+            // every day before this trade's has been read
+            for day in days.iter_mut().take(di) { day["done"] = json!(true); }
+        }
+        for day in days.iter_mut() { day["done"] = json!(true); }
+        let kept = if candles > 0.0 { Some(true_net / candles) } else { None };
+        let out = json!({
+            "t": now_ms(), "file": file, "market": k, "params": r["params"], "delay_ms": c.delay_ms, "fee": c.taker_fee,
+            "from": first, "to": last, "trades": trades.len(), "inside": inside.len(), "covered": rows.len(), "skipped": skips.len(),
+            "candles": candles, "true_net": true_net, "kept": kept, "delay": delay, "stop": stop, "book": book,
+            "rows": rows, "skips": skips, "days": days,
+        });
+        // a check that priced nothing says nothing about the bot: it is shown, not kept
+        if !rows.is_empty() {
+            h.write(&format!("fills/{}.json", stem(&file)), &out)?;
+            let name = r["bot"]["name"].as_str().map(String::from).unwrap_or_else(|| stem(&file).to_string());
+            let title = match kept { Some(x) => format!("{name} kept {:.0}% at true fill", x * 100.0), None => format!("{name} was checked at true fill") };
+            h.emit("notify", json!({ "title": title, "link": format!("bot/{file}/fill"), "icon": "layers" }));
+        }
+        Ok(out)
+    });
+    Ok(json!({ "job": id }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn files_that_follow_each_other_are_one_stretch() {
+        let day = 86_400_000i64;
+        let rec = json!({ "parts": [
+            // newest first, as the list comes: a recording made here, then three days read from the venue's files
+            { "from": 5 * day + 3_600_000, "to": 5 * day + 7_200_000 },
+            { "from": 3 * day + 90, "to": 4 * day - 5 },
+            { "from": 2 * day + 80, "to": 3 * day - 4 },
+            { "from": 80, "to": day - 3 },
+        ] });
+        // days 2 and 3 touch (94 ms apart); day 0 is a day away, the recording an hour
+        assert_eq!(parts(&rec), vec![(80, day - 3), (2 * day + 80, 4 * day - 5), (5 * day + 3_600_000, 5 * day + 7_200_000)]);
+        // a recording made inside a day that is here too is part of that day
+        let rec = json!({ "parts": [{ "from": 100, "to": day - 3 }, { "from": 50_000, "to": 90_000 }, { "from": day - 2_000, "to": day + 60_000 }] });
+        assert_eq!(parts(&rec), vec![(100, day + 60_000)]);
+        assert!(parts(&json!(null)).is_empty());
+    }
+}

@@ -1,0 +1,36 @@
+// What the host answers for true fill (`crates/host/src/cmd/fill.rs`, `cmd/live.rs`). A new field there = a new field here.
+import { Market } from '../../bot';
+
+/** One file of a recording: made here as it happened (`live`), or a day read from the venue's own files (`venue`). */
+export type Part = { from: number; to: number; events: number; bytes: number; kind: 'live' | 'venue'; file: string };
+export type Rec = { venue: string; symbol: string; on: boolean; state: string | null; from: number | null; to: number | null; events: number; bytes: number; parts: Part[] };
+export type Row = { i: number; t_in: number; t_out: number; side: number; why: string; candles: number; true_net: number; delay: number; stop: number; book: number; entry: number; exit: number; t_entry: number; t_exit: number; q: number };
+export type Day = { t: number; trades: number; net: number | null; done: boolean };
+export type Skip = { i: number; t_in: number; at: string; why: string; message: string };
+export type Check = {
+  t: number; file: string; market: Market; delay_ms: number; from: number; to: number; trades: number; inside: number; covered: number; skipped: number;
+  candles: number; true_net: number; kept: number | null; delay: number; stop: number; book: number; rows: Row[]; skips: Skip[]; days: Day[];
+  error?: { type: string; message: string; line: number | null } | null;
+};
+export type Win = { t0: number; t1: number };
+/** `past`: the venue publishes its own order book of days that are over (`live.past` lists them). */
+export type FillState = { market: Market; recording: Rec | null; delay_ms: number; hold_ms: number; fee: number; past: boolean; sizes: number[]; window: Win | null; last: Check | null };
+export type Prog = { phase: 'candles' | 'test' | 'book'; done?: number; total?: number; covered?: number; true_net?: number; candles?: number; day?: number; days?: Day[] };
+
+/** `live.past`: the days of order book a venue publishes. `bytes` is the file to download, `keeps` what the day takes here. */
+export type PastDay = { t: number; bytes: number; keeps: number; held: boolean };
+export type Past = {
+  can: boolean; venue: string; symbol: string; now?: number; job?: string | null; days: PastDay[];
+  held?: { days: number; bytes: number }; plan?: { days: number; bytes: number; keeps: number; seconds: number };
+};
+/** `live.fetch` at work: the day being read (`n` of `days`, `list` = every day asked for), and the whole job's share. */
+export type PastProg = { day: number; n: number; days: number; list: number[]; read: number; total: number; share: number; day_share: number; t: number; events: number; left_s: number | null };
+export type PastDone = { asked: number; done: { t: number; from: number; to: number; events: number; trades: number; bytes: number }[]; stopped: boolean; failed: { day: number; message: string } | null; secs: number };
+
+export type Stage = {
+  empty?: boolean; t0: number; t1: number; cols: number; rows: number; step_ms: number; lo: number; tick: number; cells: number[];
+  bid: (number | null)[]; ask: (number | null)[]; mid: (number | null)[]; trades: { t: number; price: number; size: number; side: number }[]; gaps: { from: number; to: number }[]; events: number;
+};
+export type Click = { saw: number; mid: number; got: number; cost: number; bps: number; levels: number; coins: number; filled_usd: number; left: number; t_fill: number };
+export type Clicked = { t: number; side: number; usd: number; fill: Click | null; why?: string; message?: string };
+export type Costs = { list: [number, number | null][]; n: number; thin: number; avg_bps: number | null; worst_bps: number | null; worst_t: number | null; most: number };

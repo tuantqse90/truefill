@@ -1,0 +1,17 @@
+[package]
+name = "truefill-py"
+description = "The compiled core of the truefill Python library."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "Apache-2.0"
+publish = false
+
+[lib]
+name = "_core"
+crate-type = ["cdylib"]
+
+[dependencies]
+truefill-core = { path = "../core" }
+pyo3 = { version = "0.30", features = ["extension-module", "abi3-py310"] }
+serde_json.workspace = true

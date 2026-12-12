@@ -1,0 +1,48 @@
+/* The palette of the design kit (lib.py DARK / LIGHT). Blue is buy and profit, orange is sell and loss,
+   yellow is Truefill: the main button, true fill, the unseen stretch. No other colours. */
+:root, [data-theme='dark'] {
+  --inkon: #060708; --app: #060708; --pan: #101214; --rai: #1b1e21; --well: #0a0b0d; --ln: #23272b;
+  --ink: #f6f7f8; --mid: #b6bcc3; --low: #8b929a; --up: #3d9fff; --dn: #ff7145; --tr: #ffd02e; --yel: #ffd02e;
+  --sel: #152c42; --btn: #ffd02e; --btnt: #0a0b0d; --grid: #16191c;
+  --syn-k: #c79be8; --syn-s: #b9cf84; --syn-n: #e6b673; --syn-f: #7cc4f5;
+  color-scheme: dark;
+}
+[data-theme='light'] {
+  --inkon: #ffffff; --app: #e6e8ea; --pan: #ffffff; --rai: #f0f2f4; --well: #ffffff; --ln: #dadde1;
+  --ink: #0a0b0d; --mid: #434950; --low: #646b73; --up: #0a63c7; --dn: #c43f18; --tr: #7a5c00; --yel: #ffd02e;
+  --sel: #dcebfb; --btn: #ffd02e; --btnt: #0a0b0d; --grid: #eef0f2;
+  --syn-k: #7a3fb5; --syn-s: #4d7a1c; --syn-n: #a3650f; --syn-f: #1f6fb3;
+  color-scheme: light;
+}
+:root {
+  --font: -apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', sans-serif;
+  --mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+}
+html, body, #root { height: 100%; }
+body { margin: 0; background: var(--app); color: var(--ink); font: 13px/1.4 var(--font); font-variant-numeric: tabular-nums; overflow: hidden;
+  -webkit-font-smoothing: antialiased; user-select: none; -webkit-user-select: none; cursor: default; }
+a { color: var(--ink); text-decoration: none; }
+a:hover { color: var(--up); }
+button { cursor: pointer; font: inherit; color: inherit; }
+input, textarea, select { font: inherit; color: inherit; }
+input::placeholder, textarea::placeholder { color: var(--low); opacity: 1; }
+.sel, input, textarea, [contenteditable] { user-select: text; -webkit-user-select: text; }
+.t { width: 100%; border-collapse: separate; border-spacing: 0; overflow: clip; font-size: 12px; }
+.t th { font-weight: 500; color: var(--low); text-align: right; padding: 0 10px; height: 26px; white-space: nowrap; font-size: 11.5px; }
+.t td { text-align: right; padding: 0 10px; height: 25px; white-space: nowrap; border-top: 1px solid var(--grid); }
+.t th:first-child, .t td:first-child { text-align: left; padding-left: 12px; }
+.t tbody th { text-align: left; color: var(--ink); font-size: 12px; border-top: 1px solid var(--grid); height: 25px; }
+.t tbody tr.pick:hover td, .t tbody tr.pick:hover th { background: var(--rai); cursor: pointer; }
+canvas { display: block; width: 100%; height: 100%; touch-action: none; }
+input[type='range'] { -webkit-appearance: none; appearance: none; width: 100%; height: 20px; margin: 0; background: transparent; cursor: pointer; }
+input[type='range']::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: var(--ln); }
+input[type='range']::-webkit-slider-thumb { -webkit-appearance: none; width: 16px; height: 16px; margin-top: -6px; border-radius: 50%; background: var(--ink); border: 0; }
+input[type='range']::-moz-range-track { height: 4px; border-radius: 2px; background: var(--ln); }
+input[type='range']::-moz-range-thumb { width: 16px; height: 16px; border-radius: 50%; background: var(--ink); border: 0; }
+:focus-visible { outline: 2px solid var(--up); outline-offset: 2px; }
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { background: var(--ln); border-radius: 5px; border: 2px solid transparent; background-clip: content-box; }
+::-webkit-scrollbar-track { background: transparent; }
+.scroll { overflow: auto; min-height: 0; }
+.row-hover:hover { background: var(--rai); }
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }

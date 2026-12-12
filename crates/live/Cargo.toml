@@ -1,0 +1,20 @@
+[package]
+name = "truefill-live"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license = "Apache-2.0"
+publish = false
+description = "Live order book and trades of a market over the venue's WebSocket, and recordings of them."
+
+[dependencies]
+truefill-core = { path = "../core" }
+truefill-fill = { path = "../fill" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+# Blocking WebSocket client. TLS is rustls with the `ring` provider (the same as the data crate: no aws-lc build).
+tungstenite = { version = "0.27", default-features = false, features = ["handshake", "__rustls-tls"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1"
+# Recordings are written in deflated blocks (pure Rust; the data crate already builds it for gzip answers).
+flate2 = "1"

@@ -1,0 +1,20 @@
+[package]
+name = "truefill-data"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license = "Apache-2.0"
+publish = false
+description = "Market data for Truefill: venue clients (Lighter, Hyperliquid, Binance futures, OKX), the local store, gaps."
+
+[dependencies]
+truefill-core = { path = "../core" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+# Blocking HTTP, answers unpacked from gzip. No cookies, no JSON layer of its own. TLS is rustls with the `ring`
+# provider, named here so the far heavier aws-lc build that ureq picks by default stays out (disk is short).
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+# Unpacks OKX's monthly funding files (a zip of one deflated CSV). Pure Rust, and already in the build: ureq's
+# gzip uses it.
+flate2 = "1"

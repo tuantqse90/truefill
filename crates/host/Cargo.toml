@@ -1,0 +1,23 @@
+[package]
+name = "truefill-host"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license = "Apache-2.0"
+publish = false
+description = "Everything the Truefill window can ask for, behind one function: dispatch(cmd, json)."
+
+[dependencies]
+truefill-core = { path = "../core" }
+truefill-data = { path = "../data" }
+truefill-fill = { path = "../fill" }
+truefill-live = { path = "../live" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+# The account (cmd/account.rs): a random secret, its check and its number, the system keychain
+# (macOS Keychain, Windows Credential Manager; each feature only pulls its own system's library).
+# "Export everything" deflates its zip with it (zip.rs). Already in the build: the venue clients unpack with it.
+flate2 = "1"
+getrandom = "0.3"
+sha2 = "0.11"
+keyring = { version = "3", default-features = false, features = ["apple-native", "windows-native"] }

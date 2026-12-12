@@ -1,0 +1,7 @@
+import fs from 'fs'; import { load } from './rulecheck.mjs'; const { IX, RB, SOL, FUND, VOL } = load(), d = IX.prep(SOL, VOL, { f: FUND });
+const skip = new Set(['regch', 'avwap', 'vp', 'sr', 'fib', 'zz', 'frac', 'delta', 'cvd', 'oip', 'ls', 'top', 'taker', 'prem', 'fgap', 'oi', 'oic', 'vgap', 'round', 'fvg', 'cdl', 'imp', 'ma']), V = []; const t0 = performance.now();
+for (const x of IX.IND) { if (!x.cat || x.cat === 'book' || skip.has(x.id)) continue; const r = IX.run(x.id, d), v = IX.vote(r, d); if (!v) continue; let k = 0; for (let i = 300; i < d.n; i++) k += v[i] ? 1 : 0; if (k < 500) { console.log('few', x.id, k); continue; } V.push([x, v]); }
+console.log('voting', V.length, (performance.now() - t0).toFixed(0) + 'ms'); const s = new Float64Array(d.n); for (let i = 300; i < d.n; i++) { let u = 0, n = 0; for (const [, v] of V) { if (v[i]) { n++; u += v[i] > 0; } } s[i] = u / n; }
+const B = []; for (let b = 0; b < 10; b++) { let n = 0, up = 0, m = 0, n2 = 0, m2 = 0; for (let i = 300; i + 24 < d.n; i++) { const k = Math.min(9, Math.floor(s[i] * 10)); if (k !== b) continue; const c = d.c[i + 24] / d.c[i] - 1; n++; up += c > 0; m += c; if (i >= 7200) { n2++; m2 += c; } } B.push([b, n, +(up / n * 100).toFixed(1), +(m / n * 100).toFixed(3), n2, +(m2 / n2 * 100).toFixed(3)]); console.log(B[b].join('  ')); }
+console.log('now', s[d.n - 1], V.map(([x, v]) => x.id + ':' + v[d.n - 1]).join(' '));
+fs.writeFileSync('follow.js', `const FL = ${JSON.stringify(B)}, VT = ${JSON.stringify(V.map(([x]) => x.id))};\n`);

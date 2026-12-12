@@ -1,0 +1,460 @@
+# Truefill
+
+A desktop strategy tester in the MT5 mould, and an interface built on [Monte](https://github.com/monad-xyz/monte).
+
+Write a bot in Python, test it on past candles, check the same trades against a recorded order book to see how
+much of the profit survives a real fill, then run it on paper against live prices.
+
+**v1 is the Strategy Tester and paper trading. Nothing in the app can send an order.**
+
+![The Chart: markets, candles with a bot's trades, the venue's live order book](docs/img/chart.jpg)
+
+## Contents
+
+- [What it does](#what-it-does)
+- [Screens](#screens)
+- [A bot](#a-bot)
+- [Built on Monte](#built-on-monte)
+- [Architecture](#architecture)
+  - [The shape](#the-shape)
+  - [The parts](#the-parts)
+  - [One call, end to end](#one-call-end-to-end)
+  - [How a test runs](#how-a-test-runs)
+  - [The bar engine's contract](#the-bar-engines-contract)
+  - [How true fill works](#how-true-fill-works)
+  - [How paper works](#how-paper-works)
+  - [Market data](#market-data)
+  - [Live books and recordings](#live-books-and-recordings)
+  - [What is on disk](#what-is-on-disk)
+  - [Rules the code keeps](#rules-the-code-keeps)
+- [Tests](#tests)
+- [Build and run](#build-and-run)
+- [Repository layout](#repository-layout)
+- [Network and privacy](#network-and-privacy)
+- [Status and limits](#status-and-limits)
+- [Licence](#licence)
+
+## What it does
+
+1. **Write.** A bot is one short Python file: a class with `on_bar`, and numbers you can drag (`Param`). The editor
+   suggests the whole library as you type, and a mistake is shown as a line number and a sentence.
+2. **Test.** The bot runs on the candles and funding you hold, after fees. The Report keeps the last days unseen
+   while you tune, and asks four questions of every result: profit on the unseen days, better than holding the
+   coin, enough trades, and how much is kept at true fill.
+3. **Check.** True fill takes the same orders and fills them again on a recording of the venue's order book: the
+   price the candle gave against the price the book would have paid, trade by trade, and where the difference went.
+4. **Paper.** The same bot run forward, one closed bar at a time, on live prices with paper money.
+
+| | |
+| --- | --- |
+| ![Code](docs/img/code.jpg) | ![Report](docs/img/report.jpg) |
+| A bot and the test of that very code, side by side | The Report: net after fees and funding, the four checks, days kept unseen |
+
+![True fill: a test's orders priced again on the recorded order book](docs/img/true-fill.jpg)
+
+## Screens
+
+| Screen | What it does |
+| --- | --- |
+| Chart | Candles of any held market, six timeframes, the venue's live order book beside it, indicators and a bot's trades on the chart |
+| Indicators | 140 in groups (averages, trend, momentum, volatility, volume, levels, perps, order book), MetaTrader 5's set of 38 among them, and your own in Python |
+| Combine | Rules that must agree, 12 ready-made sets, 136 pairs ranked on your data, a vote of every indicator, indicators stacked on indicators, and "Make it a bot" |
+| Bots | Your bot files, 37 starter strategies with their real result on the market you pick, a code editor that suggests the whole library |
+| Report | Net profit after fees and funding, every trade, where the money went, the four checks, days kept unseen |
+| Replay | The test again, bar by bar, at 1x to 40x |
+| Optimise | Two numbers of a bot tried against each other, every pair of values, as a map of the searched and the unseen days |
+| Compare | Two saved tests side by side |
+| True fill | The test's orders on the recorded order book: candle price against true price, per trade and in total |
+| Paper | The same bot run forward on live prices with paper money: pause it, close its position by hand |
+| Data | What is on your disk, downloads, gaps, CSV import, order book recordings |
+| Docs | The library's own description, and one page to hand to an AI assistant ("Copy for AI") |
+
+## A bot
+
+```python
+from truefill import Bot, Param, ema, cross_up, cross_down
+
+class MaCross(Bot):
+    fast = Param(15, 5, 60)
+    slow = Param(140, 40, 260)
+    stop = Param("2%")
+    take = Param("4%")
+
+    def on_bar(self, bar):
+        fast, slow = ema(self.fast), ema(self.slow)
+        if cross_up(fast, slow):
+            self.close()
+            self.buy(self.cash, stop=self.stop, take=self.take)
+        if cross_down(fast, slow):
+            self.close()
+            self.sell(self.cash, stop=self.stop, take=self.take)
+```
+
+On the SOL sample the app ships with (Lighter, 1h, 389 days) this bot makes +$5,066.73 in 118 trades after fees and
+funding. Most of the 37 starters lose, and their cards say so.
+
+The library also works without the app:
+
+```
+python -m truefill test bots/ma_cross.py --data crates/host/assets/sample_sol_lighter_1h.tfd
+python -m truefill docs          # the whole library as one Markdown page
+```
+
+## Built on Monte
+
+Monte is an open-source Rust and Python framework for recording market data and running queue-accurate order book
+simulations (Apache 2.0, `github.com/monad-xyz/monte`). Truefill puts a desktop window on top of it for people who
+write bots on candles:
+
+- **True fill is Monte's order book simulator.** A bar test says when a bot placed its orders. Truefill replays the
+  recorded order book of those seconds through Monte's `OrderBookExchangeSimulator` (queue position, latency to the
+  venue) and shows what each order would really have paid. Every true fill price comes out of Monte; Truefill
+  prices nothing itself.
+- Monte is used as a library, unmodified, pinned at one commit in `crates/fill/Cargo.toml` (`monte-simulator`,
+  `monte-core`, `monte-engine`, `monte-execution`, `monte-feed`). One file drives it: `crates/fill/src/sim.rs`.
+- What Truefill adds around it: candles and funding from four venues kept on your disk, a bar engine with stops, takes,
+  fees, funding and leverage, 140 indicators, bots as plain Python files, the tester's screens, paper trading, and the
+  recorder that turns a venue's public stream into the recording Monte replays.
+
+Truefill is an independent project. It is not affiliated with Monte's authors or endorsed by them, and the name
+Monte is used here only to say where the simulator comes from.
+
+## Architecture
+
+### The shape
+
+One desktop process holds the window and the host. Bots never run inside it: each run is its own Python process.
+The maths exists once, in a Rust crate with no I/O, and everything else calls it.
+
+```mermaid
+flowchart TB
+  subgraph app["Truefill.app (one process)"]
+    ui["Screens<br/>React + TypeScript in a WebView"]
+    shell["Tauri 2 shell<br/>one command: rpc"]
+    host["truefill-host<br/>dispatch(cmd, json)"]
+    ui -->|"rpc('area.verb', args)"| shell --> host
+  end
+
+  host --> data["truefill-data<br/>venue clients, the store, gaps"]
+  host --> live["truefill-live<br/>WebSocket feeds, recordings"]
+  host --> fill["truefill-fill<br/>true fill"]
+  host -->|"JSON lines, one process per run"| worker["python -m truefill.worker"]
+
+  worker --> lib["truefill (Python)<br/>Bot, Param, indicators, rules"]
+  lib --> py["truefill._core<br/>PyO3 extension"]
+  py --> core["truefill-core<br/>series, indicators, rules, the bar engine"]
+
+  host --> core
+  live --> fill
+  fill --> monte["Monte<br/>order book simulator"]
+
+  data -->|"HTTPS, public data"| venues[("Lighter, Hyperliquid,<br/>Binance, OKX")]
+  live -->|"WebSocket, public data"| venues
+  host --> disk[("The app's data folder")]
+  data --> disk
+  live --> disk
+```
+
+Every crate also uses `truefill-core` directly (the table below says who uses what); the drawing leaves those
+arrows out to stay readable.
+
+During development the same host is also served over HTTP on `127.0.0.1` by `truefill-dev`, so every screen can be
+opened and clicked in a browser. A screen that works through that bridge works in the app, because both call
+`dispatch` and nothing else. The bridge is never shipped.
+
+### The parts
+
+| Part | What it owns | Uses |
+| --- | --- | --- |
+| `crates/core` (`truefill-core`) | Rolling maths over series, the indicator registry and what each draws, the nine order book indicators, rules and votes, the bar engine and its statistics, the dataset and recording formats as bytes. No I/O, no clock, no threads: the same input always gives the same output | serde |
+| `crates/py` (`truefill._core`) | The compiled half of the Python library: holds one market's bars, runs a bot over them with the core's engine, computes every indicator with the code the chart draws. PyO3, abi3, Python 3.10 and later | core |
+| `python/truefill` | The public library: `Bot`, `Param`, `Indicator`, every indicator by name, rule helpers, the worker, the command line, and the library's description of itself (`truefill.api()`, `truefill.docs()`) | `_core` |
+| `crates/data` (`truefill-data`) | One client per venue, the store on disk, downloads page by page, gaps, the archive of old Hyperliquid candles, OKX's daily order book files | core |
+| `crates/live` (`truefill-live`) | One market's order book and trades over the venue's public WebSocket, and recordings of them | core, fill |
+| `crates/fill` (`truefill-fill`) | True fill: a test's orders priced on a recording, where the difference went, what a recording holds and its picture, venue messages into events | core, Monte |
+| `crates/host` (`truefill-host`) | Everything the window can ask, behind `dispatch(cmd, json)`: one file per area in `src/cmd/`, the pool of Python workers, long jobs, the bell | core, data, live, fill |
+| `crates/dev` (`truefill-dev`) | The host over HTTP on `127.0.0.1`. A developer tool | host |
+| `app/src` | The screens: React 19, TypeScript, Vite, CodeMirror for the editor, a canvas chart of its own (`chart/draw.ts`) | the host, through `rpc` |
+| `app/src-tauri` | The Tauri 2 shell: the window, the tray, the `rpc` command, finding the Python that ships inside the app | host |
+| `bots/` | The 37 starter bots New bot offers, in six groups, and the blank file. Compiled into the host | the Python library |
+| `golden/` | The design kit's reference maths in JavaScript. Only an oracle for the tests | |
+
+### One call, end to end
+
+A screen never computes a figure. It asks, and draws the answer:
+
+```ts
+const report = await rpc('test.run', { file: 'ma_cross.py', market: { venue: 'lighter', symbol: 'SOL', tf: '1h' } });
+```
+
+- In the app `rpc` is a Tauri command; in a browser it is `POST /rpc` to the bridge. Both end in
+  `truefill_host::dispatch(&host, "area.verb", args)`.
+- The answer is always `{"ok": true, "result": …}` or `{"ok": false, "error": {code, message, detail}}`. `code` is
+  for the screen to branch on, `message` is a sentence for the person.
+- The areas: `app`, `settings`, `job`, `notify`, `market`, `ind`, `combine`, `bots`, `test`, `fill`, `live`, `paper`,
+  `account`.
+- Work that takes longer than a click (a download, an optimise run, a long test, a true fill check) is a **job**:
+  the command answers with a job id, the screen asks `job.get` until it ends, and `job.cancel` stops it.
+- What changes on its own (a paper bot traded, a recording lost its venue) becomes a line in the bell
+  (`notify.list`), and the window follows the host's events with `app.events`.
+
+### How a test runs
+
+```mermaid
+sequenceDiagram
+  participant S as Screen
+  participant H as Host (Rust)
+  participant W as Worker (Python process)
+  participant C as truefill._core (Rust, in the worker)
+  S->>H: rpc test.run {file, market, params}
+  H->>H: read bars and funding from the store, write the market as a .tfd file
+  H->>W: {"cmd": "test", file, data, params, i0, i1, cap, fee, lev, funding}
+  W->>C: Session.load(data), configure
+  loop every closed bar
+    C->>W: bot.on_bar(bar)
+    W->>C: indicator reads, buy / sell / close
+  end
+  C-->>W: trades, balance line, statistics
+  W-->>H: {ok, result, printed} or {ok: false, error: {type, message, line}}
+  H-->>S: the whole range, the searched stretch, the unseen days, and the figures around them
+```
+
+- **A bot never runs inside the app.** One Python process per run (`python -m truefill.worker`, JSON lines on stdin
+  and stdout). A process that hangs or dies is killed and replaced; the app only ever waits with a limit (30 seconds
+  for a run from a click, longer for a job).
+- **A mistake in a bot is an answer, not a failure**: `{error: {type, message, line}}`, which the editor shows as
+  "Line 18" and a sentence.
+- **A bot only ever sees closed bars.** The session keeps a cursor at the bar about to open; a series reads up to the
+  bar before it.
+- **A test is three runs** of the same bot: the whole range, the stretch you tuned on, and the last days kept
+  unseen (100 by default). The host adds what the Report shows next to them: holding the coin instead, months, where
+  the money went, the four checks.
+- Optimise is the same run over a grid of two parameters, as a job; Replay and Compare read a finished test.
+
+### The bar engine's contract
+
+Every test, every optimise run and every paper bot moves money through one file, `crates/core/src/engine.rs`:
+
+- a bot decides when bar `i - 1` has closed; what it placed fills at the **open of bar `i`**;
+- a size is an amount in USD or a share of the balance at the moment of the fill;
+- the taker fee is paid on the notional at entry and at exit;
+- inside a bar a stop is checked before a take; a stop fills at the worse of the open and the stop price;
+- funding is paid at the close of every bar a position is open, on the notional at that close;
+- a position still open at the end is closed at the last close;
+- leverage and "charge funding" are settings of a test, not of a bot (1x and on by default). A loss that reaches
+  the whole balance is a `Liquidated` trade, and nothing opens after it.
+
+### How true fill works
+
+A candle test fills every order at one price. True fill asks what the same orders would have paid.
+
+1. **A recording.** `truefill-live` writes what the venue's public stream sends for one market: whole books, level
+   changes, public trades, in the order they arrived. For OKX a past day can also be read from the venue's own
+   daily files into the same kind of recording.
+2. **The orders.** For every trade of the test that falls inside a recording:
+   - the entry is a taker order decided at the open of the entry bar, reaching the venue `delay` ms later;
+   - a stop exit fires at the first moment the recording shows the stop level reached, then a taker order;
+   - a take exit is a limit order resting at the take price from the entry's fill on, keeping its place in the queue;
+   - any other exit is a taker order at the open of the exit bar.
+3. **The venue.** Each order is given to Monte's order book exchange simulator, which is fed the recording in its
+   own order. An order takes the best level, then the next, until it is filled. Fees are computed by Truefill.
+4. **The answer.** True net against candle net, split into three parts in USD: `delay` (the price moved between the
+   decision and the venue acting), `stop` (a stop's fill against its level), and `book` (spread and depth, and a
+   take order's better price).
+
+A recording can be a day of a busy market, tens of millions of events, and a trade can be held for days. The check
+reads a recording two minutes at a time; a test holds that answer equal, bit for bit, to the check on the whole
+recording at once.
+
+### How paper works
+
+A paper bot is the tester run forward. It is a copy of a bot's code, its parameters, its market, its paper money
+and the bar it started at. When a bar has closed on the venue, the new candles and the funding charged at that
+close are fetched into the store, and the bot is run through its Python process on the stored bars from its start
+bar to the last closed one. What the tester says for those bars **is** the paper bot: same engine, same fees, fills
+at the next bar's open. The trades that were not there the run before are the fills.
+
+- One fetch per market per bar, however many bots share the market. Never the bar that is still forming.
+- What a person does by hand (Pause, Resume, Close position) is a list on the bot that the tester is handed with
+  every run. It is replayed, never patched in.
+- A paper bot is compared with the newest saved test that ran with the same numbers.
+- Paper bots resume when the app starts, and while one runs, closing the window hides it and the app stays in the
+  tray.
+- Nothing here places, signs or sends an order anywhere.
+
+### Market data
+
+| Venue | Markets | Default taker fee | History from |
+| --- | --- | --- | --- |
+| Lighter | perps | 0.028% | 17 Jan 2025 |
+| Hyperliquid | perps | 0.045% | 1 Jan 2023 |
+| Binance | USD-M futures | 0.05% | 8 Sep 2019 |
+| OKX | swaps | 0.05% | 25 Feb 2022 |
+
+- Six timeframes: 1m, 5m, 15m, 1h, 4h, 1d. Each is kept as it was downloaded.
+- One client per venue (`crates/data`): blocking calls, one request at a time per venue, paced below what the venue
+  allows. Binance bans an address after bursts, so the client keeps to 2 calls a second and never retries inside a ban.
+- A download fetches what the store lacks, page by page, so a cancel or a crash keeps what arrived.
+- **Funding has one rule.** A bar's funding is the payment the venue charged at that bar's close, on every venue
+  and every timeframe.
+- **Only closed bars are history.** No test trades the bar that is still forming, and paper never takes it in.
+- Hyperliquid serves only its latest 5,000 candles. Older ones come from Truefill's archive.
+- A CSV of candles can be imported as its own market. It has no funding, and whatever needs a venue (update, order
+  book, true fill, paper) says so in a sentence.
+- The app ships with one market so it works offline on first launch: SOL on Lighter, 1h, 389 days, the venue's own
+  bars and funding.
+
+### Live books and recordings
+
+A feed is one connection on its own thread: it keeps the book as the venue last described it and the latest trades,
+connects again when the line drops, and, while a recording is on, writes every event to a file.
+
+- The file is blocks of events, deflated, with a whole book every few minutes so a reader that wants an hour out of
+  a week starts at the nearest such block. A file cut in the middle (the app was killed) reads up to its last whole
+  block.
+- A recording is only what the venue sent. No account, no key, nothing about the user.
+- The nine order book indicators (heatmap, walls, trade bubbles, spread, imbalance, depth and the rest) read a
+  recording, not candles.
+
+### What is on disk
+
+Everything lives in one folder (`~/Library/Application Support/xyz.truefill.app` on macOS). Nothing is kept
+anywhere else.
+
+```
+bots/                     your bot files (.py)
+indicators/               your own indicators (.py)
+data/markets/{venue}/{symbol}/{tf}.bars      48-byte records: time, open, high, low, close, volume
+data/markets/{venue}/{symbol}/funding.bin    16-byte records: time, percent
+data/markets/{venue}/{symbol}/x_{key}.bin    an extra series: open interest, long/short, ...
+tapes/{venue}/{symbol}/{start ms}.tape       an order book recording
+tapes/{venue}/{symbol}/{day ms}.day.tape     a day read from the venue's own files (OKX)
+tests/                    saved tests and their list
+optimise/                 the last search of each bot
+fills/                    the last true fill check of each bot
+paper/                    each paper bot: its state and its own copy of the code
+cache/                    markets as .tfd files, handed to a bot's process
+settings.json             the look, the defaults of a new test, the chart
+notifications.json        the bell
+```
+
+Every number in the store is a little-endian `f64`, records are sorted by time, and a file is never changed in
+place: the new content is written beside it and renamed over it. The layouts are stable across updates, because
+people keep their data.
+
+### Rules the code keeps
+
+- **One implementation of every formula**, in `truefill-core`. The chart, the tester, the Python library and paper
+  bots all call it.
+- **The UI never computes a figure.** A new figure is a new field in the host's answer.
+- **Nothing a bot reads at a bar may change when later bars arrive.** An indicator that redraws its past is refused
+  to bots; a line drawn back in time is never handed over.
+- **The Python API is public and stable**: the screens generate code against it ("Make it a bot"), so a rename
+  there would break saved bots.
+- **The library describes itself.** The editor's suggestions, the Docs screen and the "Copy for AI" page all draw
+  one description that the library produces. No screen holds a name or a signature of its own.
+- **Nothing asks for an account.** Every screen works signed out.
+- **Requests carry nothing about the user**: a generic `User-Agent`, no cookies, no key.
+
+## Tests
+
+| What | Where | What it holds |
+| --- | --- | --- |
+| Golden figures | `cargo test -p truefill-core` | Every indicator, the engine, the 12 ready-made sets and the 136 pairs equal the design's reference maths to 1e-9. MaCross 15 / 140, stop 2%, take 4% on the sample is +$5,066.73 in 118 trades |
+| No future | `crates/core/tests/no_future.rs` | Every indicator a bot may call, computed on the whole data and on its first bars only, gives a bot the same lines, figure and direction |
+| Hours are hours | `crates/core/tests/hours.rs` | A value an indicator calls "Hours" is the same on 15m, 1h and 4h bars at the same close |
+| Starters | `crates/host/tests/starters.rs` | Each of the 37 starter bots runs on the sample without a mistake and trades |
+| Paper | `crates/host/tests/paper.rs` | Pause, Resume and Close by hand, replayed, equal a plain test |
+| True fill in pages | `crates/fill/tests/paged.rs` | The check a stretch at a time equals the check on the whole recording, bit for bit |
+| The library | `python/tests/test_golden.py`, `test_api.py` | The Python library against the design, and its description of itself: every name has its sentence, every whole bot of the guide runs |
+
+```
+node golden/export.mjs                 # writes the golden files the Rust tests read
+cargo test -p truefill-core -p truefill-data -p truefill-fill -p truefill-live -p truefill-host
+.venv/bin/python python/tests/test_golden.py && .venv/bin/python python/tests/test_api.py
+```
+
+## Build and run
+
+Needs Rust 1.85 or later, [uv](https://docs.astral.sh/uv/), [Bun](https://bun.sh) and Node. Built and run on macOS.
+
+```
+git clone https://github.com/tuantqse90/truefill && cd truefill
+```
+
+The Python library:
+
+```
+uv venv .venv --python 3.13 && VIRTUAL_ENV=$PWD/.venv uvx maturin develop --release
+.venv/bin/python -m truefill test bots/ma_cross.py --data crates/host/assets/sample_sol_lighter_1h.tfd
+```
+
+The window:
+
+```
+cd app && bun install && bun run tauri dev
+```
+
+The screens in a browser, through the bridge:
+
+```
+cargo run -p truefill-dev -- --root target/dev-root --python .venv/bin/python --port 4710
+cd app && bun run dev                  # http://127.0.0.1:5310
+```
+
+A release build for macOS:
+
+```
+sh scripts/bundle_python.sh            # Python and the library go inside the app
+cd app && bunx tauri build --bundles app --config src-tauri/tauri.bundle.conf.json
+sh scripts/make_dmg.sh                 # target/release/bundle/dmg/Truefill_<version>_<arch>.dmg
+```
+
+The image has an ad hoc signature only. It is not signed with a Developer ID and not notarised.
+
+## Repository layout
+
+```
+crates/core   the maths: series, indicators, rules, the bar engine, datasets, recordings as bytes (no I/O)
+crates/py     the compiled core of the Python library
+python/       the Python library `truefill`: Bot, Param, every indicator, the worker, the command line
+crates/data   venue clients and the store on disk
+crates/live   the venues' public WebSockets and order book recordings
+crates/fill   true fill: a test's orders replayed on a recording through Monte
+crates/host   everything the window can ask, behind one function
+crates/dev    the host over HTTP for development
+app/          the window: React + TypeScript (app/src) in a Tauri 2 shell (app/src-tauri)
+bots/         the 37 starter bots
+golden/       the reference maths the tests compare against
+scripts/      packing the sample market, bundling Python, making the disk image
+docs/img/     the pictures of this page
+```
+
+## Network and privacy
+
+- The app talks to the four venues' **public** market data endpoints (HTTPS for candles and funding, WebSocket for
+  the live book), to OKX's public files for a past day's order book, and to Truefill's archive for old Hyperliquid
+  candles (`GET https://api.getchord.xyz/v1/hl/candles`, no key). Nothing else.
+- No account is needed and no key is ever asked for. An account, if you make one, is a name and a key kept in the
+  keychain of your Mac; nothing is sent anywhere.
+- No telemetry. Bots, tests, data and recordings stay in the app's folder, and "Export everything" hands you your
+  bots, tests and journal as one zip.
+
+## Status and limits
+
+- **No live trading.** v1 is the tester and paper. There is no code path that signs or sends an order.
+- True fill needs a recording of the seconds a trade happened in: one you recorded, or for OKX a past day read from
+  the venue's files. A test over a year is checked only where a recording covers it.
+- True fill has not been compared with a real executed order.
+- macOS only so far. No Windows or Linux build has been made, and the macOS build is unsigned.
+- Syncing an account between machines is not turned on.
+- Alerts are lines in the app's bell; no system notification is sent.
+
+## Licence
+
+Apache 2.0, the whole repository: see [`LICENSE`](LICENSE).
+
+Monte is Apache 2.0 as well, copyright its authors. Truefill uses it unmodified, as a library, and its licence text is
+in its repository.
+
+The logos in `app/public/coins/` belong to their owners. They are there only to name a market.
