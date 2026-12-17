@@ -32,6 +32,7 @@ fn main() {
     let host = Host::open(Config { root: root.clone(), python, pythonpath: arg("--pythonpath").map(PathBuf::from) }).expect("the data folder can be made");
     // as the app does: paper bots that were running go on at once
     truefill_host::cmd::paper::resume(&host);
+    truefill_host::cmd::update::watch(&host);
     let server = Arc::new(Server::http(("127.0.0.1", port)).expect("the port is free"));
     println!("truefill-dev on http://127.0.0.1:{port}  root {}", root.display());
     let mut threads = Vec::new();

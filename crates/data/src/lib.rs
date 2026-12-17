@@ -19,6 +19,7 @@ mod kuru;
 mod lighter;
 mod net;
 mod okx;
+pub mod release;
 mod store;
 
 use serde::{Deserialize, Deserializer, Serialize};
@@ -191,6 +192,7 @@ pub(crate) fn venue_name(id: &str) -> &str {
         "okx" => "OKX",
         "kuru" => "Kuru",
         "archive" => "Truefill's archive",
+        "github" => "GitHub",
         other => other,
     }
 }

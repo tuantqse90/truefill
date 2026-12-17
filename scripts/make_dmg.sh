@@ -7,14 +7,22 @@
 #
 #   cd app && bunx tauri build --bundles app --config src-tauri/tauri.bundle.conf.json
 #   sh scripts/make_dmg.sh
+#
+# The Intel image (Truefill_<version>_x64.dmg), made on an Apple silicon Mac; its self-check runs under Rosetta:
+#   TARGET=x86_64-apple-darwin sh scripts/bundle_python.sh
+#   cd app && bunx tauri build --target x86_64-apple-darwin --bundles app --config src-tauri/tauri.bundle.conf.json
+#   TARGET=x86_64-apple-darwin sh scripts/make_dmg.sh
 set -eu
 cd "$(dirname "$0")/.."
-APP=target/release/bundle/macos/Truefill.app
+TARGET=${TARGET:-}
+BUILT=target/${TARGET:+$TARGET/}release/bundle
+APP=$BUILT/macos/Truefill.app
 [ -d "$APP" ] || { echo "there is no release app yet: build it first (see the top of this file)" >&2; exit 1; }
 VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Contents/Info.plist")
-ARCH=$(lipo -archs "$APP/Contents/MacOS/truefill-app" | sed 's/arm64/aarch64/; s/ /_/g')
-STAGE=target/release/bundle/dmg-stage
-OUT=target/release/bundle/dmg/Truefill_${VERSION}_${ARCH}.dmg
+# the names the release, the download page and the app's update check look for: aarch64 (Apple silicon), x64 (Intel)
+ARCH=$(lipo -archs "$APP/Contents/MacOS/truefill-app" | sed 's/arm64/aarch64/; s/x86_64/x64/; s/ /_/g')
+STAGE=$BUILT/dmg-stage
+OUT=$BUILT/dmg/Truefill_${VERSION}_${ARCH}.dmg
 rm -rf "$STAGE"
 mkdir -p "$STAGE" "$(dirname "$OUT")"
 cp -R "$APP" "$STAGE/"

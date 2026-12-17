@@ -68,6 +68,8 @@ pub fn run() {
             }
             // paper bots that were running when the app closed go on, without waiting for a paper screen to open
             truefill_host::cmd::paper::resume(&host);
+            // a newer Truefill, looked for once a day while Settings allows it (said in the bell, nothing installs itself)
+            truefill_host::cmd::update::watch(&host);
 
             // the menu bar item: the paper total at a glance, and the way back into the window
             let open = MenuItem::with_id(app, "open", "Open Truefill", true, None::<&str>)?;

@@ -25,12 +25,14 @@ pub fn call(h: &Arc<Host>, area: &str, verb: &str, a: &Value) -> Res {
     }
 }
 
-/// The only addresses the app opens in the browser: a paper bot's position handed to Chord (`paper.rs` `hand_off`).
-const OPENS: &str = "https://getchord.xyz/ask/";
+/// The only addresses the app opens in the browser: a paper bot's position handed to Chord (`paper.rs` `hand_off`),
+/// and Truefill's own releases and download page (What's new, `update.rs`).
+const OPENS: [&str; 3] = ["https://getchord.xyz/ask/", "https://github.com/tuantqse90/truefill/releases/", "https://getchord.xyz/truefill"];
 
-/// Whether `url` is an address the app may open: Chord's, printable, nothing that a shell or the browser reads twice.
+/// Whether `url` is an address the app may open: one of those, printable, nothing that a shell or the browser reads twice.
 fn opens(url: &str) -> bool {
-    url.starts_with(OPENS) && url.len() < 600 && url.chars().all(|c| c.is_ascii_alphanumeric() || "/:?&=._-%".contains(c))
+    let place = OPENS.iter().any(|o| url.starts_with(o) && (o.ends_with('/') || url.len() == o.len() || url[o.len()..].starts_with(['#', '?'])));
+    place && url.len() < 600 && url.chars().all(|c| c.is_ascii_alphanumeric() || "/:?&=._-%#".contains(c))
 }
 
 #[cfg(test)]
@@ -43,7 +45,11 @@ mod opens_tests {
     #[test]
     fn only_chords_links_open() {
         assert!(super::opens("https://getchord.xyz/ask/trade/0x0000000000000000000000000000000000000000?chain=143&side=buy&usd=10.00&from=truefill"));
+        assert!(super::opens("https://github.com/tuantqse90/truefill/releases/download/v0.1.1/Truefill_0.1.1_aarch64.dmg"));
+        assert!(super::opens("https://github.com/tuantqse90/truefill/releases/tag/v0.1.1"));
+        assert!(super::opens("https://getchord.xyz/truefill") && super::opens("https://getchord.xyz/truefill#download"));
         for bad in ["https://getchord.xyz.evil.com/ask/", "http://getchord.xyz/ask/x", "https://getchord.xyz/admin", "file:///etc/passwd",
+            "https://getchord.xyz/truefillx", "https://getchord.xyz/truefill.evil.com", "https://github.com/tuantqse90/truefill/releases.evil.com/x", "https://github.com/someone/truefill/releases/x",
             "https://getchord.xyz/ask/x y", "https://getchord.xyz/ask/x\"`id`\"", "https://getchord.xyz/ask/x;open -a Calculator", ""] {
             assert!(!super::opens(bad), "{bad}");
         }
@@ -53,7 +59,7 @@ mod opens_tests {
 /// Opens a link in the person's own browser. Nothing is sent from the app: the page opens, the person does the rest.
 fn open(url: &str) -> Res {
     if !opens(url) {
-        return Err(bad("only a Chord link of a paper bot is opened from here"));
+        return Err(bad("only a Chord link of a paper bot, or Truefill's own release page, is opened from here"));
     }
     #[cfg(target_os = "macos")]
     let run = std::process::Command::new("open").arg(url).spawn();
@@ -77,6 +83,7 @@ pub fn settings(h: &Host) -> Value {
         "chart": { "indicators": [], "chosen": false, "tabs": [], "bot": null },   // indicators on the chart, other markets open as tabs, the bot whose trades are drawn
         "notify": { "paper_trades": true, "venue_offline": true, "test_done": false, "recording_gap": true },
         "setup_done": false,
+        "updates": true,            // look for a newer Truefill once a day (update.rs)
     });
     if let Some(Value::Object(saved)) = h.read::<Value>("settings.json") {
         let o = s.as_object_mut().unwrap();
@@ -173,8 +180,8 @@ fn search(h: &Arc<Host>, q: &str) -> Res {
     let m0 = markets.first().filter(|_| !q.is_empty()).map(|m| m["market"].clone());
     let sym = m0.as_ref().and_then(|m| m["symbol"].as_str()).map(String::from);
     let mut go: Vec<Value> = Vec::new();
-    let screens: [(&str, &str, &str); 9] = [("Test a bot", "bots/new", "flask"), ("Download data", "data/add", "down2"), ("All bots", "bots", "bot"), ("Paper account", "paper", "play"), ("Data on this Mac", "data", "db"),
-        ("Indicators", "ind", "ind"), ("Combine indicators", "combine", "layers"), ("Settings", "settings", "gear"), ("Account", "account", "user")];
+    let screens: [(&str, &str, &str); 10] = [("Test a bot", "bots/new", "flask"), ("Download data", "data/add", "down2"), ("All bots", "bots", "bot"), ("Paper account", "paper", "play"), ("Data on this Mac", "data", "db"),
+        ("Indicators", "ind", "ind"), ("Combine indicators", "combine", "layers"), ("Settings", "settings", "gear"), ("Account", "account", "user"), ("What's new", "update", "book")];
     for (i, (t, to, icon)) in screens.iter().enumerate() {
         let title = match (&sym, i) { (Some(s), 0) => format!("Test a bot on {s}"), (Some(s), 1) => format!("Download {s} data"), _ => t.to_string() };
         if q.is_empty() && i > 3 { continue; }

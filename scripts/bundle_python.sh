@@ -5,15 +5,31 @@
 # `app/src-tauri/src/lib.rs` looks for it first).
 #
 #   sh scripts/bundle_python.sh          # then: cd app && bunx tauri build --config src-tauri/tauri.bundle.conf.json
+#   TARGET=x86_64-apple-darwin sh scripts/bundle_python.sh   # the Intel build's: an x86_64 Python, checked under Rosetta
+#                                        # then: bunx tauri build --target x86_64-apple-darwin … (one build at a time:
+#                                        # both write the same folder)
 set -eu
 cd "$(dirname "$0")/.."
 VER=3.13
 OUT=app/src-tauri/resources/python
+TARGET=${TARGET:-}
 
-uv python install "$VER" >/dev/null 2>&1 || true
-BIN=$(uv python find --managed-python "$VER")
+if [ "$TARGET" = x86_64-apple-darwin ]; then
+  PY="cpython-$VER-macos-x86_64-none"
+  RUN="arch -x86_64"
+  MATURIN="--target $TARGET"
+  rustup target add "$TARGET" >/dev/null
+elif [ -z "$TARGET" ]; then
+  PY=$VER
+  RUN=""
+  MATURIN=""
+else
+  echo "TARGET is x86_64-apple-darwin or nothing (this Mac's own chip)" >&2; exit 1
+fi
+uv python install "$PY" >/dev/null 2>&1 || true
+BIN=$(uv python find --managed-python "$PY")
 # the interpreter's own home, not an environment made from it (an environment only links back to this machine)
-SRC=$("$BIN" -I -c "import sys, os; print(os.path.realpath(sys.base_prefix))")
+SRC=$($RUN "$BIN" -I -c "import sys, os; print(os.path.realpath(sys.base_prefix))")
 [ -f "$SRC/pyvenv.cfg" ] && { echo "$SRC is an environment, not a Python" >&2; exit 1; }
 [ -d "$SRC/lib/python$VER" ] || { echo "no managed Python $VER at $SRC" >&2; exit 1; }
 
@@ -33,18 +49,18 @@ find "$OUT/bin" -mindepth 1 ! -name "python$VER" ! -name python3 ! -name python 
 
 # the library: one wheel (abi3: the same compiled core for every Python from 3.10), unpacked into site-packages
 rm -rf target/wheels
-uvx maturin build --release --out target/wheels >/dev/null
+uvx maturin build --release $MATURIN -i "$BIN" --out target/wheels >/dev/null
 WHEEL=$(ls target/wheels/truefill-*.whl | head -1)
 unzip -q -o "$WHEEL" -d "$OUT/lib/python$VER/site-packages"
 
 # it must work with nothing from this machine: no environment, no user site, another working directory
 HERE=$(pwd -P)
-( cd / && env -i "$HERE/$OUT/bin/python3" -I -c "
-import os, sys, truefill, truefill._core as core
+( cd / && env -i $RUN "$HERE/$OUT/bin/python3" -I -c "
+import os, sys, platform, truefill, truefill._core as core
 root = os.path.realpath('$HERE/$OUT')
 used = [os.path.realpath(sys.executable), os.path.realpath(sys.base_prefix), os.path.realpath(os.__file__), os.path.realpath(truefill.__file__), os.path.realpath(core.__file__)]
 out = [p for p in used if not p.startswith(root + os.sep) and p != root]
 assert not out, 'not from the bundle: %s' % out
-print('truefill', truefill.__version__, 'on', sys.version.split()[0], 'all from the bundle')
+print('truefill', truefill.__version__, 'on', sys.version.split()[0], platform.machine(), 'all from the bundle')
 " )
 du -sh "$OUT" | awk '{print "size", $1}'

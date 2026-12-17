@@ -3935,7 +3935,7 @@ dependencies = [
 
 [[package]]
 name = "truefill-app"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde_json",
  "tauri",
@@ -3945,7 +3945,7 @@ dependencies = [
 
 [[package]]
 name = "truefill-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -3953,7 +3953,7 @@ dependencies = [
 
 [[package]]
 name = "truefill-data"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "flate2",
  "rustls",
@@ -3965,7 +3965,7 @@ dependencies = [
 
 [[package]]
 name = "truefill-dev"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde_json",
  "tiny_http",
@@ -3974,7 +3974,7 @@ dependencies = [
 
 [[package]]
 name = "truefill-fill"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "flate2",
  "monte-core",
@@ -3989,7 +3989,7 @@ dependencies = [
 
 [[package]]
 name = "truefill-host"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "flate2",
  "getrandom 0.3.4",
@@ -4005,7 +4005,7 @@ dependencies = [
 
 [[package]]
 name = "truefill-live"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "flate2",
  "rustls",
@@ -4019,7 +4019,7 @@ dependencies = [
 
 [[package]]
 name = "truefill-py"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "pyo3",
  "serde_json",

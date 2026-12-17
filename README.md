@@ -12,7 +12,7 @@ much of the profit survives a real fill, then run it on paper against live price
 **[Watch the tour](https://github.com/tuantqse90/truefill/releases/tag/tour-2026-12-12)**: every screen in 8 minutes,
 no voice, captions in English or Vietnamese.
 
-**[Download](https://github.com/tuantqse90/truefill/releases/latest)** the Mac app (Apple silicon), and see what changed in each
+**[Download](https://github.com/tuantqse90/truefill/releases/latest)** the Mac app (Apple silicon or Intel), and see what changed in each
 version in the **[changelog](CHANGELOG.md)**.
 
 ## Contents
@@ -159,6 +159,7 @@ flowchart TB
   data -->|"HTTPS, public data"| venues[("Lighter, Hyperliquid,<br/>Binance, OKX")]
   live -->|"WebSocket, public data"| venues
   data -->|"HTTPS: its own candles, and the book read from<br/>Monad's public RPC, past days and live"| kuru[("Kuru<br/>(on Monad)")]
+  data -->|"HTTPS, once a day:<br/>is a newer Truefill out"| github[("GitHub<br/>Truefill's releases")]
   host --> disk[("The app's data folder")]
   data --> disk
   live --> disk
@@ -178,10 +179,10 @@ opened and clicked in a browser. A screen that works through that bridge works i
 | `crates/core` (`truefill-core`) | Rolling maths over series, the indicator registry and what each draws, the nine order book indicators, rules and votes, the bar engine and its statistics, the dataset and recording formats as bytes. No I/O, no clock, no threads: the same input always gives the same output | serde |
 | `crates/py` (`truefill._core`) | The compiled half of the Python library: holds one market's bars, runs a bot over them with the core's engine, computes every indicator with the code the chart draws. PyO3, abi3, Python 3.10 and later | core |
 | `python/truefill` | The public library: `Bot`, `Param`, `Indicator`, every indicator by name, rule helpers, the worker, the command line, and the library's description of itself (`truefill.api()`, `truefill.docs()`) | `_core` |
-| `crates/data` (`truefill-data`) | One client per venue, the store on disk, downloads page by page, gaps, the archive of old Hyperliquid candles, OKX's daily order book files, Kuru's book rebuilt from the chain, a past day or as it changes | core |
+| `crates/data` (`truefill-data`) | One client per venue, the store on disk, downloads page by page, gaps, the archive of old Hyperliquid candles, OKX's daily order book files, Kuru's book rebuilt from the chain, a past day or as it changes, Truefill's own releases on GitHub (`release.rs`) | core |
 | `crates/live` (`truefill-live`) | One market's order book and trades over the venue's public WebSocket (or, for Kuru, followed on the chain by a follower the host hands in), recordings of them, and taps that hand every event to a reader (paper market making) | core, fill |
 | `crates/fill` (`truefill-fill`) | True fill: a test's orders priced on a recording, where the difference went, what a recording holds and its picture, venue messages into events. Paper market making: a quoting rule whose resting orders the same simulator fills | core, Monte |
-| `crates/host` (`truefill-host`) | Everything the window can ask, behind `dispatch(cmd, json)`: one file per area in `src/cmd/`, the pool of Python workers, long jobs, the bell | core, data, live, fill |
+| `crates/host` (`truefill-host`) | Everything the window can ask, behind `dispatch(cmd, json)`: one file per area in `src/cmd/`, the pool of Python workers, long jobs, the bell, the daily look for a newer version (`cmd/update.rs`) | core, data, live, fill |
 | `crates/dev` (`truefill-dev`) | The host over HTTP on `127.0.0.1`. A developer tool | host |
 | `app/src` | The screens: React 19, TypeScript, Vite, CodeMirror for the editor, a canvas chart of its own (`chart/draw.ts`) | the host, through `rpc` |
 | `app/src-tauri` | The Tauri 2 shell: the window, the tray, the `rpc` command, finding the Python that ships inside the app | host |
@@ -517,6 +518,14 @@ cd app && bunx tauri build --bundles app --config src-tauri/tauri.bundle.conf.js
 sh scripts/make_dmg.sh                 # target/release/bundle/dmg/Truefill_<version>_<arch>.dmg
 ```
 
+The Intel image, from a Mac with Apple silicon (its self-check runs under Rosetta):
+
+```
+TARGET=x86_64-apple-darwin sh scripts/bundle_python.sh
+cd app && bunx tauri build --target x86_64-apple-darwin --bundles app --config src-tauri/tauri.bundle.conf.json
+TARGET=x86_64-apple-darwin sh scripts/make_dmg.sh   # target/x86_64-apple-darwin/release/bundle/dmg/Truefill_<version>_x64.dmg
+```
+
 The image has an ad hoc signature only. It is not signed with a Developer ID and not notarised.
 
 ## Repository layout
@@ -543,11 +552,16 @@ docs/img/     the pictures of this page
   the live book), to OKX's public files for a past day's order book, to Monad's public RPC for Kuru's order book,
   live and past days (`https://rpc.monad.xyz`, no key: the market contracts' logs and their `getL2Book` view), to
   Kuru's data API for its markets and candles (`https://api.mainnet.kuru.io/api/v1/markets`, no key), and to
-  Truefill's archive for old Hyperliquid candles (`GET https://api.getchord.xyz/v1/hl/candles`, no key). Nothing
-  else.
+  Truefill's archive for old Hyperliquid candles (`GET https://api.getchord.xyz/v1/hl/candles`, no key), and to
+  GitHub to see whether a newer Truefill is out (below). Nothing else.
+- Once a day, and when you press Check now in What's new, the app reads this repository's list of releases
+  (`https://api.github.com/repos/tuantqse90/truefill/releases`) and, when one is newer, its `CHANGELOG.md`
+  (`https://raw.githubusercontent.com/tuantqse90/truefill/main/CHANGELOG.md`). The same bare request as the venues':
+  no key, nothing about you or your Mac. A newer version is said once in the bell; Download opens the disk image in
+  your browser and nothing installs itself. Settings, "Look for a new version once a day", turns it off.
 - A paper bot's long position on Kuru can be opened in Chord (`https://getchord.xyz`) in your own browser, with the
   order filled in: Truefill writes the link and asks the system to open it, sends nothing itself, and places nothing.
-  Only Chord addresses are opened this way.
+  Only Chord addresses and this repository's release pages are opened this way.
 - No account is needed and no key is ever asked for. An account, if you make one, is a name and a key kept in the
   keychain of your Mac; nothing is sent anywhere.
 - No telemetry. Bots, tests, data and recordings stay in the app's folder, and "Export everything" hands you your

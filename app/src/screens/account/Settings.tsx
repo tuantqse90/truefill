@@ -5,6 +5,7 @@ import { useApp } from '../../app';
 import { bytes } from '../../fmt';
 import { rpc, useRpc } from '../../rpc';
 import { setTheme, Theme } from '../../theme';
+import { go } from '../../router';
 import { B2, Card, Grow, Icon } from '../../ui';
 import { Local, many } from './api';
 import { BigRow, CARD, Page, Switch, Ttl } from './parts';
@@ -107,6 +108,8 @@ export default function Settings() {
     <Card style={CARD}>
       <Ttl>About</Ttl>
       <Line first right={<span className="sel" style={BIG}>{state.version}</span>}>Version</Line>
+      <Line right={<B2 kind="ghost" onClick={() => go('update')}>Open</B2>}>What's new</Line>
+      <Line right={<Switch on={s.updates !== false} onChange={(v) => void change({ updates: v })} label="Look for a new version once a day" />}>Look for a new version once a day</Line>
       <Line right={<span style={BIG}>{state.indicators.toLocaleString('en-US')}</span>}>Indicators</Line>
       <Line right={<span style={BIG}>{state.markets_held.toLocaleString('en-US')}</span>}>Markets on this Mac</Line>
       <Line right={<><B2 kind="ghost" onClick={() => open('search')} style={{ marginRight: 4 }}>Open</B2><Kbd>⌘</Kbd><Kbd>K</Kbd></>}>Search</Line>

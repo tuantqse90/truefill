@@ -19,6 +19,7 @@ pub mod paper;
 pub mod quote;
 pub mod tell;
 pub mod test;
+pub mod update;
 
 pub fn route(h: &Arc<Host>, cmd: &str, a: &Value) -> Res {
     let (area, verb) = cmd.split_once('.').unwrap_or((cmd, ""));
@@ -34,6 +35,7 @@ pub fn route(h: &Arc<Host>, cmd: &str, a: &Value) -> Res {
         "live" => live::call(h, verb, a),
         "quote" => quote::call(h, verb, a),
         "account" => account::call(h, verb, a),
+        "update" => update::call(h, verb, a),
         _ => Err(missing(format!("there is no command {cmd}"))),
     }
 }

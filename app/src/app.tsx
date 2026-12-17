@@ -14,12 +14,13 @@ import test from './screens/test';
 import fill from './screens/fill';
 import paper from './screens/paper';
 import quote from './screens/quote';
+import update from './screens/update';
 import data from './screens/data';
 import docs from './screens/docs';
 import start from './screens/start';
 import account from './screens/account';
 
-const ROUTES: Route[] = [...chart, ...ind, ...combine, ...bots, ...test, ...fill, ...paper, ...quote, ...data, ...docs, ...start, ...account];
+const ROUTES: Route[] = [...chart, ...ind, ...combine, ...bots, ...test, ...fill, ...paper, ...quote, ...data, ...docs, ...start, ...account, ...update];
 
 export type AppState = {
   version: string;
@@ -85,8 +86,15 @@ export function App() {
   useEffect(() => { void reload(); }, [reload]);
   // The first time the app opens it starts on the set-up screen (markets, paper money, look; it can be skipped).
   // It never asks for an account: everything works signed out, and the account is behind its own button.
+  // The first time an updated app opens it starts on What's new (the host says when: `update.state` `whats_new`).
   const first = useRef(true);
-  useEffect(() => { if (state && first.current) { first.current = false; if (!state.settings.setup_done && path === '') go('setup', true); } }, [state, path]);
+  useEffect(() => {
+    if (!state || !first.current) return;
+    first.current = false;
+    if (path !== '') return;
+    if (!state.settings.setup_done) { go('setup', true); void rpc('update.state').catch(() => {}); return; }
+    void rpc<{ whats_new: boolean }>('update.state').then((u) => { if (u.whats_new && location.hash.replace(/^#\/?/, '') === '') go('update'); }).catch(() => {});
+  }, [state, path]);
   // Once at start, ask each venue for its market list (kept an hour on disk): search then finds every market, and
   // the dots at the bottom say which venues answer. One venue after the other, never in a burst.
   useEffect(() => {

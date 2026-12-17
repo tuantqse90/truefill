@@ -4,9 +4,18 @@ What changed in Truefill, newest first. The download page (getchord.xyz/truefill
 so a new entry goes here, in the same shape: `## <version> · <day> <month> <year>`, one line that says what the version
 is, then one bullet per change.
 
+## 0.1.1 · 18 Dec 2026
+
+Paper market making, and the app now tells you when a newer version is out.
+
+- Market making on paper: one quoting rule (spread, size, refresh, skew, one side or both) tested on a recorded order book, or quoting on the live book, filled by the same simulator as true fill. Paper, then Market making.
+- Truefill looks on GitHub once a day for a newer version and says so in the bell, with the download for your Mac. Settings turns it off. Nothing installs itself.
+- What's new: opens once after an update, and from Settings and search.
+- Builds for both Apple silicon and Intel Macs.
+
 ## 0.1.0 · 17 Dec 2026
 
-The first build to download: `Truefill_0.1.0_aarch64.dmg`, for Mac with Apple silicon, macOS 12 or later, Python inside.
+The first build to download: `Truefill_0.1.0_aarch64.dmg` for Apple silicon and, from 18 Dec, `Truefill_0.1.0_x64.dmg` for Intel. macOS 12 or later, Python inside.
 
 - Kuru on Monad is the fifth venue: its own candles for all ten markets, its order book recorded live from the chain, and true fill on that book.
 - A paper bot's long position on Kuru opens in Chord, filled in, for you to place yourself.

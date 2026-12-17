@@ -1,4 +1,4 @@
-# Truefill bot library 0.1.0
+# Truefill bot library 0.1.1
 
 Truefill tests a trading bot on past candles of a perpetual futures market, then on paper. A bot is one Python file.
 This page is everything a bot may use. If you are an AI assistant asked for a bot: answer with one whole file (the imports, one class
