@@ -115,7 +115,7 @@ write bots on candles:
   prices nothing itself.
 - Monte is used as a library, unmodified, pinned at one commit in `crates/fill/Cargo.toml` (`monte-simulator`,
   `monte-core`, `monte-engine`, `monte-execution`, `monte-feed`). One file drives it: `crates/fill/src/sim.rs`.
-- What Truefill adds around it: candles and funding from four venues kept on your disk, a bar engine with stops, takes,
+- What Truefill adds around it: candles and funding from five venues kept on your disk, a bar engine with stops, takes,
   fees, funding and leverage, 140 indicators, bots as plain Python files, the tester's screens, paper trading, and the
   recorder that turns a venue's public stream into the recording Monte replays.
 
@@ -153,6 +153,7 @@ flowchart TB
 
   data -->|"HTTPS, public data"| venues[("Lighter, Hyperliquid,<br/>Binance, OKX")]
   live -->|"WebSocket, public data"| venues
+  data -->|"HTTPS: candles, and the book<br/>read from Monad's public RPC"| kuru[("Kuru<br/>(on Monad)")]
   host --> disk[("The app's data folder")]
   data --> disk
   live --> disk
@@ -172,7 +173,7 @@ opened and clicked in a browser. A screen that works through that bridge works i
 | `crates/core` (`truefill-core`) | Rolling maths over series, the indicator registry and what each draws, the nine order book indicators, rules and votes, the bar engine and its statistics, the dataset and recording formats as bytes. No I/O, no clock, no threads: the same input always gives the same output | serde |
 | `crates/py` (`truefill._core`) | The compiled half of the Python library: holds one market's bars, runs a bot over them with the core's engine, computes every indicator with the code the chart draws. PyO3, abi3, Python 3.10 and later | core |
 | `python/truefill` | The public library: `Bot`, `Param`, `Indicator`, every indicator by name, rule helpers, the worker, the command line, and the library's description of itself (`truefill.api()`, `truefill.docs()`) | `_core` |
-| `crates/data` (`truefill-data`) | One client per venue, the store on disk, downloads page by page, gaps, the archive of old Hyperliquid candles, OKX's daily order book files | core |
+| `crates/data` (`truefill-data`) | One client per venue, the store on disk, downloads page by page, gaps, the archive of old Hyperliquid candles, OKX's daily order book files, Kuru's book rebuilt from the chain | core |
 | `crates/live` (`truefill-live`) | One market's order book and trades over the venue's public WebSocket, and recordings of them | core, fill |
 | `crates/fill` (`truefill-fill`) | True fill: a test's orders priced on a recording, where the difference went, what a recording holds and its picture, venue messages into events | core, Monte |
 | `crates/host` (`truefill-host`) | Everything the window can ask, behind `dispatch(cmd, json)`: one file per area in `src/cmd/`, the pool of Python workers, long jobs, the bell | core, data, live, fill |
@@ -253,7 +254,9 @@ A candle test fills every order at one price. True fill asks what the same order
 
 1. **A recording.** `truefill-live` writes what the venue's public stream sends for one market: whole books, level
    changes, public trades, in the order they arrived. For OKX a past day can also be read from the venue's own
-   daily files into the same kind of recording.
+   daily files into the same kind of recording. Kuru's order book lives on Monad, so any past day of it is read from
+   the chain: the book at the day's first block, then every order rested, removed or filled, block by block (see
+   below).
 2. **The orders.** For every trade of the test that falls inside a recording:
    - the entry is a taker order decided at the open of the entry bar, reaching the venue `delay` ms later;
    - a stop exit fires at the first moment the recording shows the stop level reached, then a taker order;
@@ -268,6 +271,29 @@ A candle test fills every order at one price. True fill asks what the same order
 A recording can be a day of a busy market, tens of millions of events, and a trade can be held for days. The check
 reads a recording two minutes at a time; a test holds that answer equal, bit for bit, to the check on the whole
 recording at once.
+
+### Kuru's book from the chain
+
+Kuru is an order book on Monad: every order rests in a contract, and every change of the book is a log of it. A past
+day of a Kuru market becomes a recording like any other (`crates/data/src/kuru/chain.rs`):
+
+1. The day's first and last blocks are found by their time. The book at the block before is read from the market's
+   own `getL2Book` view, and written as the first whole book.
+2. The market's logs are read in order, 100 blocks a call, 40 calls a request: an order rested, an order removed, a
+   fill (with what is left of the resting order). The book is kept order by order, so a removal takes off exactly
+   what that order had. A fill prints a trade at its block's time; then the new size of every level it changed.
+3. Every 1,000 blocks (about five minutes), and wherever a passive band moved, the book is read from the chain
+   again and its levels win. An order can be shrunk by the contract without a log (`minSizeAfterBlock`), and this is
+   where that is caught.
+4. The book is written whole at every minute mark. A quiet minute has no event at all: every block was read and
+   nothing changed. So true fill calls a recording from the chain broken only after 65 seconds without an event,
+   where a venue's stream is broken after 5.
+
+Measured on 17 Dec 2026: rebuilt this way the book was the chain's own at every check over 15 minutes of WETH and a
+whole quiet day of MON (288 checks, 31,500 logs, not one level off); on a busy day of MON in November (1.34 million
+logs) 110 levels were set in 286 checks. A block's time is its second from the chain and its place in that second
+from Monad's steady pace (about 302 ms a block), so a time is off by less than a block. A quiet day takes about a
+minute and a half to read, a busy one under three.
 
 ### How paper works
 
@@ -293,6 +319,7 @@ at the next bar's open. The trades that were not there the run before are the fi
 | Hyperliquid | perps | 0.045% | 1 Jan 2023 |
 | Binance | USD-M futures | 0.05% | 8 Sep 2019 |
 | OKX | swaps | 0.05% | 25 Feb 2022 |
+| Kuru (Monad) | spot: MON, WETH, cbBTC, XAUt0 against USDC | 0.095% | 15 Oct 2026 |
 
 - Six timeframes: 1m, 5m, 15m, 1h, 4h, 1d. Each is kept as it was downloaded.
 - One client per venue (`crates/data`): blocking calls, one request at a time per venue, paced below what the venue
@@ -302,6 +329,10 @@ at the next bar's open. The trades that were not there the run before are the fi
   and every timeframe.
 - **Only closed bars are history.** No test trades the bar that is still forming, and paper never takes it in.
 - Hyperliquid serves only its latest 5,000 candles. Older ones come from Truefill's archive.
+- Kuru publishes no candles. Its markets' candles come from Truefill's archive: the token's price on Monad, made from
+  the trades of every exchange of the chain, with a flat candle for a minute without a trade. Spot: no funding. Its
+  taker fee depends on the taker's tier (0.035%, 0.095% or 0.2% in the trades read on 17 Dec 2026); the default is the
+  middle one, and Settings changes it.
 - A CSV of candles can be imported as its own market. It has no funding, and whatever needs a venue (update, order
   book, true fill, paper) says so in a sentence.
 - The app ships with one market so it works offline on first launch: SOL on Lighter, 1h, 389 days, the venue's own
@@ -331,7 +362,7 @@ data/markets/{venue}/{symbol}/{tf}.bars      48-byte records: time, open, high, 
 data/markets/{venue}/{symbol}/funding.bin    16-byte records: time, percent
 data/markets/{venue}/{symbol}/x_{key}.bin    an extra series: open interest, long/short, ...
 tapes/{venue}/{symbol}/{start ms}.tape       an order book recording
-tapes/{venue}/{symbol}/{day ms}.day.tape     a day read from the venue's own files (OKX)
+tapes/{venue}/{symbol}/{day ms}.day.tape     a day read from the venue's own files (OKX) or from the chain (Kuru)
 tests/                    saved tests and their list
 optimise/                 the last search of each bot
 fills/                    the last true fill check of each bot
@@ -436,8 +467,10 @@ docs/img/     the pictures of this page
 ## Network and privacy
 
 - The app talks to the four venues' **public** market data endpoints (HTTPS for candles and funding, WebSocket for
-  the live book), to OKX's public files for a past day's order book, and to Truefill's archive for old Hyperliquid
-  candles (`GET https://api.getchord.xyz/v1/hl/candles`, no key). Nothing else.
+  the live book), to OKX's public files for a past day's order book, to Monad's public RPC for a past day of Kuru's
+  order book (`https://rpc.monad.xyz`, no key: the market contracts' logs and their `getL2Book` view), and to
+  Truefill's archive for old Hyperliquid candles and Kuru's candles (`GET https://api.getchord.xyz/v1/hl/candles`
+  and `/v1/candles`, no key). Nothing else.
 - No account is needed and no key is ever asked for. An account, if you make one, is a name and a key kept in the
   keychain of your Mac; nothing is sent anywhere.
 - No telemetry. Bots, tests, data and recordings stay in the app's folder, and "Export everything" hands you your
@@ -447,7 +480,9 @@ docs/img/     the pictures of this page
 
 - **No live trading.** v1 is the tester and paper. There is no code path that signs or sends an order.
 - True fill needs a recording of the seconds a trade happened in: one you recorded, or for OKX a past day read from
-  the venue's files. A test over a year is checked only where a recording covers it.
+  the venue's files, or for Kuru a past day read from the chain. A test over a year is checked only where a recording
+  covers it.
+- Kuru's book is not followed live yet: a day can be read once it is over.
 - True fill has not been compared with a real executed order.
 - macOS only so far. No Windows or Linux build has been made, and the macOS build is unsigned.
 - Syncing an account between machines is not turned on.

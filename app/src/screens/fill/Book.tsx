@@ -137,6 +137,8 @@ export function Book({ market, win, bounds, sizes, delay0, onWin }: { market: Ma
           {fig('Cost', money(-f.cost), f.cost > 0 ? 'var(--dn)' : 'var(--up)')}
           {fig('Cost, bps', f.bps.toFixed(2))}
           {fig('Price levels used', String(f.levels))}
+          {/* a thin book (Kuru's, or any at a big size) ends before the order does: say how much found nothing */}
+          {f.left > 0 && f.coins > 0 ? fig('Not filled', `${Math.max(1, Math.round((f.left / f.coins) * 100))}%`, 'var(--dn)') : null}
         </> : <div style={{ fontSize: 14, color: 'var(--mid)' }}>{hit && hit.t === t && hit.message ? hit.message : stage && stage.empty ? 'Nothing was recorded in this stretch.' : 'Click the book to place an order at that moment.'}</div>}
         <Grow />
         {costs && costs.avg_bps !== null ? fig('Average moment', costs.avg_bps.toFixed(2) + ' bps', undefined, 20) : null}

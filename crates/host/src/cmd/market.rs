@@ -243,7 +243,7 @@ fn bars(h: &Host, a: &Value) -> Res {
 // ---- how long a download takes -----------------------------------------------------------------------------------
 
 /// What one call to a venue carries and how often one may go out. These mirror the pace kept in `truefill-data`
-/// (`lighter.rs`, `hyperliquid.rs`, `binance.rs`, `okx.rs`), which does not publish them: a change there is a change
+/// (`lighter.rs`, `hyperliquid.rs`, `binance.rs`, `okx.rs`, `kuru.rs`), which does not publish them: a change there is a change
 /// here.
 struct Pace {
     /// Candles in one answer.
@@ -276,6 +276,9 @@ fn pace(venue: &str) -> Pace {
         // funding is one call when it is recent, a list and two month files when it is old. Served from 25 Feb 2022
         // 16:00 UTC (`okx.rs` `SINCE`).
         "okx" => Pace { page: 300.0, gap: 0.2, funding_gap: 0.6, funding_every: 8 * HOUR, opened: 1_645_804_800_000, weights: false, own: 0 },
+        // candles from the archive (`kuru.rs`): 1,000 a call at its pace; spot, so no funding and no call for it.
+        // Served from the day the markets were made, 15 Oct 2026
+        "kuru" => Pace { page: 1000.0, gap: ARCHIVE_GAP, funding_gap: 0.0, funding_every: i64::MAX, opened: 1_792_022_400_000, weights: false, own: 0 },
         _ => Pace { page: 1500.0, gap: 0.55, funding_gap: 1.2, funding_every: 8 * HOUR, opened: 1_567_900_800_000, weights: false, own: 0 },         // 8 Sep 2019
     }
 }
@@ -879,6 +882,8 @@ fn overview(h: &Host) -> Value {
         sizes[3] += bytes;
         rows.push(json!({ "kind": "book", "venue": venue, "venue_name": venue_name(&venue), "symbol": symbol, "name": names.get(&symbol).cloned().unwrap_or_else(|| symbol.clone()),
             "first": from, "last": to, "end": to, "bytes": bytes, "count": r["events"], "on": r["on"], "state": r["state"], "seconds": parts.iter().map(|p| (p.1 - p.0) / 1000).sum::<i64>(),
+            // a venue whose book is only read a past day at a time (Kuru's chain) can not be recorded from here
+            "live": super::live::records(&venue),
             // the time between two stretches was not recorded: drawn as empty, it is not a fault
             "gaps": parts.windows(2).take(GAPS_DRAWN).map(|w| json!([w[0].1, w[1].0, true])).collect::<Vec<_>>(), "gaps_n": parts.len().saturating_sub(1) }));
     }
@@ -1172,10 +1177,13 @@ mod tests {
         assert_eq!(p["items"][0]["requests"].as_f64(), Some(8.0 + 1.0 + 2.0), "8 archive calls, 1 to the venue, 2 for funding");
         assert!(p["seconds"].as_f64().unwrap() >= 8.0 * 1.5 + 0.5 + 2.0 * 0.5);
 
-        // Lighter serves everything; what is on this Mac already is not fetched again
+        // Lighter serves everything; what is on this Mac already is not fetched again: the new bars are the hours since
+        // the sample's last bar, a count that grows with the clock (a fixed bound here went red days after a packing)
         let p = plan(&h, &json!({ "venue": "lighter", "symbols": ["SOL"], "tfs": ["1h"], "days": 91 })).unwrap();
         let (bars, held, new) = (p["bars"].as_u64().unwrap(), p["held"].as_u64().unwrap(), p["bars_new"].as_u64().unwrap());
-        assert!((2184..=2185).contains(&bars) && held > 2000 && new == bars - held && new < 100, "{p}");
+        let (sample, _) = dataset::from_bytes(SAMPLE).unwrap();
+        let since = ((crate::ctx::now_ms() - sample.t[sample.n - 1]) / HOUR).min(bars as i64);
+        assert!((2184..=2185).contains(&bars) && new == bars - held && (new as i64 - since).abs() <= 1, "{p} ({since} h since the sample)");
         assert_eq!(p["cut"], json!([]));
         let p = plan(&h, &json!({ "venue": "lighter", "symbols": ["ETH"], "tfs": ["1h", "1m"], "all": true })).unwrap();
         assert_eq!((p["open_ended"].as_bool(), p["items"][0]["tf"].as_str(), p["items"][0]["from"].as_i64()), (Some(true), Some("1m"), Some(1_737_072_000_000)));

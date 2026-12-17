@@ -13,14 +13,16 @@ export type Check = {
   error?: { type: string; message: string; line: number | null } | null;
 };
 export type Win = { t0: number; t1: number };
-/** `past`: the venue publishes its own order book of days that are over (`live.past` lists them). */
-export type FillState = { market: Market; recording: Rec | null; delay_ms: number; hold_ms: number; fee: number; past: boolean; sizes: number[]; window: Win | null; last: Check | null };
+/** `past`: the venue gives its own order book of days that are over (`live.past` lists them), from its `files` or
+ * from the `chain` its book is on. `live`: the book can be recorded here as it happens. */
+export type FillState = { market: Market; recording: Rec | null; delay_ms: number; hold_ms: number; fee: number; past: boolean; past_from: 'files' | 'chain' | null; live: boolean; sizes: number[]; window: Win | null; last: Check | null };
 export type Prog = { phase: 'candles' | 'test' | 'book'; done?: number; total?: number; covered?: number; true_net?: number; candles?: number; day?: number; days?: Day[] };
 
 /** `live.past`: the days of order book a venue publishes. `bytes` is the file to download, `keeps` what the day takes here. */
 export type PastDay = { t: number; bytes: number; keeps: number; held: boolean };
+/** `source` `chain`: the sizes are measured on a sample of each day, not a file's size. */
 export type Past = {
-  can: boolean; venue: string; symbol: string; now?: number; job?: string | null; days: PastDay[];
+  can: boolean; venue: string; symbol: string; now?: number; job?: string | null; days: PastDay[]; source?: 'files' | 'chain';
   held?: { days: number; bytes: number }; plan?: { days: number; bytes: number; keeps: number; seconds: number };
 };
 /** `live.fetch` at work: the day being read (`n` of `days`, `list` = every day asked for), and the whole job's share. */

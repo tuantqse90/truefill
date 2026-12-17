@@ -16,7 +16,7 @@ export type Step = 'Code' | 'Report' | 'Replay' | 'Optimise' | 'True fill';
 const STEPS: [Step, string, IconName][] = [['Code', 'code', 'code'], ['Report', 'report', 'chart'], ['Replay', 'replay', 'play'], ['Optimise', 'optimise', 'cube'], ['True fill', 'fill', 'layers']];
 /** The route of one step of one bot: `bot/ma_cross.py/report`. */
 export const botPath = (file: string, step: string) => `bot/${seg(file)}/${step}`;
-export const VENUE: Record<string, string> = { lighter: 'Lighter', hyperliquid: 'Hyperliquid', binance: 'Binance', okx: 'OKX', file: 'Imported' };
+export const VENUE: Record<string, string> = { lighter: 'Lighter', hyperliquid: 'Hyperliquid', binance: 'Binance', okx: 'OKX', kuru: 'Kuru', file: 'Imported' };
 
 /** A bot's settings from the host. `setMarket` changes the market it is tested on. `reload` after a step saved a result. */
 export function useBot(file: string) {

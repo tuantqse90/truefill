@@ -512,7 +512,7 @@ fn paid(h: &Host, k: &Key, step: i64, closed: i64) -> bool {
 }
 
 fn venue_name(id: &str) -> &str {
-    match id { "lighter" => "Lighter", "hyperliquid" => "Hyperliquid", "binance" => "Binance", "okx" => "OKX", other => other }
+    match id { "lighter" => "Lighter", "hyperliquid" => "Hyperliquid", "binance" => "Binance", "okx" => "OKX", "kuru" => "Kuru", other => other }
 }
 
 fn wants(h: &Host, what: &str) -> bool { super::super::app::settings(h)["notify"][what].as_bool().unwrap_or(true) }

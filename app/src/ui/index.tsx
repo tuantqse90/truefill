@@ -1,6 +1,6 @@
 // The small parts every screen is made of. They are the design kit's helpers (lib.py: ico, mark, coin, btn, panel,
 // table, seg, field, check) as components; sizes and colours are the kit's.
-import { CSSProperties, ReactNode, useEffect, useState } from 'react';
+import { CSSProperties, ReactNode, useEffect, useRef, useState } from 'react';
 import { IC, IconName } from './icons';
 
 export type { IconName };
@@ -27,9 +27,11 @@ const HAVE = new Set(['AAPL', 'AMZN', 'ANT', 'AVAX', 'BNB', 'BRENTOIL', 'BTC', '
 export function baseOf(symbol: string) { return symbol.replace(/-SWAP$/i, '').replace(/[-_/:]?(USDT|USDC|USD|PERP)$/i, '').replace(/^(1000000|1000|k)(?=[A-Z])/, '') || symbol; }
 /** A venue's symbol as it is printed in a narrow place: OKX ends every perpetual with -SWAP, which says nothing here. */
 export function tidy(symbol: string) { return symbol.replace(/-SWAP$/i, ''); }
+/** The coin a wrapped or bridged token stands for, for its picture only (its name stays the venue's: Kuru's WETH). */
+const PICTURE_OF: Record<string, string> = { WETH: 'ETH', cbBTC: 'BTC', XAUt0: 'XAU' };
 /** A market's round logo. A coin with no picture gets its first letter. */
 export function Coin({ s, z = 16 }: { s: string; z?: number }) {
-  const b = baseOf(s), round: Css = { width: z, height: z, borderRadius: '50%', flex: 'none', display: 'grid', placeItems: 'center' };
+  const b = PICTURE_OF[baseOf(s)] || baseOf(s), round: Css = { width: z, height: z, borderRadius: '50%', flex: 'none', display: 'grid', placeItems: 'center' };
   if (b === 'ETH' || b === 'XRP') { const k = b === 'ETH' ? 1 : 0.62; return <span style={{ ...round, background: '#E9EAEC' }}><img src={`./coins/${b}.svg`} alt="" style={{ width: z * k, height: z * k, display: 'block' }} /></span>; }
   if (b === 'HYPE') return <span style={{ ...round, background: '#0B2B27' }}><img src="./coins/HYPE.svg" alt="" style={{ width: z * 0.68, height: z * 0.68, display: 'block' }} /></span>;
   if (HAVE.has(b)) return <img src={`./coins/${b}.svg`} alt="" style={{ width: z, height: z, borderRadius: '50%', flex: 'none', display: 'block' }} />;
@@ -64,11 +66,18 @@ export function Panel({ title, tabs, tab, onTab, right, style, pad = 0, children
 }
 
 /** A row of choices where one is on (timeframes, venues, modes). */
+/** `fill`: the choices share the width; when they do not fit (five venues in Market Watch) the row scrolls sideways
+ *  and the chosen one is brought into view. */
 export function Seg<T extends string>({ list, value, onChange, h = 26, fill, style, label }: { list: readonly T[] | readonly [T, ReactNode][]; value: T; onChange: (v: T) => void; h?: number; fill?: boolean; style?: Css; label?: string }) {
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const b = fill ? box.current?.querySelector<HTMLElement>('[aria-checked="true"]') : null;
+    if (b && box.current && box.current.scrollWidth > box.current.clientWidth) b.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [value, fill]);
   return (
-    <div role="radiogroup" aria-label={label} style={{ display: 'flex', gap: 2, background: 'var(--rai)', borderRadius: 8, padding: 3, ...style }}>
+    <div ref={box} role="radiogroup" aria-label={label} style={{ display: 'flex', gap: 2, background: 'var(--rai)', borderRadius: 8, padding: 3, ...(fill ? { overflowX: 'auto', scrollbarWidth: 'none' } : {}), ...style }}>
       {list.map((x) => { const [v, t] = Array.isArray(x) ? (x as [T, ReactNode]) : [x as T, x as ReactNode]; const on = v === value; return (
-        <button key={v} type="button" role="radio" aria-checked={on} onClick={() => onChange(v)} style={{ flex: fill ? '1 1 auto' : undefined, height: h, padding: fill ? '0 5px' : '0 10px', border: 0, borderRadius: 6, font: '600 12px/1 var(--font)', whiteSpace: 'nowrap', background: on ? 'var(--ink)' : 'transparent', color: on ? 'var(--app)' : 'var(--mid)' }}>{t}</button>); })}
+        <button key={v} type="button" role="radio" aria-checked={on} onClick={() => onChange(v)} style={{ flex: fill ? '1 0 auto' : undefined, height: h, padding: fill ? '0 5px' : '0 10px', border: 0, borderRadius: 6, font: '600 12px/1 var(--font)', whiteSpace: 'nowrap', background: on ? 'var(--ink)' : 'transparent', color: on ? 'var(--app)' : 'var(--mid)' }}>{t}</button>); })}
     </div>
   );
 }

@@ -42,7 +42,7 @@ pub fn call(h: &Arc<Host>, verb: &str, a: &Value) -> Res {
 }
 
 fn f(v: &Value, k: &str) -> f64 { v[k].as_f64().unwrap_or(0.0) }
-fn venue_name(id: &str) -> &str { match id { "lighter" => "Lighter", "hyperliquid" => "Hyperliquid", "binance" => "Binance", "okx" => "OKX", super::import::VENUE => super::import::NAME, other => other } }
+fn venue_name(id: &str) -> &str { match id { "lighter" => "Lighter", "hyperliquid" => "Hyperliquid", "binance" => "Binance", "okx" => "OKX", "kuru" => "Kuru", super::import::VENUE => super::import::NAME, other => other } }
 /// `H1` for `1h`: the way the screens name a timeframe.
 fn tf_name(tf: &str) -> String {
     let (n, u) = tf.split_at(tf.len().saturating_sub(1));

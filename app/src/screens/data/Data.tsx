@@ -55,6 +55,7 @@ function Line({ r, axis }: { r: Row; axis: Overview['axis'] }) {
 
 function Status({ r, it }: { r: Row; it?: Item }) {
   if (it) return it.state === 'waiting' ? <Sp c="var(--mid)">Waiting</Sp> : <span style={{ display: 'flex', alignItems: 'center', gap: 9 }}><Meter share={it.share} />{Math.round(it.share * 100)}%</span>;
+  if (r.kind === 'book' && r.live === false) return <Sp c="var(--mid)">Past days</Sp>;
   if (r.kind === 'book') return r.on ? <span style={{ display: 'flex', alignItems: 'center', gap: 7, fontWeight: 600, whiteSpace: 'nowrap' }}><span aria-hidden="true" style={{ width: 7, height: 7, borderRadius: 4, background: 'var(--tr)' }} />Recording</span> : <Sp c="var(--mid)">Stopped</Sp>;
   if (r.kind !== 'candles') return <Sp c="var(--mid)">Ready</Sp>;
   if (r.error) return <span title={r.error.message} style={{ color: 'var(--dn)', fontWeight: 600 }}>{r.error.code === 'offline' ? 'Not reached' : r.error.code === 'banned' ? 'Blocked' : r.error.code === 'limited' ? 'Slowed down' : 'Failed'}</span>;
@@ -146,7 +147,7 @@ export function DataBody() {
       <main style={{ ...GRID, display: 'flex', flexDirection: 'column' }}>
         {notices}
         <Card style={{ flex: 1 }}>
-          <Note title="No market is on this Mac yet" action={<>{csv}<B2 kind="main" icon="plus" to="data/add" h={42} style={{ borderRadius: 10 }}>Add data</B2></>}>Download candles and funding from Lighter, Hyperliquid, Binance or OKX. They are kept in this folder.<span style={{ display: 'flex', justifyContent: 'center', marginTop: 10 }}>{folder}</span></Note>
+          <Note title="No market is on this Mac yet" action={<>{csv}<B2 kind="main" icon="plus" to="data/add" h={42} style={{ borderRadius: 10 }}>Add data</B2></>}>Download candles and funding from Lighter, Hyperliquid, Binance, OKX or Kuru. They are kept in this folder.<span style={{ display: 'flex', justifyContent: 'center', marginTop: 10 }}>{folder}</span></Note>
         </Card>
       </main>
     );
@@ -160,7 +161,7 @@ export function DataBody() {
           <div style={{ fontSize: 104, lineHeight: 0.88, fontWeight: 650, letterSpacing: '-.055em', whiteSpace: 'nowrap' }}>{bytes(d.bytes)}</div>
           <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 11 }}>
             <div style={{ display: 'flex', gap: 3, height: 22 }}>{d.kinds.filter((k) => k.bytes > 0).map((k) => <span key={k.kind} style={{ width: `${Math.max(0.5, k.share * 100)}%`, background: KIND[k.kind][1], borderRadius: 5 }} />)}</div>
-            <div style={{ display: 'flex', gap: 24, fontSize: 14, whiteSpace: 'nowrap' }}>{d.kinds.filter((k) => k.bytes > 0).map((k) => <span key={k.kind} style={{ display: 'flex', alignItems: 'center', gap: 8 }}><span style={{ width: 11, height: 11, borderRadius: 3, background: KIND[k.kind][1] }} />{KIND[k.kind][0]}<span style={{ color: 'var(--mid)' }}>{bytes(k.bytes)}</span></span>)}</div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', columnGap: 24, rowGap: 4, fontSize: 14, whiteSpace: 'nowrap' }}>{d.kinds.filter((k) => k.bytes > 0).map((k) => <span key={k.kind} style={{ display: 'flex', alignItems: 'center', gap: 8 }}><span style={{ width: 11, height: 11, borderRadius: 3, background: KIND[k.kind][1] }} />{KIND[k.kind][0]}<span style={{ color: 'var(--mid)' }}>{bytes(k.bytes)}</span></span>)}</div>
             {folder}
           </div>
           <div style={{ display: 'flex', gap: 8 }}>
@@ -198,7 +199,7 @@ export function DataBody() {
                   <Status r={r} it={it} />
                   <span style={{ display: 'flex', gap: 6, width: 66, justifyContent: 'flex-end', marginLeft: 6, flex: 'none' }}>
                     {r.kind === 'book' ? <>
-                      <Tool icon={r.on ? 'stop' : 'play'} label={r.on ? `Stop recording ${r.name}'s order book` : `Record ${r.name}'s order book`} onClick={() => void act('live.record', { market: m, on: !r.on })} />
+                      {r.live === false ? null : <Tool icon={r.on ? 'stop' : 'play'} label={r.on ? `Stop recording ${r.name}'s order book` : `Record ${r.name}'s order book`} onClick={() => void act('live.record', { market: m, on: !r.on })} />}
                       <Tool icon="trash" label={`Delete the order book recording of ${r.name}`} onClick={() => setDel(r)} />
                     </> : r.kind !== 'candles' ? null : it ? <Tool icon="stop" label={`Stop the download of ${r.name} ${tfName(r.tf!)}`} onClick={() => void act('market.stop', { market: m })} /> : <>
                       {r.venue === 'file' ? null : <Tool icon="down2" label={`Bring ${r.name} ${tfName(r.tf!)} up to date`} onClick={() => void act('market.update', { market: m })} />}
@@ -227,7 +228,7 @@ export function DataBody() {
       </Card>
       {del && del.kind === 'book' ? (
         <Confirm title={`Delete the order book recording of ${del.name}?`} yes="Delete" onNo={() => setDel(null)} onYes={async () => { await act('live.remove', { market: { venue: del.venue, symbol: del.symbol } }); setDel(null); }}>
-          {bytes(del.bytes)} recorded on {del.venue_name} from {dtime(del.first)} to {dtime(del.last)} UTC leave this Mac.{del.on ? ' Recording stops.' : ''} A true fill check reads this recording.
+          {bytes(del.bytes)} {del.live === false ? `read from ${del.venue_name}'s chain` : `recorded on ${del.venue_name}`} from {dtime(del.first)} to {dtime(del.last)} UTC leave this Mac.{del.on ? ' Recording stops.' : ''} A true fill check reads this recording.
         </Confirm>
       ) : del ? (
         <Confirm title={`Delete ${del.name} ${tfName(del.tf!)}?`} yes="Delete" onNo={() => setDel(null)} onYes={async () => { await act('market.remove', { market: { venue: del.venue, symbol: del.symbol, tf: del.tf } }); setDel(null); }}>

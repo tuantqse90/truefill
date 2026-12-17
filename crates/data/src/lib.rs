@@ -15,6 +15,7 @@ mod binance;
 mod error;
 mod fetch;
 mod hyperliquid;
+mod kuru;
 mod lighter;
 mod net;
 mod okx;
@@ -26,6 +27,7 @@ pub use binance::Binance;
 pub use error::Error;
 pub use fetch::{download, fill_gaps, Progress, Summary};
 pub use hyperliquid::Hyperliquid;
+pub use kuru::{Kuru, Replay};
 pub use lighter::Lighter;
 pub use net::banned_until;
 pub use okx::{BookDay, BookGot, BookProgress, Okx};
@@ -140,13 +142,44 @@ pub fn venue(id: &str) -> Option<Box<dyn Venue>> {
         "hyperliquid" => Some(Box::new(Hyperliquid::new())),
         "binance" => Some(Box::new(Binance::new())),
         "okx" => Some(Box::new(Okx::new())),
+        "kuru" => Some(Box::new(Kuru::new())),
         _ => None,
     }
 }
 
 /// Every venue, in the order the app lists them.
 pub fn venues() -> Vec<Box<dyn Venue>> {
-    vec![Box::new(Lighter::new()), Box::new(Hyperliquid::new()), Box::new(Binance::new()), Box::new(Okx::new())]
+    vec![Box::new(Lighter::new()), Box::new(Hyperliquid::new()), Box::new(Binance::new()), Box::new(Okx::new()), Box::new(Kuru::new())]
+}
+
+/// Whether a venue gives the order book of days that are over: OKX publishes a file a day, Kuru's book is on the chain.
+pub fn publishes_book(venue: &str) -> bool {
+    matches!(venue, "okx" | "kuru")
+}
+
+/// The days of `[from, to]` of a market's book that a venue gives, oldest first (none for the other venues).
+pub fn book_days(venue: &str, symbol: &str, from: i64, to: i64) -> Result<Vec<BookDay>, Error> {
+    match venue {
+        "okx" => Okx::new().book_days(symbol, from, to),
+        "kuru" => Kuru::new().book_days(symbol, from, to),
+        _ => Ok(Vec::new()),
+    }
+}
+
+/// Reads one of those days into a recording's events, oldest first.
+pub fn book_day(
+    venue: &str,
+    symbol: &str,
+    day: &BookDay,
+    on: &mut dyn FnMut(truefill_core::tape::Event) -> std::io::Result<()>,
+    progress: &mut dyn FnMut(BookProgress),
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<BookGot, Error> {
+    match venue {
+        "okx" => Okx::new().book_day(symbol, day, on, progress, cancel),
+        "kuru" => Kuru::new().book_day(symbol, day, on, progress, cancel),
+        other => Err(Error::Unknown(format!("{} does not give its past order book.", venue_name(other)))),
+    }
 }
 
 /// The display name of a venue id (the id itself when it is not one of ours).
@@ -156,6 +189,8 @@ pub(crate) fn venue_name(id: &str) -> &str {
         "hyperliquid" => "Hyperliquid",
         "binance" => "Binance",
         "okx" => "OKX",
+        "kuru" => "Kuru",
+        "archive" => "Truefill's archive",
         other => other,
     }
 }
@@ -187,7 +222,7 @@ mod tests {
     #[test]
     fn venues_by_id() {
         let ids: Vec<&str> = venues().iter().map(|v| v.id()).collect();
-        assert_eq!(ids, ["lighter", "hyperliquid", "binance", "okx"]);
+        assert_eq!(ids, ["lighter", "hyperliquid", "binance", "okx", "kuru"]);
         for id in ids {
             let v = venue(id).unwrap();
             assert_eq!(v.id(), id);

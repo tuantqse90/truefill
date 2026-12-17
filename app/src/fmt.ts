@@ -41,6 +41,7 @@ export function ago(t: number, now = Date.now()) { const d = now - t; return d <
 export const tone = (x: number) => (x >= 0 ? 'var(--up)' : 'var(--dn)');
 export const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
 /** Bytes as "1.2 MB". */
-export function bytes(n: number) { return n >= 1e9 ? (n / 1e9).toFixed(1) + ' GB' : n >= 1e6 ? (n / 1e6).toFixed(1) + ' MB' : n >= 1e3 ? (n / 1e3).toFixed(0) + ' KB' : n + ' B'; }
+/** A size in the unit it reads best in: the unit is picked after rounding, so 999,990,000 bytes is "1.0 GB", not "1000.0 MB". */
+export function bytes(n: number) { return n >= 999.95e6 ? (n / 1e9).toFixed(1) + ' GB' : n >= 999.5e3 ? (n / 1e6).toFixed(1) + ' MB' : n >= 1e3 ? (n / 1e3).toFixed(0) + ' KB' : n + ' B'; }
 /** "H1" for "1h", "M5" for "5m", "D1" for "1d": the way MT5 names timeframes. */
 export function tfName(tf: string) { const m = /^(\d+)([mhd])$/.exec(tf); return m ? m[2].toUpperCase() + m[1] : tf; }

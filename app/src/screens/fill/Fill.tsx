@@ -146,12 +146,12 @@ const Fill: Screen = ({ params }) => {
       <>{bar}
         <Note title={rec?.on ? `Recording ${name} on ${venue}` : 'True fill needs the order book'}
           action={rec?.on ? <>{st.past ? <B2 kind="main" icon="down2" onClick={() => setPast(true)}>Get past days</B2> : null}<B2 onClick={() => void record(false)} disabled={busy}>Stop recording</B2></>
-            : st.past ? <><B2 kind="main" icon="down2" onClick={() => setPast(true)}>Get past days</B2><B2 icon="layers" onClick={() => void record(true)} disabled={busy}>Record {name}</B2></>
+            : st.past ? <><B2 kind="main" icon="down2" onClick={() => setPast(true)}>Get past days</B2>{st.live ? <B2 icon="layers" onClick={() => void record(true)} disabled={busy}>Record {name}</B2> : null}</>
             : <B2 kind="main" icon="layers" onClick={() => void record(true)} disabled={busy}>Record {name} on {venue}</B2>}>
           {rec?.on
             ? 'The book appears here in a few seconds.'
             : st.past
-              ? `A candle test fills a stop at its price and pays no spread. On ${name}'s order book this bot's trades are priced again: the spread, the depth, the delay, and stops that slip. ${venue} publishes its book of the past days: get them and check now, or record ${name} from here on.`
+              ? `A candle test fills a stop at its price and pays no spread. On ${name}'s order book this bot's trades are priced again: the spread, the depth, the delay, and stops that slip. ${st.past_from === 'chain' ? `${venue}'s book is on the chain: get the past days and check now.` : `${venue} publishes its book of the past days: get them and check now, or record ${name} from here on.`}`
               : `A candle test fills a stop at its price and pays no spread. Record ${name}'s order book and this bot's trades are priced again on it: the spread, the depth, the delay, and stops that slip. Recording runs while Truefill is open.`}
           {err ? <div style={{ color: 'var(--dn)', marginTop: 8 }}>{err}</div> : null}
         </Note>
@@ -191,12 +191,12 @@ const Fill: Screen = ({ params }) => {
             {err ? <div style={{ fontSize: 12, color: 'var(--dn)' }}>{err}</div> : null}
             <div style={{ display: 'flex', gap: 8, marginTop: 2 }}>
               <B2 kind={done ? 'plain' : 'main'} icon="layers" onClick={() => void check()} style={{ flex: 1 }}>{done ? 'Check again' : 'Check true fill'}</B2>
-              {st.past ? null : <B2 kind="ghost" onClick={() => void record(!rec?.on)} disabled={busy}>{rec?.on ? 'Stop' : 'Record'}</B2>}
+              {st.past || !st.live ? null : <B2 kind="ghost" onClick={() => void record(!rec?.on)} disabled={busy}>{rec?.on ? 'Stop' : 'Record'}</B2>}
             </div>
             {st.past ? (
               <div style={{ display: 'flex', gap: 8 }}>
                 <B2 icon="down2" onClick={() => setPast(true)} style={{ flex: 1 }}>Past days</B2>
-                <B2 kind="ghost" onClick={() => void record(!rec?.on)} disabled={busy}>{rec?.on ? 'Stop recording' : 'Record'}</B2>
+                {st.live ? <B2 kind="ghost" onClick={() => void record(!rec?.on)} disabled={busy}>{rec?.on ? 'Stop recording' : 'Record'}</B2> : null}
               </div>
             ) : null}
           </Card>

@@ -59,6 +59,8 @@ export function Past({ market, name, venue, onClose, onGot }: { market: Market; 
   const stop = () => { if (job) void rpc('job.cancel', { id: job.id }).catch(() => {}); };
 
   const days = past?.days || [], open = days.filter((d) => !d.held), plan = past?.plan, p = job?.progress || null, running = !!job;
+  // Kuru's days are read from the chain: their sizes are measured on a sample
+  const chain = past?.source === 'chain';
   const asked = p?.list || [], at = p ? asked.indexOf(p.day) : -1;
   const head = (
     <div style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '18px 18px 6px 24px' }}>
@@ -83,7 +85,7 @@ export function Past({ market, name, venue, onClose, onGot }: { market: Market; 
     <Sheet w={820} top={76} label="Past days" onClose={onClose}>
       {head}
       <div style={{ padding: '0 24px 14px', fontSize: 13.5, color: 'var(--mid)', lineHeight: 1.45, maxWidth: 640 }}>
-        {venue} publishes its own record of the order book, a day at a time, two to three days after the day. A day from there is priced like one recorded here.
+        {chain ? `${venue}'s order book is on the chain: a day is read from it once the day is over, every change of every block. Sizes are measured on a sample of each day.` : `${venue} publishes its own record of the order book, a day at a time, two to three days after the day.`} A day from there is priced like one recorded here.
       </div>
       <div role="group" aria-label="How many days" style={{ display: 'flex', gap: 8, padding: '0 24px 10px', opacity: running ? 0.5 : 1, pointerEvents: running ? 'none' : undefined }}>
         {QUICK.filter(([n]) => n <= open.length).map(([n, t]) => { const set = open.slice(0, n).map((d) => d.t); return <Opt key={n} on={!running && same(picked, set)} onClick={() => { if (!running) pick(set); }} style={{ height: 36, flex: 1 }}>{t}</Opt>; })}
@@ -112,7 +114,7 @@ export function Past({ market, name, venue, onClose, onGot }: { market: Market; 
           return (
             <Opt key={d.t} on={!running && picked.includes(d.t)} onc="yel" onClick={() => { if (!running) pick(picked.includes(d.t) ? picked.filter((x) => x !== d.t) : [...picked, d.t]); }} style={{ ...tile, opacity: running && !waits ? 0.5 : 1 }}>
               <span style={{ fontSize: 15, fontWeight: 650 }}>{dday(d.t)}</span>
-              <span style={{ fontSize: 12.5, fontWeight: 500, opacity: 0.75 }}>{waits ? 'Waiting' : bytes(d.bytes)}</span>
+              <span style={{ fontSize: 12.5, fontWeight: 500, opacity: 0.75 }}>{waits ? 'Waiting' : `${chain ? '~' : ''}${bytes(d.bytes)}`}</span>
             </Opt>
           );
         })}
@@ -123,12 +125,12 @@ export function Past({ market, name, venue, onClose, onGot }: { market: Market; 
           <span style={{ fontSize: 48, lineHeight: 1, fontWeight: 650, letterSpacing: '-.036em', whiteSpace: 'nowrap', minWidth: 116 }}>{Math.round((p?.share || 0) * 100)}%</span>
           <span style={{ fontSize: 14, color: 'var(--mid)', lineHeight: 1.4 }}>
             <span style={{ display: 'block' }}>{p ? `Day ${p.n + 1} of ${p.days}, ${dday(p.day)}` : 'Starting'}</span>
-            <span style={{ display: 'block' }}>{p && p.left_s !== null ? `${about(p.left_s)} left` : `Reading ${venue}'s files`}</span>
+            <span style={{ display: 'block' }}>{p && p.left_s !== null ? `${about(p.left_s)} left` : chain ? `Reading ${venue}'s book from the chain` : `Reading ${venue}'s files`}</span>
           </span>
           <span style={{ flex: 1 }} />
           <B2 h={50} style={{ fontSize: 17, borderRadius: 11, padding: '0 28px' }} onClick={stop}>Stop</B2>
         </Fragment> : <Fragment key="idle">
-          <span style={{ fontSize: 48, lineHeight: 1, fontWeight: 650, letterSpacing: '-.036em', whiteSpace: 'nowrap', color: plan?.days ? 'var(--ink)' : 'var(--low)' }}>{bytes(plan?.bytes || 0)}</span>
+          <span style={{ fontSize: 48, lineHeight: 1, fontWeight: 650, letterSpacing: '-.036em', whiteSpace: 'nowrap', color: plan?.days ? 'var(--ink)' : 'var(--low)' }}>{chain && plan?.days ? '~' : ''}{bytes(plan?.bytes || 0)}</span>
           <span style={{ fontSize: 14, color: 'var(--mid)', lineHeight: 1.4 }}>
             {plan?.days ? <>
               <span style={{ display: 'block' }}>{plural(plan.days, 'day')} to download, {about(plan.seconds)}</span>

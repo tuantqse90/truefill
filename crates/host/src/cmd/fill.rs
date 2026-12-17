@@ -33,14 +33,27 @@ pub fn call(h: &Arc<Host>, verb: &str, a: &Value) -> Res {
 }
 
 /// The delay a new check starts from, and the part of it the venue itself adds. Lighter holds the taker orders of
-/// a standard account for 300 ms before they reach the book.
+/// a standard account for 300 ms before they reach the book. On Kuru an order is a transaction: it reaches the book
+/// in a block, and Monad makes one about every 300 ms.
 fn delays(venue: &str) -> (u64, u64) {
-    match venue { "lighter" => (350, 300), _ => (100, 0) }
+    match venue { "lighter" => (350, 300), "kuru" => (400, 300), _ => (100, 0) }
+}
+
+/// How long without an event is a hole in a recording. A day read from Kuru's chain has no event while nothing
+/// changes (every block was read: the silence is a book that did not move) and its book whole at every minute.
+fn hole_ms(venue: &str) -> i64 {
+    match venue { "kuru" => 65_000, _ => tf::GAP_MS }
+}
+
+/// The order sizes the book view offers, in USD (the second is where it starts). Kuru's books on the chain hold a few
+/// thousand dollars near the middle (MON on 16 Dec: a $5,000 buy ate its 19 ask levels), so its sizes start lower.
+fn sizes(venue: &str) -> &'static [u64] {
+    match venue { "kuru" => &[500, 1_000, 2_000, 5_000, 15_000, 50_000, 100_000], _ => &[5_000, 15_000, 50_000, 100_000, 200_000, 300_000, 500_000] }
 }
 
 fn cfg(h: &Host, venue: &str, a: &Value) -> Cfg {
     let fee = a["fee"].as_f64().or_else(|| super::app::settings(h)["fees"][venue].as_f64()).unwrap_or(0.00028);
-    Cfg::new(a["delay_ms"].as_u64().unwrap_or(delays(venue).0).min(60_000), fee)
+    Cfg { gap_ms: hole_ms(venue), ..Cfg::new(a["delay_ms"].as_u64().unwrap_or(delays(venue).0).min(60_000), fee) }
 }
 
 fn stem(file: &str) -> &str { file.trim_end_matches(".py") }
@@ -81,8 +94,10 @@ fn state(h: &Arc<Host>, a: &Value) -> Res {
     Ok(json!({
         "market": k, "recording": rec, "delay_ms": delay, "hold_ms": hold, "fee": cfg(h, &k.venue, a).taker_fee,
         // the venue publishes its own book of past days: `live.past` lists them
-        "past": live::publishes(&k.venue),
-        "sizes": [5_000, 15_000, 50_000, 100_000, 200_000, 300_000, 500_000], "window": window, "last": last,
+        "past": live::publishes(&k.venue), "past_from": live::past_from(&k.venue),
+        // the book can be recorded here as it happens
+        "live": live::records(&k.venue),
+        "sizes": sizes(&k.venue), "window": window, "last": last,
     }))
 }
 
@@ -122,7 +137,7 @@ fn stage(h: &Arc<Host>, a: &Value) -> Res {
     if ev.is_empty() { return Ok(json!({ "empty": true, "t0": t0, "t1": t1 })); }
     let s = tf::stage(&ev, t0, t1, cols, rows);
     let cells = cells(&s.depth);
-    let cover = tf::coverage(&ev, Cfg::default().gap_ms);
+    let cover = tf::coverage(&ev, hole_ms(&k.venue));
     Ok(json!({
         "t0": s.t0, "t1": s.t1, "cols": s.cols, "rows": s.rows, "step_ms": s.step_ms, "lo": s.lo, "tick": s.tick, "cells": cells,
         "bid": s.bid, "ask": s.ask, "mid": s.mid, "trades": s.trades, "gaps": cover.gaps, "events": cover.events,

@@ -583,3 +583,108 @@ fn small_candles(v: &dyn Venue, symbol: &str, tf: &str, from: i64, to: i64) -> V
     v.candles(symbol, tf, from, to, &mut |bars: &[Bar]| { out.extend_from_slice(bars); true }).unwrap();
     out
 }
+
+/// Kuru's four markets, and a week of MON's hourly candles from Truefill's archive (a handful of calls).
+#[test]
+#[ignore]
+fn kuru_markets_and_candles() {
+    let k = truefill_data::Kuru::new();
+    let list = k.markets().unwrap();
+    for m in &list { println!("{} {} price {} change {:.4} volume ${:.0} fee {} decimals {}/{}", m.venue, m.symbol, m.price, m.change_24h, m.volume_24h, m.taker_fee, m.price_decimals, m.size_decimals); }
+    let mut names: Vec<&str> = list.iter().map(|m| m.symbol.as_str()).collect();
+    names.sort();
+    assert_eq!(names, ["MON", "WETH", "XAUt0", "cbBTC"]);
+    assert!(list.iter().all(|m| m.price > 0.0 && m.funding.is_nan() && m.taker_fee == 0.00095));
+    let now = now_ms();
+    let bars = small_candles(&k, "MON", "1h", now - 7 * DAY, now);
+    println!("MON 1h: {} candles, first {:?}, last {:?}", bars.len(), bars.first(), bars.last());
+    assert!(bars.len() >= 150 && bars.windows(2).all(|w| w[0].t < w[1].t) && bars.iter().all(|b| b.t % H == 0 && b.v >= 0.0));
+    // the price of the book and of the candles are the same market
+    let m = list.iter().find(|m| m.symbol == "MON").unwrap();
+    assert!((bars.last().unwrap().c / m.price - 1.0).abs() < 0.05, "{} against {}", bars.last().unwrap().c, m.price);
+    // nothing before the markets were made, and pages of 1,000 join without a hole or a double
+    let early = small_candles(&k, "WETH", "1m", 1_792_022_400_000 - 2 * DAY, 1_792_022_400_000 + DAY);
+    assert!(early.first().is_some_and(|b| b.t >= 1_792_022_400_000), "{:?}", early.first());
+    assert!(early.windows(2).all(|w| w[0].t < w[1].t));
+    // a quiet stretch (MON in late October: most minutes without a trade) comes back one candle every minute,
+    // including the minutes a page starts with, and a download that starts in the middle of it too
+    let (from, to) = (1_793_491_200_000, 1_793_491_200_000 + 3 * DAY);
+    for start in [from, from + 37 * 60_000] {
+        let quiet = small_candles(&k, "MON", "1m", start, to);
+        let holes = quiet.windows(2).filter(|w| w[1].t - w[0].t != 60_000).count();
+        println!("MON 1m from {start}: {} candles, {} holes, {} flat", quiet.len(), holes, quiet.iter().filter(|b| b.v == 0.0).count());
+        assert_eq!((quiet.first().map(|b| b.t), holes), (Some(start), 0));
+    }
+    assert!(k.funding("MON", now - DAY, now).unwrap().is_empty());
+}
+
+/// Rebuilt from the logs, Kuru's book is the chain's own at every check: 3,000 blocks of WETH (about 15 minutes,
+/// some 14,000 logs), not a level off. A busy stretch of MON in November (30,000 blocks, 150,000 logs) had 22 levels
+/// set in its 30 checks on 17 Dec 2026: orders the contract shrank without a log (`kuru/chain.rs`).
+#[test]
+#[ignore]
+fn kuru_a_stretch_rebuilt_is_the_chains_book() {
+    use truefill_core::tape::{Book, Event};
+    let k = truefill_data::Kuru::new();
+    for (symbol, first, last, most_set) in [("WETH", 131_620_343u64, 131_623_342u64, 0u64), ("MON", 121_970_001, 122_000_000, 30)] {
+        let started = std::time::Instant::now();
+        let mut book = Book::default();
+        let (mut events, mut back, mut last_t, mut crossed, mut said) = (Vec::new(), 0u64, 0i64, 0u64, 0u64);
+        let r = k.replay_blocks(symbol, first, last, None, &mut |e| {
+            if e.t() < last_t { back += 1; }
+            if e.t() != last_t && book.crossed() { crossed += 1; }
+            last_t = e.t();
+            book.apply(&e);
+            events.push(e);
+            Ok(())
+        }, &mut |done, all, _, _| { said += 1; assert!(done <= all); }, &AtomicBool::new(false)).unwrap();
+        let trades = events.iter().filter(|e| matches!(e, Event::Trade { .. })).count() as u64;
+        let books = events.iter().filter(|e| matches!(e, Event::Book { .. })).count();
+        println!("{symbol} {first}..{last}: {r:?}; {} events, {books} whole books, {trades} trades, crossed {crossed}, back {back}, {said} POSTs of logs, {:.1} s",
+            events.len(), started.elapsed().as_secs_f64());
+        println!("  ends at {:?} / {:?}; minutes {:.1}", book.bid(), book.ask(), (r.got.to - r.got.from) as f64 / 60_000.0);
+        assert_eq!(r.checks, (last / 1000 - (first - 1) / 1000) + u64::from(last % 1000 != 0));
+        assert!(r.set <= most_set, "{} levels differed from the chain's", r.set);
+        assert_eq!((back, r.got.trades, r.got.events as usize, r.got.cancelled), (0, trades, events.len(), false));
+        assert!(trades > 0 && books >= 3 && !book.is_empty());
+        assert_eq!(crossed, 0, "the book crossed between two moments");
+    }
+}
+
+/// A whole day of Kuru's book from the chain (MON, the day before yesterday; `TRUEFILL_KURU_BOOK` names another
+/// market, `TRUEFILL_KURU_DAYS_AGO` another day): the size listed against what came, the time it takes, the day
+/// from midnight to midnight. 15 Dec 2026, MON: 286,277 blocks, 31,500 logs, 1,706 trades, 288 checks and not a
+/// level set, 86 s.
+#[test]
+#[ignore]
+fn kuru_a_day_of_order_book() {
+    use truefill_core::tape::Event;
+    let k = truefill_data::Kuru::new();
+    let symbol = std::env::var("TRUEFILL_KURU_BOOK").unwrap_or_else(|_| "MON".to_string());
+    let now = now_ms();
+    let listed = std::time::Instant::now();
+    let days = k.book_days(&symbol, now - 28 * DAY, now).unwrap();
+    println!("{symbol}: {} days listed in {:.1} s: {:?}", days.len(), listed.elapsed().as_secs_f64(), days.iter().map(|d| d.bytes / 1_000_000).collect::<Vec<_>>());
+    assert!(days.len() >= 27 && days.windows(2).all(|w| w[1].day - w[0].day == DAY));
+    let ago: usize = std::env::var("TRUEFILL_KURU_DAYS_AGO").ok().and_then(|x| x.parse().ok()).unwrap_or(2);
+    let day = &days[days.len() - ago.clamp(1, days.len())];
+    let started = std::time::Instant::now();
+    let (mut books, mut levels, mut trades, mut back, mut last, mut quiet) = (0u64, 0u64, 0u64, 0u64, 0i64, 0i64);
+    let mut progress = truefill_data::BookProgress::default();
+    let r = k.replay_day(&symbol, day.day, &mut |e| {
+        if e.t() < last { back += 1; }
+        if last > 0 { quiet = quiet.max(e.t() - last); }
+        last = e.t();
+        match e { Event::Book { .. } => books += 1, Event::Level { .. } => levels += 1, Event::Trade { .. } => trades += 1 }
+        Ok(())
+    }, &mut |done, all, t, events| { progress = truefill_data::BookProgress { read: done, total: all, t, events }; }, &AtomicBool::new(false)).unwrap();
+    let secs = started.elapsed().as_secs_f64();
+    println!("{symbol} day {}: {r:?}", day.day / DAY);
+    println!("  {books} whole books, {levels} levels, {trades} trades in {secs:.0} s; listed {} MB; blocks {}", day.bytes / 1_000_000, progress.total);
+    assert_eq!(back, 0);
+    assert!(r.got.from == day.day && day.day + DAY - r.got.to < 2_000 && r.got.to < day.day + DAY, "{:?}", r.got);
+    assert!((280_000..=292_000).contains(&progress.total) && progress.read == progress.total);
+    // the book whole at every minute mark, quiet minutes too: true fill reads no silence longer than that as a hole
+    assert!(books >= 1_440 && quiet <= 60_000 && r.checks >= 280, "{books} books, longest silence {quiet} ms, {} checks", r.checks);
+    assert!(r.set <= r.checks, "{} levels set in {} checks", r.set, r.checks);
+}

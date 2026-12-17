@@ -15,7 +15,7 @@ export type BookAnswer = {
   heat: { rows: number; cols: number; lo: number; tick: number; cells: number[] }; bubbles: { t: number; price: number; size: number; side: number }[]; trades: number; list: BookItem[];
 };
 
-const VENUE: Record<string, string> = { lighter: 'Lighter', hyperliquid: 'Hyperliquid', binance: 'Binance', okx: 'OKX', file: 'Imported' };
+const VENUE: Record<string, string> = { lighter: 'Lighter', hyperliquid: 'Hyperliquid', binance: 'Binance', okx: 'OKX', kuru: 'Kuru', file: 'Imported' };
 const clock = (t: number) => { const d = new Date(t); return p2(d.getUTCHours()) + ':' + p2(d.getUTCMinutes()) + ':' + p2(d.getUTCSeconds()); };
 const rgb = (c: string) => [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16));
 

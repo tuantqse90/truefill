@@ -4,9 +4,9 @@
 //! asking, unless the market is being recorded. A recording is what true fill replays: it is written to
 //! `tapes/<venue>/<symbol>/<start>.tape` and goes on again when the app starts.
 //!
-//! A venue that publishes its own record of the book (OKX: one file a market a day) gives a recording of the past
-//! too: `live.past` lists the days, `live.fetch` reads the ones asked for into `<day>.day.tape`, the same kind of
-//! file, so everything that reads a recording reads them.
+//! A venue that gives its own record of the book (OKX: one file a market a day; Kuru: its book is on the chain)
+//! gives a recording of the past too: `live.past` lists the days, `live.fetch` reads the ones asked for into
+//! `<day>.day.tape`, the same kind of file, so everything that reads a recording reads them.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -82,6 +82,7 @@ fn sub(m: &Mk) -> Result<Sub, Fail> {
         "hyperliquid" => Ok(Sub::Hyperliquid { coin: m.symbol.clone() }),
         "binance" => Ok(Sub::Binance { symbol: m.symbol.clone() }),
         "okx" => truefill_data::Okx::new().contract(&m.symbol).map(|contract| Sub::Okx { inst: m.symbol.clone(), contract }).map_err(Fail::from),
+        "kuru" => Err(bad("Kuru's book is read from the chain a day at a time, for days that are over: Past days, on the True fill screen. It is not followed live yet.")),
         v if v == super::import::VENUE => Err(bad("A market that came from a file has no order book.")),
         v => Err(bad(format!("there is no venue {v}"))),
     }
@@ -335,15 +336,31 @@ const PAST_DAYS: i64 = 28;
 const PAST_LIST_MS: i64 = 10 * 60 * 1000;
 /// The most days one call may ask for.
 const PAST_MOST: usize = 31;
-/// What a day takes on this Mac, as a share of the file the venue serves, until a day of the market is here to
-/// measure it (a day of SOL: 194 MB served, 100 MB kept; a busier market keeps more of it).
-const PAST_KEEPS: f64 = 0.6;
-/// Bytes of the venue's file read in a second, before a download has measured its own (that day of SOL: 29 s on a
-/// home line, most of it unpacking). Only the estimate under the Download button uses it.
-const PAST_RATE: f64 = 5_000_000.0;
+/// What a day takes on this Mac, as a share of what the venue serves, until a day of the market is here to measure
+/// it. OKX: a day of SOL was 194 MB served, 100 MB kept (a busier market keeps more of it). Kuru: what is served is
+/// JSON from the chain, about ten times what is kept.
+fn past_keeps(venue: &str) -> f64 { if venue == "kuru" { 0.1 } else { 0.6 } }
 
-/// Whether a venue publishes its own record of the order book.
-pub fn publishes(venue: &str) -> bool { venue == "okx" }
+/// Seconds a download of days is expected to take (only the estimate under the Download button uses it). OKX: 5 MB of
+/// its file a second (a day of SOL: 29 s on a home line, most of it unpacking). Kuru: about 150 calls a day whatever
+/// the day held, and the logs on top (MON, 17 Dec 2026: a quiet day listed at 33 MB took 86 s, a busy one in
+/// November listed at 1,024 MB took 154 s).
+const KURU_DAY_S: f64 = 84.0;
+const KURU_RATE: f64 = 14_600_000.0;
+fn past_seconds(venue: &str, days: usize, bytes: u64) -> f64 {
+    if venue == "kuru" { days as f64 * KURU_DAY_S + bytes as f64 / KURU_RATE } else { bytes as f64 / 5_000_000.0 }
+}
+
+/// Whether a venue gives its own record of the order book.
+pub fn publishes(venue: &str) -> bool { truefill_data::publishes_book(venue) }
+
+/// Where a venue's past days come from: `files` it publishes, or the `chain` its book lives on.
+pub fn past_from(venue: &str) -> Option<&'static str> {
+    match venue { "okx" => Some("files"), "kuru" => Some("chain"), _ => None }
+}
+
+/// Whether a market's book can be recorded here as it happens (Kuru's is not followed live yet).
+pub fn records(venue: &str) -> bool { venue != "kuru" }
 
 fn day_file(h: &Host, m: &Mk, day: i64) -> PathBuf { m.dir(h).join(format!("{day}{DAY_TAPE}")) }
 
@@ -362,7 +379,7 @@ fn days_listed(h: &Arc<Host>, m: &Mk, fresh: bool) -> Result<Vec<BookDay>, Fail>
     let live = h.state::<Live>();
     let now = now_ms();
     if !fresh { if let Some((at, days)) = live.listed.lock().unwrap().get(&m.id()) { if now - at < PAST_LIST_MS { return Ok(days.clone()); } } }
-    let days = truefill_data::Okx::new().book_days(&m.symbol, now - PAST_DAYS * DAY_MS, now)?;
+    let days = truefill_data::book_days(&m.venue, &m.symbol, now - PAST_DAYS * DAY_MS, now)?;
     live.listed.lock().unwrap().insert(m.id(), (now, days.clone()));
     Ok(days)
 }
@@ -389,7 +406,7 @@ fn past(h: &Arc<Host>, a: &Value) -> Res {
     let held = days_held(h, &m);
     // what the days of this market that are here took of their files, when any is
     let (kept, served) = listed.iter().filter_map(|d| held.get(&d.day).map(|b| (*b, d.bytes))).fold((0u64, 0u64), |a, x| (a.0 + x.0, a.1 + x.1));
-    let share = if served > 0 { kept as f64 / served as f64 } else { PAST_KEEPS };
+    let share = if served > 0 { kept as f64 / served as f64 } else { past_keeps(&m.venue) };
     let keeps = |d: &BookDay| held.get(&d.day).copied().unwrap_or((d.bytes as f64 * share) as u64);
     let asked = days_asked(a);
     let picked: Vec<&BookDay> = listed.iter().filter(|d| asked.contains(&d.day) && !held.contains_key(&d.day)).collect();
@@ -398,7 +415,9 @@ fn past(h: &Arc<Host>, a: &Value) -> Res {
         "days": listed.iter().rev().map(|d| json!({ "t": d.day, "bytes": d.bytes, "keeps": keeps(d), "held": held.contains_key(&d.day) })).collect::<Vec<_>>(),
         "held": { "days": held.len(), "bytes": held.values().sum::<u64>() },
         "plan": { "days": picked.len(), "bytes": picked.iter().map(|d| d.bytes).sum::<u64>(), "keeps": picked.iter().map(|d| keeps(d)).sum::<u64>(),
-            "seconds": (picked.iter().map(|d| d.bytes).sum::<u64>() as f64 / PAST_RATE).ceil() },
+            "seconds": past_seconds(&m.venue, picked.len(), picked.iter().map(|d| d.bytes).sum::<u64>()).ceil() },
+        // where the days come from: a file of the venue's (its size), or the chain (a size measured on a sample)
+        "source": past_from(&m.venue),
     }))
 }
 
@@ -407,7 +426,7 @@ fn past(h: &Arc<Host>, a: &Value) -> Res {
 /// moved there when its last event is in. Stopping keeps the days that were finished.
 fn fetch(h: &Arc<Host>, a: &Value) -> Res {
     let m = mk(h, a)?;
-    if !publishes(&m.venue) { return Err(bad(format!("{} does not publish its past order book.", truefill_data::venue(&m.venue).map(|v| v.name().to_string()).unwrap_or_else(|| m.venue.clone())))); }
+    if !publishes(&m.venue) { return Err(bad(format!("{} does not give its past order book.", truefill_data::venue(&m.venue).map(|v| v.name().to_string()).unwrap_or_else(|| m.venue.clone())))); }
     let asked = days_asked(a);
     if asked.is_empty() || asked.len() > PAST_MOST { return Err(bad(format!("days is 1 to {PAST_MOST} day starts (UTC, in ms)"))); }
     if let Some(id) = past_job(h, &m) { return Ok(json!({ "job": id, "already": true })); }
@@ -418,7 +437,6 @@ fn fetch(h: &Arc<Host>, a: &Value) -> Res {
     name_dir(h, &m);
     let mk_json = json!({ "venue": m.venue, "symbol": m.symbol });
     let id = h.jobs.start(h, "past", json!({ "market": mk_json }), move |h, job| {
-        let okx = truefill_data::Okx::new();
         let total: u64 = days.iter().map(|d| d.bytes).sum();
         let list: Vec<i64> = days.iter().map(|d| d.day).collect();
         let (started, mut before, mut done, mut failed) = (Instant::now(), 0u64, Vec::<Value>::new(), Value::Null);
@@ -436,7 +454,7 @@ fn fetch(h: &Arc<Host>, a: &Value) -> Res {
                     let left = if secs >= 2.0 && read > 0 { Some(((total.max(read) - read) as f64 * secs / read as f64).round()) } else { None };
                     job.progress(json!({ "day": d.day, "n": n, "days": days.len(), "list": list, "read": read, "total": total.max(read), "share": read as f64 / total.max(read).max(1) as f64, "day_share": p.read.min(p.total) as f64 / p.total.max(1) as f64, "t": p.t, "events": p.events, "left_s": left }));
                 };
-                let r = okx.book_day(&m.symbol, d, &mut |e| w.push(e), told, &job.cancel);
+                let r = truefill_data::book_day(&m.venue, &m.symbol, d, &mut |e| w.push(e), told, &job.cancel);
                 match r {
                     Ok(got) if got.cancelled => { drop(w); let _ = std::fs::remove_file(&part); break None; }
                     Ok(got) => { let rec = w.finish()?; break Some((got, rec)); }

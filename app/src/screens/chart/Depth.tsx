@@ -56,11 +56,11 @@ export function Depth({ m, pd, sd }: { m: Market; pd: number; sd: number }) {
   const venue = VENUE[m.venue] || m.venue;
 
   return (
-    <Panel title="Depth" style={R} right={
+    <Panel title="Depth" style={R} right={fail ? null : (
       <button type="button" aria-pressed={rec} onClick={() => void record()} title={rec ? 'Stop recording this order book' : 'Record this order book, so true fill can replay it'}
         style={{ display: 'flex', alignItems: 'center', gap: 6, height: 22, padding: '0 8px', border: '1px solid var(--ln)', borderRadius: 6, background: 'transparent', color: rec ? 'var(--ink)' : 'var(--low)', fontSize: 11.5, fontWeight: 500 }}>
         <span aria-hidden="true" style={{ width: 7, height: 7, borderRadius: 4, background: rec ? 'var(--tr)' : 'var(--low)' }} />{rec ? 'Recording' : 'Record'}
-      </button>}>
+      </button>)}>
       {fail ? quiet(fail)
         : !has ? quiet(book?.state === 'offline' ? `${venue} can not be reached. Trying again.` : `Connecting to ${venue}`)
         : (

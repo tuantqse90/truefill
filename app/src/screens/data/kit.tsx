@@ -23,8 +23,9 @@ export type Row = {
   kind: 'candles' | 'funding' | 'perp' | 'book'; venue: string; venue_name: string; symbol: string; name: string; first: number; last: number; end: number; bytes: number;
   tf?: string; bars?: number; updated_ms?: number; gaps?: [number, number, boolean][]; gaps_n?: number; gaps_open?: number; missing?: number; missing_open?: number; behind?: number;
   job?: RowJob | null; error?: Problem | null; count?: number; series?: string[];
-  /** An order book recording: whether it is being recorded, the feed's state, seconds recorded. */
-  on?: boolean; state?: string | null; seconds?: number;
+  /** An order book recording: whether it is being recorded, the feed's state, seconds recorded, whether the venue can be
+   *  recorded here at all (false: its days are read once they are over, from True fill's Past days). */
+  on?: boolean; state?: string | null; seconds?: number; live?: boolean;
 };
 export type Overview = {
   now: number; folder: string; bytes: number; kinds: { kind: Row['kind']; bytes: number; share: number }[];

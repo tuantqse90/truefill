@@ -523,7 +523,9 @@ fn starters(h: &Arc<Host>, a: &Value) -> Res {
         }
         out.push(row);
     }
-    Ok(json!({ "market": key, "bars": bars, "days": days, "list": out }))
+    // whether holding this market costs funding at all (a spot market, Kuru's, never does)
+    let funding = d.x.get("f").is_some_and(|f| f.iter().any(|v| v.is_finite() && *v != 0.0));
+    Ok(json!({ "market": key, "bars": bars, "days": days, "funding": funding, "list": out }))
 }
 
 // ---- a Python error in plain words
