@@ -28,7 +28,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use serde_json::{json, Value};
 use truefill_core::tape::Event;
 
-use super::{hex_bytes, hex_u64, rpc, scale, spot, view, Kuru, Scale, Spot, OPENED};
+use super::{hex_bytes, hex_u64, rpc, scale, spot, view, Kuru, Scale, Spot};
 use crate::net::now_ms;
 use crate::{BookDay, BookGot, BookProgress, Error, DAY};
 
@@ -508,38 +508,29 @@ fn apply_checks(out: &mut Out, book: &mut Rebuilt, images: &mut BTreeMap<u64, (I
     Ok(())
 }
 
-/// Writes the events of the logs of `[first, last]` of a market, from its book at `first - 1` (written as a whole
-/// book at `t0`), checked against the chain's own book every 1,000 blocks and at `last`. `progress` hears the
-/// blocks done, the time reached and the events written after every POST; `cancel` stops between two.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn replay(
-    s: &Spot,
-    sc: Scale,
-    first: u64,
-    last: u64,
-    clock: &Clock,
-    t0: i64,
-    on: &mut dyn FnMut(Event) -> io::Result<()>,
-    progress: &mut dyn FnMut(u64, i64, u64),
-    cancel: &AtomicBool,
-) -> Result<Replay, Error> {
-    let seed = Image::read(&rpc(&[view(s.market, l2_data(SEED_LEVELS), Some(first - 1))])?[0], SEED_LEVELS)?;
-    let mut book = Rebuilt::seeded(&seed);
-    let mut out = Out { on, sc, r: Replay::default(), next_whole: 0 };
-    out.whole(&book, t0)?;
-    out.r.got.from = t0;
-    let mut a = first;
-    while a <= last {
-        if cancel.load(Ordering::Relaxed) {
-            out.r.got.cancelled = true;
-            return Ok(out.r);
-        }
-        let b = (a + SPAN * CALLS - 1).min(last);
+/// A market's book kept from its logs, and where its events go.
+struct Follower<'a> {
+    s: Spot,
+    book: Rebuilt,
+    out: Out<'a>,
+}
+
+impl<'a> Follower<'a> {
+    /// The chain's book at block `at`, written whole at `t0`.
+    fn seeded(s: &Spot, sc: Scale, at: u64, t0: i64, on: &'a mut dyn FnMut(Event) -> io::Result<()>) -> Result<Follower<'a>, Error> {
+        let seed = Image::read(&rpc(&[view(s.market, l2_data(SEED_LEVELS), Some(at))])?[0], SEED_LEVELS)?;
+        let book = Rebuilt::seeded(&seed);
+        let mut out = Out { on, sc, r: Replay::default(), next_whole: 0 };
+        out.whole(&book, t0)?;
+        out.r.got.from = t0;
+        Ok(Follower { s: *s, book, out })
+    }
+
+    /// The logs of `[a, b]` (at most `SPAN * CALLS` blocks), the chain's book read at the blocks of `checks` and
+    /// at every block where a passive band moved.
+    fn stretch(&mut self, a: u64, b: u64, checks: &[u64], clock: &Clock) -> Result<(), Error> {
+        let (s, sc) = (self.s, self.out.sc);
         let pages: Vec<(u64, u64)> = (a..=b).step_by(SPAN as usize).map(|x| (x, (x + SPAN - 1).min(b))).collect();
-        let mut checks: Vec<u64> = (a.div_ceil(CHECK_EVERY) * CHECK_EVERY..=b).step_by(CHECK_EVERY as usize).collect();
-        if b == last && checks.last() != Some(&last) {
-            checks.push(last);
-        }
         // two POSTs: in one with book reads, the logs of an older stretch fail ("error getting block header from
         // triedb and archive" for 31 of 40 calls, November's blocks, 17 Dec 2026); apart, both are served
         let mut logs = Vec::new();
@@ -558,13 +549,14 @@ pub(crate) fn replay(
             for (c, v) in part.iter().zip(&got) {
                 let img = Image::read(v, CHECK_LEVELS)?;
                 images.entry(*c).or_insert((img, false));
-                out.r.bands += 1;
+                self.out.r.bands += 1;
             }
         }
         let secs: HashMap<u64, i64> = logs.iter().map(|l| (l.block, l.sec)).collect();
+        let (out, book) = (&mut self.out, &mut self.book);
         let mut changed = Vec::new();
         for l in &logs {
-            apply_checks(&mut out, &mut book, &mut images, l.block, &secs, clock)?;
+            apply_checks(out, book, &mut images, l.block, &secs, clock)?;
             out.r.logs += 1;
             let t = clock.ms(l.block, l.sec).max(out.r.got.to);
             let mut prints = Vec::new();
@@ -578,20 +570,71 @@ pub(crate) fn replay(
                     prints.push(Event::Trade { t, price: sc.price(f.price), size: sc.size(f.size), side: if f.maker_buy { -1 } else { 1 } });
                 }
             }
-            out.moment(&book, t, prints, &mut changed)?;
+            out.moment(book, t, prints, &mut changed)?;
         }
-        apply_checks(&mut out, &mut book, &mut images, b + 1, &secs, clock)?;
+        apply_checks(out, book, &mut images, b + 1, &secs, clock)?;
         out.r.unknown = book.unknown;
-        progress(b - first + 1, out.r.got.to, out.r.got.events);
+        Ok(())
+    }
+}
+
+/// The checks of `[a, b]`: every 1,000th block.
+fn checks_in(a: u64, b: u64) -> Vec<u64> {
+    (a.div_ceil(CHECK_EVERY) * CHECK_EVERY..=b).step_by(CHECK_EVERY as usize).collect()
+}
+
+/// Writes the events of the logs of `[first, last]` of a market, from its book at `first - 1` (written as a whole
+/// book at `t0`), checked against the chain's own book every 1,000 blocks and at `last`. `progress` hears the
+/// blocks done, the time reached and the events written after every POST; `cancel` stops between two.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn replay(
+    s: &Spot,
+    sc: Scale,
+    first: u64,
+    last: u64,
+    clock: &Clock,
+    t0: i64,
+    on: &mut dyn FnMut(Event) -> io::Result<()>,
+    progress: &mut dyn FnMut(u64, i64, u64),
+    cancel: &AtomicBool,
+) -> Result<Replay, Error> {
+    let mut f = Follower::seeded(s, sc, first - 1, t0, on)?;
+    let mut a = first;
+    while a <= last {
+        if cancel.load(Ordering::Relaxed) {
+            f.out.r.got.cancelled = true;
+            return Ok(f.out.r);
+        }
+        let b = (a + SPAN * CALLS - 1).min(last);
+        let mut checks = checks_in(a, b);
+        if b == last && checks.last() != Some(&last) {
+            checks.push(last);
+        }
+        f.stretch(a, b, &checks, clock)?;
+        progress(b - first + 1, f.out.r.got.to, f.out.r.got.events);
         a = b + 1;
     }
     // the book as the stretch ends, whole
-    let t_end = clock.ms(last, clock.sec(last).unwrap_or(out.r.got.to / 1000)).max(out.r.got.to);
-    out.marks(&book, t_end)?;
-    if out.r.got.to < t_end {
-        out.whole(&book, t_end)?;
+    let t_end = clock.ms(last, clock.sec(last).unwrap_or(f.out.r.got.to / 1000)).max(f.out.r.got.to);
+    f.out.marks(&f.book, t_end)?;
+    if f.out.r.got.to < t_end {
+        f.out.whole(&f.book, t_end)?;
     }
-    Ok(out.r)
+    Ok(f.out.r)
+}
+
+// ---- live
+
+/// How often the chain is asked for new blocks.
+const POLL_MS: i64 = 1_000;
+/// Block times kept to place a block in its second.
+const ANCHORS: usize = 64;
+
+/// The newest finalized block and its time: about two blocks behind the newest (18 Dec 2026), and never taken back.
+fn finalized() -> Result<(u64, i64), Error> {
+    let got = rpc(&[("eth_getBlockByNumber", json!(["finalized", false]))])?;
+    let n = hex_u64(&got[0]["number"]).ok_or_else(|| Error::Shape("Monad's RPC gave no finalized block".into()))?;
+    Ok((n, header_sec(&got[0])?))
 }
 
 fn not_understood(e: String) -> Error {
@@ -614,7 +657,7 @@ impl Kuru {
     /// in the day, a POST for every 16 days the first time a day is listed.
     pub fn book_days(&self, symbol: &str, from: i64, to: i64) -> Result<Vec<BookDay>, Error> {
         let s = spot(symbol)?;
-        let first = (OPENED + DAY).max(from.div_euclid(DAY) * DAY);
+        let first = (s.opened + DAY).max(from.div_euclid(DAY) * DAY);
         let last = (to.min(now_ms() - SETTLE_MS)).div_euclid(DAY) * DAY - DAY;
         let days: Vec<i64> = (first..=last).step_by(DAY as usize).collect();
         let known = |d: i64| crate::net::lock(&SIZED).as_ref().and_then(|m| m.get(&(symbol.to_string(), d)).copied());
@@ -650,8 +693,8 @@ impl Kuru {
     /// A day (`day` = its 00:00 UTC in ms) of a market's book, with what the reading found. `progress` hears the
     /// blocks done, the day's blocks, the time reached and the events written.
     pub fn replay_day(&self, symbol: &str, day: i64, on: &mut dyn FnMut(Event) -> io::Result<()>, progress: &mut dyn FnMut(u64, u64, i64, u64), cancel: &AtomicBool) -> Result<Replay, Error> {
-        if day.rem_euclid(DAY) != 0 || day <= OPENED {
-            return Err(Error::Unknown("Kuru's book is read a whole day at a time, from 16 Oct 2026.".into()));
+        if day.rem_euclid(DAY) != 0 || day <= spot(symbol)?.opened {
+            return Err(Error::Unknown("Kuru's book is read a whole day at a time, from the day after its market was made.".into()));
         }
         let h = head()?;
         if (day + DAY) / 1000 > h.1 {
@@ -660,6 +703,54 @@ impl Kuru {
         let first = first_at(day / 1000, h)?;
         let last = first_at((day + DAY) / 1000, h)? - 1;
         self.replay_blocks(symbol, first, last, Some(day), on, progress, cancel)
+    }
+
+    /// A market's book as it changes, from the chain's finalized blocks: the book at the newest one written whole,
+    /// then the logs of the blocks after it about once a second, read against the chain's book every 1,000 blocks
+    /// and written whole at every minute mark, as a past day is. `hand` gets the events of each read (none when
+    /// nothing happened: the market is still followed). Runs until `cancel`, or until the RPC fails for good (the
+    /// caller starts it again, from a new book).
+    pub fn follow(&self, symbol: &str, hand: &mut dyn FnMut(Vec<Event>), cancel: &AtomicBool) -> Result<(), Error> {
+        let s = spot(symbol)?;
+        let sc = scale(&s)?;
+        let (mut last, sec) = finalized()?;
+        let mut anchors = vec![(last, sec)];
+        let batch = std::cell::RefCell::new(Vec::new());
+        let mut push = |e: Event| -> io::Result<()> {
+            batch.borrow_mut().push(e);
+            Ok(())
+        };
+        let mut f = Follower::seeded(&s, sc, last, Clock::new(anchors.clone()).ms(last, sec), &mut push)?;
+        hand(batch.take());
+        loop {
+            let until = now_ms() + POLL_MS;
+            while now_ms() < until && !cancel.load(Ordering::Relaxed) {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            if cancel.load(Ordering::Relaxed) {
+                return Ok(());
+            }
+            let (head, sec) = finalized()?;
+            if head > last {
+                anchors.push((head, sec));
+                if anchors.len() > ANCHORS {
+                    anchors.drain(..anchors.len() - ANCHORS);
+                }
+                let clock = Clock::new(anchors.clone());
+                // after a long wait (a slow answer, a sleeping Mac) the blocks missed are read in stretches
+                let mut a = last + 1;
+                while a <= head && !cancel.load(Ordering::Relaxed) {
+                    let b = (a + SPAN * CALLS - 1).min(head);
+                    f.stretch(a, b, &checks_in(a, b), &clock)?;
+                    last = b;
+                    a = b + 1;
+                }
+                // the minutes that passed without a log are a book that did not change
+                let t = clock.ms(last, clock.sec(last).unwrap_or(sec)).max(f.out.r.got.to);
+                f.out.marks(&f.book, t)?;
+            }
+            hand(batch.take());
+        }
     }
 
     /// Blocks `[first, last]` of a market's book (a day, or any stretch: the tests read one). The first whole book

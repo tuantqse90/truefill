@@ -132,7 +132,7 @@ export default function Main() {
           ) : null}
         </div>
         {bars.error ? (
-          <Note title={bars.error.code === 'not_found' ? `${m.symbol} ${tfName(m.tf)} is not on this Mac yet` : 'The chart could not be read'} action={<Btn kind="main" href="#/data/add">Get the data</Btn>}>{bars.error.code === 'not_found' ? 'Download its candles once and it opens at once from then on.' : bars.error.message}</Note>
+          <Note title={bars.error.code === 'not_found' ? `${m.symbol} ${tfName(m.tf)} is not on this Mac yet` : 'The chart could not be read'} action={<Btn kind="main" href={`#/data/add?${new URLSearchParams({ venue: m.venue, symbol: m.symbol, tf: m.tf })}`}>Get the data</Btn>}>{bars.error.code === 'not_found' ? 'Download its candles once and it opens at once from then on.' : bars.error.message}</Note>
         ) : d ? (
           <StackChart bars={d} items={items} start={jump.view || { n: Math.min(250, Math.max(30, d.n)), to: d.n + 9 }} resetKey={m.venue + m.symbol + m.tf + jump.key}
             over={(g, out, v) => { if (trades.length && out[0]) drawTrades(g, out[0], [0, out[0].y, out.W, out[0].h], d, trades, [v.to - v.n, v.to]); }}

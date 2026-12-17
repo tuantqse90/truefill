@@ -8,12 +8,17 @@ import { baseOf, Icon } from '../../ui';
 export type State = 'running' | 'waiting' | 'stopped' | 'failed';
 /** An open position. `price` is the venue's price when `live`, else the last close; `profit` is after the entry fee and funding. */
 export type Position = { side: number; q: number; entry: number; t: number; price: number; price_t: number; live: boolean; last: number; profit: number; fee: number; fund: number; stop: number | null; take: number | null };
+/** Chord's links for a position: buy the same dollars now, and its stop and take as sales that wait for their price. */
+export type HandOff = { usd: number; buy: string; stop: string | null; take: string | null };
 export type BotRow = {
   id: string; name: string; file: string; market: Market; venue_name: string; state: State; why: string; since: number | null;
   /** Running, but held back by hand: it is shown no new bar until it is resumed (`paper.pause` / `paper.resume`). */
   paused?: boolean;
   cap: number; value: number; net: number; limit: number; fee: number; created: number; t0: number | null; last_bar: number | null; bars: number; step: number; next_close: number | null;
-  trades: number; position: Position | null; error: { type?: string; message?: string; line?: number | null } | null; params: Record<string, number | string | boolean | null>;
+  trades: number; position: Position | null;
+  /** A long position on Kuru as links that open Chord's ticket filled in (the host makes them; null otherwise). */
+  hand_off?: HandOff | null;
+  error: { type?: string; message?: string; line?: number | null } | null; params: Record<string, number | string | boolean | null>;
 };
 /** One fill: a position opened (`in`) or closed (`out`, with what the trade made). */
 export type FillRow = { t: number; id: string; name: string; symbol: string; kind: 'in' | 'out'; side: number; price: number; q: number; net: number | null; why: string };

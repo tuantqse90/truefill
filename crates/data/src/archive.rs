@@ -40,8 +40,7 @@ const SINCE: [(&str, i64); 5] = [
 /// Seconds between two calls, for the estimate the host makes of a download (`cmd/market.rs` mirrors it).
 const GAP_MS: u64 = 1_500;
 
-/// Shared with `kuru.rs`, whose candles come from the same API: one pace for every call there.
-pub(crate) static PACE: Limiter = Limiter::new("archive", GAP_MS, None, None);
+static PACE: Limiter = Limiter::new("archive", GAP_MS, None, None);
 
 /// Where the archive's candles of a timeframe start. `None` = it is not asked for that timeframe.
 pub(crate) fn since(tf: &str) -> Option<i64> {

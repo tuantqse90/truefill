@@ -1,0 +1,9 @@
+Truefill
+Licensed under the Apache License, Version 2.0: see LICENSE in this folder.
+Source: https://github.com/tuantqse90/truefill
+
+This app includes Monte (https://github.com/monad-xyz/monte, commit 9ce2dc5234362d7e1805176c7a60e006c2b54e42),
+unmodified, used as a library. Monte is licensed under the Apache License, Version 2.0, copyright its authors.
+Its licence text is monte/LICENSE in this folder.
+
+The Python inside the app (resources/python) carries its own licence files in that folder.

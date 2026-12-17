@@ -584,7 +584,8 @@ fn small_candles(v: &dyn Venue, symbol: &str, tf: &str, from: i64, to: i64) -> V
     out
 }
 
-/// Kuru's four markets, and a week of MON's hourly candles from Truefill's archive (a handful of calls).
+/// Kuru's ten markets and its own candles: a week of MON hours, the first days of WETH, a quiet stretch of MON
+/// minutes, NVDAx's 15m and 4h made here from its 5m and 1h, ANTx from the day it was made.
 #[test]
 #[ignore]
 fn kuru_markets_and_candles() {
@@ -593,19 +594,20 @@ fn kuru_markets_and_candles() {
     for m in &list { println!("{} {} price {} change {:.4} volume ${:.0} fee {} decimals {}/{}", m.venue, m.symbol, m.price, m.change_24h, m.volume_24h, m.taker_fee, m.price_decimals, m.size_decimals); }
     let mut names: Vec<&str> = list.iter().map(|m| m.symbol.as_str()).collect();
     names.sort();
-    assert_eq!(names, ["MON", "WETH", "XAUt0", "cbBTC"]);
+    assert_eq!(names, ["ANTx", "EWYx", "MON", "NVDAx", "QQQx", "SPYx", "TSLAx", "WETH", "XAUt0", "cbBTC"]);
     assert!(list.iter().all(|m| m.price > 0.0 && m.funding.is_nan() && m.taker_fee == 0.00095));
     let now = now_ms();
     let bars = small_candles(&k, "MON", "1h", now - 7 * DAY, now);
     println!("MON 1h: {} candles, first {:?}, last {:?}", bars.len(), bars.first(), bars.last());
     assert!(bars.len() >= 150 && bars.windows(2).all(|w| w[0].t < w[1].t) && bars.iter().all(|b| b.t % H == 0 && b.v >= 0.0));
-    // the price of the book and of the candles are the same market
+    // the price of the list and of the candles are the same market
     let m = list.iter().find(|m| m.symbol == "MON").unwrap();
     assert!((bars.last().unwrap().c / m.price - 1.0).abs() < 0.05, "{} against {}", bars.last().unwrap().c, m.price);
-    // nothing before the markets were made, and pages of 1,000 join without a hole or a double
-    let early = small_candles(&k, "WETH", "1m", 1_792_022_400_000 - 2 * DAY, 1_792_022_400_000 + DAY);
+    // nothing before the market's first trade, and pages of 5,000 join without a hole or a double
+    let early = small_candles(&k, "WETH", "1m", 1_792_022_400_000 - 2 * DAY, 1_792_022_400_000 + 5 * DAY);
+    println!("WETH 1m from the start: {} candles, first {:?}", early.len(), early.first().map(|b| b.t));
     assert!(early.first().is_some_and(|b| b.t >= 1_792_022_400_000), "{:?}", early.first());
-    assert!(early.windows(2).all(|w| w[0].t < w[1].t));
+    assert!(early.windows(2).all(|w| w[1].t - w[0].t == 60_000), "a hole or a double across pages");
     // a quiet stretch (MON in late October: most minutes without a trade) comes back one candle every minute,
     // including the minutes a page starts with, and a download that starts in the middle of it too
     let (from, to) = (1_793_491_200_000, 1_793_491_200_000 + 3 * DAY);
@@ -615,7 +617,60 @@ fn kuru_markets_and_candles() {
         println!("MON 1m from {start}: {} candles, {} holes, {} flat", quiet.len(), holes, quiet.iter().filter(|b| b.v == 0.0).count());
         assert_eq!((quiet.first().map(|b| b.t), holes), (Some(start), 0));
     }
+    // 15m and 4h are made here from Kuru's 5m and 1h: the same week adds up to the same volume and range
+    let five = small_candles(&k, "NVDAx", "5m", from, from + 7 * DAY - 1);
+    let fifteen = small_candles(&k, "NVDAx", "15m", from, from + 7 * DAY - 1);
+    let hour = small_candles(&k, "NVDAx", "1h", from, from + 7 * DAY - 1);
+    let four = small_candles(&k, "NVDAx", "4h", from, from + 7 * DAY - 1);
+    println!("NVDAx: {} 5m, {} 15m, {} 1h, {} 4h", five.len(), fifteen.len(), hour.len(), four.len());
+    let vol = |b: &[Bar]| b.iter().map(|x| x.v).sum::<f64>();
+    let top = |b: &[Bar]| b.iter().map(|x| x.h).fold(f64::MIN, f64::max);
+    assert!(fifteen.iter().all(|b| b.t % (15 * 60_000) == 0) && four.iter().all(|b| b.t % (4 * H) == 0));
+    assert!((vol(&five) - vol(&fifteen)).abs() <= 1e-6 * vol(&five).max(1.0) && top(&five) == top(&fifteen));
+    assert!((vol(&hour) - vol(&four)).abs() <= 1e-6 * vol(&hour).max(1.0) && top(&hour) == top(&four));
+    assert!(vol(&five) > 0.0, "NVDAx traded that week");
+    // ANTx was made on 17 Nov: nothing before
+    let ant = small_candles(&k, "ANTx", "1h", 1_792_022_400_000, 1_794_873_600_000 + 3 * DAY);
+    assert!(ant.first().is_some_and(|b| b.t >= 1_794_873_600_000), "{:?}", ant.first());
     assert!(k.funding("MON", now - DAY, now).unwrap().is_empty());
+}
+
+/// Kuru followed live on the chain for 70 s (WETH, its busiest market): a whole book first, times that never go
+/// back, a whole book at the minute mark, trades, the book near the market's price, events a second or two behind.
+#[test]
+#[ignore]
+fn kuru_followed_live() {
+    use std::sync::atomic::Ordering;
+    use truefill_core::tape::{Book, Event};
+    let k = truefill_data::Kuru::new();
+    let price = k.markets().unwrap().into_iter().find(|m| m.symbol == "WETH").unwrap().price;
+    let cancel = AtomicBool::new(false);
+    let started = now_ms();
+    let (mut events, mut reads, mut empty, mut lag) = (Vec::<Event>::new(), 0, 0, Vec::new());
+    std::thread::scope(|sc| {
+        sc.spawn(|| { std::thread::sleep(std::time::Duration::from_secs(70)); cancel.store(true, Ordering::Relaxed); });
+        k.follow("WETH", &mut |got: Vec<Event>| {
+            reads += 1;
+            if got.is_empty() { empty += 1; }
+            if let Some(e) = got.last() { lag.push(now_ms() - e.t()); }
+            events.extend(got);
+        }, &cancel).unwrap();
+    });
+    let mut book = Book::default();
+    let (mut back, mut last) = (0, 0);
+    for e in &events { if e.t() < last { back += 1; } last = e.t(); book.apply(e); }
+    let wholes: Vec<i64> = events.iter().filter_map(|e| match e { Event::Book { t, .. } => Some(*t), _ => None }).collect();
+    let trades = events.iter().filter(|e| matches!(e, Event::Trade { .. })).count();
+    lag.sort();
+    println!("{} events in {} reads ({} empty), {} trades, whole books at {:?}, lag p50 {:?} ms max {:?}, book {:?} / {:?}, list {}",
+        events.len(), reads, empty, trades, wholes.iter().map(|t| t - started).collect::<Vec<_>>(), lag.get(lag.len() / 2), lag.last(), book.bid(), book.ask(), price);
+    assert!(matches!(events.first(), Some(Event::Book { .. })), "the book comes whole first");
+    assert_eq!(back, 0, "times go forward");
+    assert!(wholes.len() >= 2 && wholes[1..].iter().all(|t| t % 60_000 == 0), "a whole book at every minute mark");
+    assert!(reads >= 50, "about a read a second");
+    let mid = book.mid().unwrap();
+    assert!(!book.crossed() && (mid / price - 1.0).abs() < 0.01, "{mid} against {price}");
+    assert!(lag.get(lag.len() / 2).is_some_and(|l| *l < 5_000));
 }
 
 /// Rebuilt from the logs, Kuru's book is the chain's own at every check: 3,000 blocks of WETH (about 15 minutes,

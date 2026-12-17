@@ -11,7 +11,7 @@ import { A, go } from '../../router';
 import { rpc } from '../../rpc';
 import { FONT, P } from '../../theme';
 import { B2, baseOf, Card, Coin, Confirm, Icon, Note, Panel } from '../../ui';
-import { BotRow, fillName, FillRow, marketName, OfflineBar, Offline, px, stateName, TradeRow, usePaper } from './parts';
+import { BotRow, fillName, FillRow, HandOff, marketName, OfflineBar, Offline, px, stateName, TradeRow, usePaper } from './parts';
 
 type Spread = { rank: number; lo: number; hi: number; bins: number[]; me: number; n: number; bars: number; days: number };
 type Answer = {
@@ -45,6 +45,32 @@ function Holding({ b }: { b: BotRow }) {
       {o ? <div style={{ fontSize: 32, lineHeight: 1.15, fontWeight: 650, letterSpacing: '-.04em', margin: '6px 0 4px', color: tone(o.profit), whiteSpace: 'nowrap' }}>{o.side > 0 ? 'Long' : 'Short'} {money(o.profit, 2)}</div> : null}
       {line ? <div style={{ fontSize: 13.5, color: b.state === 'failed' ? 'var(--dn)' : 'var(--mid)', marginTop: 6, lineHeight: 1.45 }} className="sel">{line}</div> : null}
     </div>
+  );
+}
+
+/** A long position on Kuru, placed for real by the person: each row opens Chord in the browser with the order filled in.
+ *  Nothing is sent from here. */
+function Handing({ b, h }: { b: BotRow; h: HandOff }) {
+  const [fail, setFail] = useState<string | null>(null), coin = baseOf(b.market.symbol), o = b.position;
+  const open = (url: string) => { setFail(null); rpc('app.open', { url }).catch((e) => setFail(e?.message || 'The browser could not be opened.')); };
+  const row = (label: string, sub: string, url: string, first: boolean) => (
+    <button key={url} onClick={() => open(url)} style={{ display: 'flex', alignItems: 'center', gap: 10, width: '100%', padding: '11px 20px', border: 0, borderTop: first ? 0 : '1px solid var(--ln)', background: 'transparent', color: 'var(--ink)', font: 'inherit', textAlign: 'left', cursor: 'pointer' }}>
+      <span style={{ flex: 1, minWidth: 0 }}>
+        <span style={{ display: 'block', fontSize: 14, fontWeight: 600 }}>{label}</span>
+        <span style={{ display: 'block', fontSize: 12.5, color: 'var(--mid)', ...cut }}>{sub}</span>
+      </span>
+      <Icon n="out" s={15} />
+    </button>
+  );
+  return (
+    <Card style={{ flex: 'none' }}>
+      <div style={{ padding: '14px 20px 2px', fontSize: 14, fontWeight: 600 }}>Place it yourself in Chord</div>
+      <div style={{ padding: '0 20px 8px', fontSize: 12.5, color: 'var(--mid)', lineHeight: 1.45 }}>Opens Chord with the order filled in. Nothing is placed until you place it there.</div>
+      {row(`Buy ${money(h.usd, 2, false)} of ${coin}`, 'Now, at the price Chord finds', h.buy, true)}
+      {h.stop && o?.stop ? row('Its stop', `Sell when ${coin} is below ${px(o.stop)}`, h.stop, false) : null}
+      {h.take && o?.take ? row('Its take', `Sell when ${coin} is above ${px(o.take)}`, h.take, false) : null}
+      {fail ? <div style={{ padding: '0 20px 12px', fontSize: 12.5, color: 'var(--dn)' }}>{fail}</div> : null}
+    </Card>
   );
 }
 
@@ -184,6 +210,7 @@ export default function Bot({ params }: { params: Record<string, string> }) {
         </Card>
         <div style={{ display: 'grid', gridTemplateRows: 'auto auto minmax(0,1fr)', gap: 8, minHeight: 0, minWidth: 0 }}>
           <Holding b={b} />
+          {b.hand_off ? <Handing b={b} h={b.hand_off} /> : null}
           <Versus b={b} v={data.versus} />
           <Panel tabs={tabs} tab={tabs[tab]} onTab={(t) => setTab(tabs.indexOf(t))} style={R}><div className="scroll" style={{ flex: 1, display: 'flex', flexDirection: 'column' }}>{list}</div></Panel>
         </div>

@@ -188,6 +188,46 @@ fn position(b: &Bot, st: &Paper) -> Option<Value> {
         "profit": side * q * (price - entry) - fee - fund, "fee": fee, "fund": fund, "stop": stop, "take": take }))
 }
 
+/// Where a paper position is handed over: Chord's ticket and its orders that run later, filled in by a link the person
+/// opens in their browser and places there themselves (Chord's `docs/seams.md` 23 (f): the link's shape may only grow
+/// there). Nothing is sent from Truefill.
+const HAND_OFF: &str = "https://getchord.xyz/ask";
+
+/// A price as a link writes it: six significant figures, never e-notation, no trailing zeros.
+fn price_text(x: f64) -> String {
+    let places = (5 - x.abs().log10().floor() as i32).clamp(0, 18) as usize;
+    let s = format!("{x:.places$}");
+    if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.').to_string() } else { s }
+}
+
+/// A running bot's long position on Kuru (spot on Monad, chain 143) as links: buy the same dollars of the token now,
+/// and its stop and take as sales that wait for their price. Kuru is spot: a short can not be held there, and gets none.
+fn hand_off(b: &Bot, pos: &Option<Value>) -> Value {
+    let Some(p) = pos else { return Value::Null };
+    if b.market.venue != "kuru" || !b.running() || f(p, "side") <= 0.0 {
+        return Value::Null;
+    }
+    let Some(token) = data::Kuru::new().token(&b.market.symbol) else { return Value::Null };
+    links(token, f(p, "q") * f(p, "price"), p["stop"].as_f64(), p["take"].as_f64())
+}
+
+/// The links of a long position worth `worth` dollars of `token` (Chord takes $0.01 to $100,000 in a link).
+fn links(token: &str, worth: f64, stop: Option<f64>, take: Option<f64>) -> Value {
+    let usd = (worth * 100.0).floor() / 100.0;
+    if !(0.01..=100_000.0).contains(&usd) {
+        return Value::Null;
+    }
+    let order = |when: &str, price: Option<f64>| {
+        price.filter(|x| x.is_finite() && *x > 0.0).map(|x| format!("{HAND_OFF}/orders?new=limit&chain=143&token={token}&side=sell&when={when}&price={}&usd={usd:.2}&from=truefill", price_text(x)))
+    };
+    json!({
+        "usd": usd,
+        "buy": format!("{HAND_OFF}/trade/{token}?chain=143&side=buy&usd={usd:.2}&from=truefill"),
+        "stop": order("below", stop),
+        "take": order("above", take),
+    })
+}
+
 /// What the bot is worth now: its value at the last close, the open position moved to the price shown.
 fn worth(b: &Bot, pos: &Option<Value>) -> f64 {
     b.value() + pos.as_ref().map(|p| f(p, "side") * f(p, "q") * (f(p, "price") - f(p, "last"))).unwrap_or(0.0)
@@ -204,7 +244,7 @@ fn brief(b: &Bot, st: &Paper, now: i64) -> Value {
         "id": b.id, "name": b.name, "file": b.file, "market": b.market, "venue_name": venue_name(&b.market.venue), "state": state, "why": why, "since": since, "paused": b.paused(),
         "cap": b.cap, "value": value, "net": value - b.cap, "limit": b.limit, "fee": b.fee, "lev": b.lev, "funding": b.funding, "created": b.created, "t0": b.segs.first().map(|s| s.t0),
         "last_bar": b.last_bar(), "bars": b.bars(), "step": step, "next_close": if b.running() { Some(now.div_euclid(step) * step + step) } else { None },
-        "trades": b.closed().len(), "position": pos, "error": b.error, "params": if b.values.is_object() { &b.values } else { &b.params },
+        "trades": b.closed().len(), "hand_off": hand_off(b, &pos), "position": pos, "error": b.error, "params": if b.values.is_object() { &b.values } else { &b.params },
     })
 }
 
@@ -544,4 +584,33 @@ fn retry(h: &Arc<Host>, a: &Value) -> Res {
         if let Some(v) = data::venue(&id) { run::advance(h, v.as_ref()); }
     }
     list(h, a)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_position_becomes_chords_links() {
+        let mon = "0x0000000000000000000000000000000000000000";
+        let l = links(mon, 1234.5678, Some(0.0075), Some(0.0089));
+        assert_eq!(l["usd"], 1234.56);
+        assert_eq!(l["buy"], "https://getchord.xyz/ask/trade/0x0000000000000000000000000000000000000000?chain=143&side=buy&usd=1234.56&from=truefill");
+        assert_eq!(l["stop"], "https://getchord.xyz/ask/orders?new=limit&chain=143&token=0x0000000000000000000000000000000000000000&side=sell&when=below&price=0.0075&usd=1234.56&from=truefill");
+        assert_eq!(l["take"].as_str().map(|s| s.contains("&when=above&price=0.0089&")), Some(true));
+        // no stop of its own: no link for it; Chord's limits on the dollars hold
+        assert!(links(mon, 50.0, None, Some(f64::NAN))["stop"].is_null() && links(mon, 50.0, None, Some(f64::NAN))["take"].is_null());
+        assert!(links(mon, 0.004, None, None).is_null() && links(mon, 100_000.01, None, None).is_null());
+        // every link is one the app opens
+        for k in ["buy", "stop", "take"] {
+            assert!(super::super::app::opens_for_test(l[k].as_str().unwrap()), "{k}");
+        }
+    }
+
+    #[test]
+    fn prices_as_a_link_writes_them() {
+        for (x, s) in [(0.007989, "0.007989"), (1490.6789, "1490.68"), (46221.2, "46221.2"), (0.000000475, "0.000000475"), (136.12, "136.12"), (100.0, "100")] {
+            assert_eq!(price_text(x), s);
+        }
+    }
 }

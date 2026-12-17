@@ -15,6 +15,7 @@ pub fn call(h: &Arc<Host>, area: &str, verb: &str, a: &Value) -> Res {
         ("job", "cancel") => h.jobs.cancel(str_of(a, "id")?),
         ("job", "list") => { h.jobs.sweep(); Ok(h.jobs.list(a["kind"].as_str())) }
         ("app", "search") => search(h, a["q"].as_str().unwrap_or("")),
+        ("app", "open") => open(str_of(a, "url")?),
         ("notify", "list") => Ok(h.notes(None)),
         ("notify", "read") => Ok(h.notes(Some(&a["id"]))),
         ("notify", "add") => { let t = str_of(a, "title")?; h.emit("notify", json!({ "title": t, "text": a["text"], "link": a["link"], "icon": a["icon"], "tone": a["tone"] })); Ok(h.notes(None)) }
@@ -22,6 +23,46 @@ pub fn call(h: &Arc<Host>, area: &str, verb: &str, a: &Value) -> Res {
         ("settings", "set") => set(h, a),
         _ => super::unknown(area, verb),
     }
+}
+
+/// The only addresses the app opens in the browser: a paper bot's position handed to Chord (`paper.rs` `hand_off`).
+const OPENS: &str = "https://getchord.xyz/ask/";
+
+/// Whether `url` is an address the app may open: Chord's, printable, nothing that a shell or the browser reads twice.
+fn opens(url: &str) -> bool {
+    url.starts_with(OPENS) && url.len() < 600 && url.chars().all(|c| c.is_ascii_alphanumeric() || "/:?&=._-%".contains(c))
+}
+
+#[cfg(test)]
+pub fn opens_for_test(url: &str) -> bool {
+    opens(url)
+}
+
+#[cfg(test)]
+mod opens_tests {
+    #[test]
+    fn only_chords_links_open() {
+        assert!(super::opens("https://getchord.xyz/ask/trade/0x0000000000000000000000000000000000000000?chain=143&side=buy&usd=10.00&from=truefill"));
+        for bad in ["https://getchord.xyz.evil.com/ask/", "http://getchord.xyz/ask/x", "https://getchord.xyz/admin", "file:///etc/passwd",
+            "https://getchord.xyz/ask/x y", "https://getchord.xyz/ask/x\"`id`\"", "https://getchord.xyz/ask/x;open -a Calculator", ""] {
+            assert!(!super::opens(bad), "{bad}");
+        }
+    }
+}
+
+/// Opens a link in the person's own browser. Nothing is sent from the app: the page opens, the person does the rest.
+fn open(url: &str) -> Res {
+    if !opens(url) {
+        return Err(bad("only a Chord link of a paper bot is opened from here"));
+    }
+    #[cfg(target_os = "macos")]
+    let run = std::process::Command::new("open").arg(url).spawn();
+    #[cfg(target_os = "windows")]
+    let run = std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", url]).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let run = std::process::Command::new("xdg-open").arg(url).spawn();
+    run.map_err(|e| bad(format!("the browser could not be opened: {e}")))?;
+    Ok(json!({ "opened": true }))
 }
 
 /// Settings with their defaults. A key the file does not have reads as its default.

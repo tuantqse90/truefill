@@ -276,9 +276,9 @@ fn pace(venue: &str) -> Pace {
         // funding is one call when it is recent, a list and two month files when it is old. Served from 25 Feb 2022
         // 16:00 UTC (`okx.rs` `SINCE`).
         "okx" => Pace { page: 300.0, gap: 0.2, funding_gap: 0.6, funding_every: 8 * HOUR, opened: 1_645_804_800_000, weights: false, own: 0 },
-        // candles from the archive (`kuru.rs`): 1,000 a call at its pace; spot, so no funding and no call for it.
-        // Served from the day the markets were made, 15 Oct 2026
-        "kuru" => Pace { page: 1000.0, gap: ARCHIVE_GAP, funding_gap: 0.0, funding_every: i64::MAX, opened: 1_792_022_400_000, weights: false, own: 0 },
+        // Kuru's own candles (`kuru.rs`): 5,000 a call, one every 0.2 s; spot, so no funding and no call for it.
+        // Served from the day the first markets were made, 15 Oct 2026 (a market made later has none before its own)
+        "kuru" => Pace { page: 5000.0, gap: 0.2, funding_gap: 0.0, funding_every: i64::MAX, opened: 1_792_022_400_000, weights: false, own: 0 },
         _ => Pace { page: 1500.0, gap: 0.55, funding_gap: 1.2, funding_every: 8 * HOUR, opened: 1_567_900_800_000, weights: false, own: 0 },         // 8 Sep 2019
     }
 }
@@ -316,7 +316,8 @@ fn estimate(h: &Host, v: &dyn data::Venue, it: &Item, now: i64) -> Result<Est, F
     let (from, to, bars, held, cut) = match it.span {
         Some((want, to)) => {
             let oldest = v.reach(&k.tf).map(|r| now - r);
-            let from = oldest.map_or(want, |o| want.max(o));
+            // nothing is served from before the venue opened (Kuru's markets are two months old: "1 year" is them all)
+            let from = oldest.map_or(want, |o| want.max(o)).max(pace(v.id()).opened);
             let (a, b) = ((from + step - 1).div_euclid(step) * step, to.min(now).div_euclid(step) * step);
             let bars = if b >= a { ((b - a) / step + 1) as usize } else { 0 };
             (a, b, bars, on_disk.iter().filter(|t| **t >= a && **t <= b).count().min(bars), oldest.is_some_and(|o| want < o))
@@ -337,12 +338,15 @@ fn estimate(h: &Host, v: &dyn data::Venue, it: &Item, now: i64) -> Result<Est, F
     } else { 0 }.min(new);
     let req_old = (old as f64 / ARCHIVE_PAGE).ceil();
     // even with nothing new one call goes out: the last bar on disk may have been saved before it closed
-    let req_own = ((new - old) as f64 / p.page).ceil().max(1.0);
+    // Kuru makes no 15m or 4h candle: those come from its 5m and 1h, three and four to a bar (`kuru.rs` `native`)
+    let per_call = match (v.id(), k.tf.as_str()) { ("kuru", "15m") => p.page / 3.0, ("kuru", "4h") => p.page / 4.0, _ => p.page };
+    let req_own = ((new - old) as f64 / per_call).ceil().max(1.0);
     let req_c = req_old + req_own;
     // funding is asked for the new bars and for every stretch of the span that has none on disk
     let paid = h.store.funding(&k.venue, &k.symbol).unwrap_or_default();
     let stretch = (new as i64 * step).max(funding_missing(&paid, from, (to + step - 1).min(now)));
-    let req_f = if stretch < HOUR { 0.0 } else { (stretch as f64 / v.funding_span().max(HOUR) as f64).ceil() };
+    // a spot venue charges no funding and is never asked for it
+    let req_f = if stretch < HOUR || p.funding_every == i64::MAX { 0.0 } else { (stretch as f64 / v.funding_span().max(HOUR) as f64).ceil() };
     let events = (stretch / p.funding_every) as f64;
     let weight = if p.weights { req_own * 20.0 + (new - old) as f64 / 60.0 + req_f * 20.0 + events / 20.0 } else { 0.0 };
     Ok(Est { from, to, bars, held, new, req_c, req_f, weight, secs: req_old * ARCHIVE_GAP + req_own * p.gap + req_f * p.funding_gap, bytes: new as u64 * 48 + events as u64 * 16, cut })
@@ -882,7 +886,7 @@ fn overview(h: &Host) -> Value {
         sizes[3] += bytes;
         rows.push(json!({ "kind": "book", "venue": venue, "venue_name": venue_name(&venue), "symbol": symbol, "name": names.get(&symbol).cloned().unwrap_or_else(|| symbol.clone()),
             "first": from, "last": to, "end": to, "bytes": bytes, "count": r["events"], "on": r["on"], "state": r["state"], "seconds": parts.iter().map(|p| (p.1 - p.0) / 1000).sum::<i64>(),
-            // a venue whose book is only read a past day at a time (Kuru's chain) can not be recorded from here
+            // whether the book can be recorded from here as it happens (`live::records`)
             "live": super::live::records(&venue),
             // the time between two stretches was not recorded: drawn as empty, it is not a fault
             "gaps": parts.windows(2).take(GAPS_DRAWN).map(|w| json!([w[0].1, w[1].0, true])).collect::<Vec<_>>(), "gaps_n": parts.len().saturating_sub(1) }));
@@ -1145,7 +1149,7 @@ mod tests {
     fn a_plan_says_what_the_venue_cuts() {
         let h = host("plan");
         // Hyperliquid itself keeps 5,000 candles of a timeframe and the archive holds 1h since 26 Feb 2026: ten years
-        // of 1h are cut to that, ten years of 1d are not
+        // of 1h are cut to that, ten years of 1d are not (they are counted from 1 Jan 2023, when the venue opened)
         let reach = data::venues().into_iter().find(|v| v.id() == "hyperliquid").unwrap().reach("1h").unwrap();
         assert!(reach > 5000 * HOUR && reach < 3650 * DAY, "{reach}");
         let p = plan(&h, &json!({ "venue": "hyperliquid", "symbols": ["SOL", "ETH"], "tfs": ["1d", "1h"], "days": 3650 })).unwrap();
@@ -1153,7 +1157,8 @@ mod tests {
         assert_eq!((p["items"][0]["tf"].as_str(), p["items"][0]["cut"].as_bool(), p["items"][1]["tf"].as_str(), p["items"][1]["cut"].as_bool()), (Some("1h"), Some(true), Some("1d"), Some(false)));
         let (hours, days) = (p["items"][0]["bars"].as_i64().unwrap(), p["items"][1]["bars"].as_i64().unwrap());
         assert!((reach / HOUR - 1..=reach / HOUR + 1).contains(&hours), "{}", p["items"][0]);
-        assert!((3650..=3651).contains(&days));
+        let open_days = (crate::ctx::now_ms() - pace("hyperliquid").opened) / DAY;
+        assert!((open_days..=open_days + 1).contains(&days), "{days} against {open_days}");
         assert_eq!(p["cut"].as_array().unwrap().len(), 1);
         assert_eq!(p["cut"][0]["tf"], "1h");
         assert!((p["cut"][0]["days"].as_f64().unwrap() - reach as f64 / DAY as f64).abs() < 0.01);

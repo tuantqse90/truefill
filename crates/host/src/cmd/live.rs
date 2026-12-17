@@ -82,7 +82,7 @@ fn sub(m: &Mk) -> Result<Sub, Fail> {
         "hyperliquid" => Ok(Sub::Hyperliquid { coin: m.symbol.clone() }),
         "binance" => Ok(Sub::Binance { symbol: m.symbol.clone() }),
         "okx" => truefill_data::Okx::new().contract(&m.symbol).map(|contract| Sub::Okx { inst: m.symbol.clone(), contract }).map_err(Fail::from),
-        "kuru" => Err(bad("Kuru's book is read from the chain a day at a time, for days that are over: Past days, on the True fill screen. It is not followed live yet.")),
+        "kuru" => Ok(Sub::Kuru { symbol: m.symbol.clone() }),
         v if v == super::import::VENUE => Err(bad("A market that came from a file has no order book.")),
         v => Err(bad(format!("there is no venue {v}"))),
     }
@@ -103,7 +103,14 @@ fn feed(h: &Arc<Host>, m: &Mk) -> Result<Arc<Feed>, Fail> {
     // the venue call (Lighter's list, OKX's contracts) happens outside the lock
     let s = sub(m)?;
     let mut feeds = live.feeds.lock().unwrap();
-    Ok(feeds.entry(m.id()).or_insert_with(|| Feed::start(s)).clone())
+    Ok(feeds.entry(m.id()).or_insert_with(|| match &s {
+        // Kuru has no stream: its book is followed on the chain's finalized blocks, about once a second
+        Sub::Kuru { symbol } => {
+            let symbol = symbol.clone();
+            Feed::follow(s, Box::new(move |hand, stop| truefill_data::Kuru::new().follow(&symbol, hand, stop).map_err(|e| e.to_string())))
+        }
+        _ => Feed::start(s),
+    }).clone())
 }
 
 /// One side of the book for the screen: price, size, the running total from the best price out, and that total as
@@ -359,8 +366,9 @@ pub fn past_from(venue: &str) -> Option<&'static str> {
     match venue { "okx" => Some("files"), "kuru" => Some("chain"), _ => None }
 }
 
-/// Whether a market's book can be recorded here as it happens (Kuru's is not followed live yet).
-pub fn records(venue: &str) -> bool { venue != "kuru" }
+/// Whether a market's book can be recorded here as it happens: every venue's can (Kuru's since 18 Dec 2026, followed
+/// on the chain). A venue that can not = false here, and the screens hide Record for it.
+pub fn records(_venue: &str) -> bool { true }
 
 fn day_file(h: &Host, m: &Mk, day: i64) -> PathBuf { m.dir(h).join(format!("{day}{DAY_TAPE}")) }
 

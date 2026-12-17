@@ -73,6 +73,29 @@ struct MarketList {
     markets: Vec<Market>,
 }
 
+/// Venues whose candles changed source, and the mark of the new one. Kuru's were Truefill's archive's (the token's
+/// price over every exchange of Monad) until 18 Dec 2026 and are Kuru's own since: a folder without the mark has its
+/// candles dropped once (they download again), its other files kept, then the mark is written.
+const RENEWED: [(&str, &str); 1] = [("kuru", "kuru-own-candles")];
+
+fn renew(root: &Path) {
+    for (venue, mark) in RENEWED {
+        let dir = root.join("markets").join(venue);
+        let file = dir.join(".source");
+        if !dir.is_dir() || fs::read_to_string(&file).is_ok_and(|s| s.trim() == mark) {
+            continue;
+        }
+        for market in fs::read_dir(&dir).into_iter().flatten().flatten() {
+            for f in fs::read_dir(market.path()).into_iter().flatten().flatten() {
+                if f.path().extension().is_some_and(|e| e == "bars") {
+                    let _ = fs::remove_file(f.path());
+                }
+            }
+        }
+        let _ = fs::write(&file, mark);
+    }
+}
+
 /// The data folder.
 #[derive(Clone, Debug)]
 pub struct Store {
@@ -87,6 +110,7 @@ impl Store {
         let root = root.into();
         let _ = fs::create_dir_all(root.join("markets"));
         set_state_dir(&root);
+        renew(&root);
         Store { root }
     }
 
@@ -687,6 +711,26 @@ mod tests {
         }
         // On a disk that ignores case, two symbols that differ only by case still get two folders.
         assert_ne!(enc_symbol("kPEPE").to_lowercase(), enc_symbol("KPEPE").to_lowercase());
+    }
+
+    #[test]
+    fn kurus_old_candles_go_once_and_the_rest_stays() {
+        let root = std::env::temp_dir().join(format!("truefill-renew-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let mon = root.join("markets/kuru/MON");
+        fs::create_dir_all(&mon).unwrap();
+        fs::write(mon.join("1m.bars"), b"old").unwrap();
+        fs::write(mon.join("notes.json"), b"{}").unwrap();
+        fs::create_dir_all(root.join("markets/lighter/SOL")).unwrap();
+        fs::write(root.join("markets/lighter/SOL/1h.bars"), b"keep").unwrap();
+        Store::open(&root);
+        assert!(!mon.join("1m.bars").exists() && mon.join("notes.json").exists());
+        assert!(root.join("markets/lighter/SOL/1h.bars").exists(), "other venues are left alone");
+        // candles fetched after that are Kuru's own: a second opening keeps them
+        fs::write(mon.join("1m.bars"), b"new").unwrap();
+        Store::open(&root);
+        assert!(mon.join("1m.bars").exists());
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

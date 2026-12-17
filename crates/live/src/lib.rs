@@ -3,7 +3,8 @@
 //! A [`Feed`] is one connection on its own thread. It keeps the book as the venue last described it and the latest
 //! trades, connects again when the line drops, and, while a recording is on, writes every event to a file that
 //! true fill replays later ([`read`]). Nothing here needs an account or a key: these are the venues' public
-//! market data streams, and nothing about the user is sent.
+//! market data streams, and nothing about the user is sent. A venue without a stream (Kuru, whose book is on the
+//! chain) is followed by a [`Follow`] the caller hands in: the same book, trades, states and recordings.
 
 mod tapefile;
 
@@ -24,7 +25,8 @@ use tungstenite::{Connector, Message, WebSocket};
 pub use tapefile::{info, read, Reader, Recorded, Writer};
 
 /// What to listen to. Lighter names a market by number, Hyperliquid by coin (`SOL`), Binance by symbol (`SOLUSDT`),
-/// OKX by instrument (`SOL-USDT-SWAP`). OKX counts sizes in contracts: `contract` is the coins in one.
+/// OKX by instrument (`SOL-USDT-SWAP`), Kuru by its symbol (`MON`). OKX counts sizes in contracts: `contract` is the
+/// coins in one. Kuru has no stream: start it with [`Feed::follow`].
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Sub {
@@ -32,7 +34,12 @@ pub enum Sub {
     Hyperliquid { coin: String },
     Binance { symbol: String },
     Okx { inst: String, contract: f64 },
+    Kuru { symbol: String },
 }
+
+/// What follows a market that has no WebSocket (Kuru: its chain's logs, `truefill_data::Kuru::follow`): it hands
+/// over the events of each read, an empty list when nothing happened, and runs until it fails or the flag is set.
+pub type Follow = Box<dyn FnMut(&mut dyn FnMut(Vec<Event>), &AtomicBool) -> Result<(), String> + Send>;
 
 /// How the line is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -121,7 +128,7 @@ type Sock = WebSocket<MaybeTlsStream<TcpStream>>;
 
 impl Sub {
     fn host(&self) -> &'static str {
-        match self { Sub::Lighter { .. } => "mainnet.zklighter.elliot.ai", Sub::Hyperliquid { .. } => "api.hyperliquid.xyz", Sub::Binance { .. } => "fstream.binance.com", Sub::Okx { .. } => "ws.okx.com" }
+        match self { Sub::Kuru { .. } => "rpc.monad.xyz", Sub::Lighter { .. } => "mainnet.zklighter.elliot.ai", Sub::Hyperliquid { .. } => "api.hyperliquid.xyz", Sub::Binance { .. } => "fstream.binance.com", Sub::Okx { .. } => "ws.okx.com" }
     }
     fn url(&self) -> String {
         match self {
@@ -130,6 +137,7 @@ impl Sub {
             // the 20 best levels as a whole book every 100 ms, and trades
             Sub::Binance { symbol } => { let s = symbol.to_lowercase(); format!("wss://fstream.binance.com/stream?streams={s}@depth20@100ms/{s}@trade") }
             Sub::Okx { .. } => "wss://ws.okx.com/ws/v5/public".into(),
+            Sub::Kuru { .. } => "https://rpc.monad.xyz".into(),
         }
     }
     /// What to send once connected.
@@ -144,7 +152,7 @@ impl Sub {
                 json!({ "method": "subscribe", "subscription": { "type": "l2Book", "coin": coin, "fast": true } }).to_string(),
                 json!({ "method": "subscribe", "subscription": { "type": "trades", "coin": coin } }).to_string(),
             ],
-            Sub::Binance { .. } => Vec::new(),
+            Sub::Binance { .. } | Sub::Kuru { .. } => Vec::new(),
             // the 400 best levels a side, whole once and then as changes every 100 ms, and trades
             Sub::Okx { inst, .. } => vec![json!({ "op": "subscribe", "args": [{ "channel": "books", "instId": inst }, { "channel": "trades", "instId": inst }] }).to_string()],
         }
@@ -164,6 +172,7 @@ impl Sub {
             Sub::Hyperliquid { coin } => Ok(truefill_fill::venue::hyperliquid(msg, coin)),
             Sub::Binance { symbol } => Ok(binance(msg, symbol)),
             Sub::Okx { inst, contract } => okx(msg, inst, *contract, seq),
+            Sub::Kuru { .. } => Ok(Vec::new()),
         }
     }
 }
@@ -268,14 +277,27 @@ pub fn okx(msg: &Value, inst: &str, contract: f64, seq: &mut Option<u64>) -> Res
 }
 
 impl Feed {
-    /// Start listening. Returns at once; the connection is made on the feed's own thread.
-    pub fn start(sub: Sub) -> Arc<Feed> {
-        let f = Arc::new(Feed {
+    fn new(sub: Sub) -> Arc<Feed> {
+        Arc::new(Feed {
             sub, inner: Mutex::new(Inner { book: Book::default(), whole: false, trades: VecDeque::new(), state: State::Connecting, why: None, events: 0, writer: None }),
             stop: AtomicBool::new(false), heard: AtomicI64::new(0), asked: AtomicI64::new(now()),
-        });
+        })
+    }
+
+    /// Start listening. Returns at once; the connection is made on the feed's own thread.
+    pub fn start(sub: Sub) -> Arc<Feed> {
+        let f = Feed::new(sub);
         let me = f.clone();
         std::thread::Builder::new().name("truefill-feed".into()).spawn(move || me.run()).expect("a thread can start");
+        f
+    }
+
+    /// Start following a market that has no stream, with `follow` on the feed's own thread. A follow that fails
+    /// is started again, from a new book, as a dropped line is connected again.
+    pub fn follow(sub: Sub, follow: Follow) -> Arc<Feed> {
+        let f = Feed::new(sub);
+        let me = f.clone();
+        std::thread::Builder::new().name("truefill-feed".into()).spawn(move || me.run_following(follow)).expect("a thread can start");
         f
     }
 
@@ -352,6 +374,10 @@ impl Feed {
     }
 
     fn run(self: Arc<Self>) {
+        if matches!(self.sub, Sub::Kuru { .. }) {
+            self.set(State::Offline, Some("Kuru has no stream: its book is followed on the chain.".into()));
+            return;
+        }
         let mut wait = 500u64;
         while !self.stopped() {
             match self.connect() {
@@ -367,6 +393,32 @@ impl Feed {
                 }
                 Err(e) => { self.set(State::Offline, Some(e)); wait = (wait * 2).min(20_000); }
             }
+            let until = now() + wait as i64;
+            while now() < until && !self.stopped() { std::thread::sleep(Duration::from_millis(100)); }
+        }
+        let mut g = self.lock();
+        g.writer = None;
+        g.state = State::Stopped;
+    }
+
+    fn run_following(self: Arc<Self>, mut follow: Follow) {
+        let mut wait = 500u64;
+        while !self.stopped() {
+            self.set(State::Connecting, None);
+            let mut book0 = i64::MAX;
+            let r = follow(&mut |events: Vec<Event>| {
+                self.heard.store(now(), Ordering::Relaxed);
+                let mut g = self.lock();
+                if g.state == State::Stopped { return; }
+                if !events.is_empty() || g.whole { g.state = State::Live; g.why = None; }
+                absorb(&mut g, events, false, &mut book0);
+            }, &self.stop);
+            if self.stopped() { break; }
+            { let mut g = self.lock(); g.whole = false; }
+            let lived = now() - self.heard.load(Ordering::Relaxed) < 60_000;
+            let why = r.err().unwrap_or_else(|| "the venue went quiet".into());
+            self.set(if lived { State::Connecting } else { State::Offline }, Some(why));
+            wait = if lived { 500 } else { (wait * 2).min(20_000) };
             let until = now() + wait as i64;
             while now() < until && !self.stopped() { std::thread::sleep(Duration::from_millis(100)); }
         }
@@ -443,40 +495,77 @@ impl Feed {
                 }).collect()
             } else { events };
             if events.is_empty() { continue; }
-            let mut resort = false;
-            for e in events {
-                if let Event::Book { t, .. } = &e { if !g.whole { book0 = *t; } g.whole = true; }
-                if let Event::Trade { t, price, size, side } = &e {
-                    // A trade from before the first whole book of this connection (venues replay their latest
-                    // trades to a new client) can not be priced against a book: it is listed for the eye, never
-                    // recorded, and not listed twice after a reconnect.
-                    let old = replay || !g.whole || *t < book0 - 1000;
-                    if old && g.trades.back().is_some_and(|last| *t <= last.t) { continue; }
-                    g.trades.push_back(Tick { t: *t, price: *price, size: *size, side: *side });
-                    if old { resort = true; continue; }
-                }
-                // a change to a book never seen whole means nothing; a trade is still a trade
-                if !g.whole && matches!(e, Event::Level { .. }) { continue; }
-                g.book.apply(&e);
-                g.events += 1;
-                // a recording starts with a whole book: until the venue has sent one, nothing is written
-                if g.whole { if let Some(w) = g.writer.as_mut() { if w.push(e).is_err() { g.writer = None; } } }
-            }
-            if resort { g.trades.make_contiguous().sort_by_key(|x| x.t); }
-            while g.trades.len() > 400 { g.trades.pop_front(); }
-            // every few minutes the whole book goes in again, so a long recording can be read from its middle
-            if g.whole && !g.book.crossed() && g.writer.as_ref().is_some_and(|w| w.wants_book()) {
-                let whole = Event::Book { t: g.book.t, bids: g.book.bids(usize::MAX), asks: g.book.asks(usize::MAX) };
-                if let Some(w) = g.writer.as_mut() { if w.push(whole).is_err() { g.writer = None; } }
-            }
-            if let Some(w) = g.writer.as_mut() { let _ = w.tick(); }
+            absorb(&mut g, events, replay, &mut book0);
         }
     }
+}
+
+/// Events taken in, as one message of the venue: into the book, the trades listed, the recording. `replay` = the
+/// venue's latest trades from before this session; `book0` = the venue's time of this session's first whole book.
+fn absorb(g: &mut Inner, events: Vec<Event>, replay: bool, book0: &mut i64) {
+    let mut resort = false;
+    for e in events {
+        if let Event::Book { t, .. } = &e { if !g.whole { *book0 = *t; } g.whole = true; }
+        if let Event::Trade { t, price, size, side } = &e {
+            // A trade from before the first whole book of this connection (venues replay their latest
+            // trades to a new client) can not be priced against a book: it is listed for the eye, never
+            // recorded, and not listed twice after a reconnect.
+            let old = replay || !g.whole || *t < *book0 - 1000;
+            if old && g.trades.back().is_some_and(|last| *t <= last.t) { continue; }
+            g.trades.push_back(Tick { t: *t, price: *price, size: *size, side: *side });
+            if old { resort = true; continue; }
+        }
+        // a change to a book never seen whole means nothing; a trade is still a trade
+        if !g.whole && matches!(e, Event::Level { .. }) { continue; }
+        g.book.apply(&e);
+        g.events += 1;
+        // a recording starts with a whole book: until the venue has sent one, nothing is written
+        if g.whole { if let Some(w) = g.writer.as_mut() { if w.push(e).is_err() { g.writer = None; } } }
+    }
+    if resort { g.trades.make_contiguous().sort_by_key(|x| x.t); }
+    while g.trades.len() > 400 { g.trades.pop_front(); }
+    // every few minutes the whole book goes in again, so a long recording can be read from its middle
+    if g.whole && !g.book.crossed() && g.writer.as_ref().is_some_and(|w| w.wants_book()) {
+        let whole = Event::Book { t: g.book.t, bids: g.book.bids(usize::MAX), asks: g.book.asks(usize::MAX) };
+        if let Some(w) = g.writer.as_mut() { if w.push(whole).is_err() { g.writer = None; } }
+    }
+    if let Some(w) = g.writer.as_mut() { let _ = w.tick(); }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_followed_market_is_a_feed_like_the_others() {
+        let starts = Arc::new(AtomicI64::new(0));
+        let n = starts.clone();
+        let f = Feed::follow(Sub::Kuru { symbol: "MON".into() }, Box::new(move |hand, stop| {
+            let first = n.fetch_add(1, Ordering::Relaxed) == 0;
+            let t = if first { 1_000 } else { 5_000 };
+            hand(vec![Event::Book { t, bids: vec![(1.0, 5.0)], asks: vec![(1.1, 4.0), (1.2, 2.0)] }]);
+            // a read that found nothing keeps the market live
+            hand(Vec::new());
+            hand(vec![Event::Trade { t: t + 500, price: 1.1, size: 1.0, side: 1 }, Event::Level { t: t + 500, side: -1, price: 1.1, size: 3.0 }]);
+            if first { return Err("Monad's RPC is offline".into()); }
+            while !stop.load(Ordering::Relaxed) { std::thread::sleep(Duration::from_millis(5)); }
+            Ok(())
+        }));
+        let until = now() + 5_000;
+        while (starts.load(Ordering::Relaxed) < 2 || f.peek(1, 1).t < 5_500) && now() < until { std::thread::sleep(Duration::from_millis(20)); }
+        let s = f.snapshot(5, 5);
+        assert_eq!(starts.load(Ordering::Relaxed), 2, "a follow that failed is started again");
+        assert_eq!((s.state, s.why.as_deref()), (State::Live, None));
+        assert_eq!((s.bids.clone(), s.asks.clone()), (vec![(1.0, 5.0)], vec![(1.1, 3.0), (1.2, 2.0)]));
+        assert_eq!(s.trades.first().map(|x| (x.t, x.side)), Some((5_500, 1)));
+        f.stop();
+        assert_eq!(f.peek(1, 1).state, State::Stopped);
+        // a Kuru market started as a stream says why it can not be
+        let wrong = Feed::start(Sub::Kuru { symbol: "MON".into() });
+        let until = now() + 2_000;
+        while wrong.peek(1, 1).state != State::Offline && now() < until { std::thread::sleep(Duration::from_millis(10)); }
+        assert!(wrong.peek(1, 1).why.is_some_and(|w| w.contains("chain")));
+    }
 
     #[test]
     fn binance_messages() {

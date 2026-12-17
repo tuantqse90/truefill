@@ -28,7 +28,7 @@ export function baseOf(symbol: string) { return symbol.replace(/-SWAP$/i, '').re
 /** A venue's symbol as it is printed in a narrow place: OKX ends every perpetual with -SWAP, which says nothing here. */
 export function tidy(symbol: string) { return symbol.replace(/-SWAP$/i, ''); }
 /** The coin a wrapped or bridged token stands for, for its picture only (its name stays the venue's: Kuru's WETH). */
-const PICTURE_OF: Record<string, string> = { WETH: 'ETH', cbBTC: 'BTC', XAUt0: 'XAU' };
+const PICTURE_OF: Record<string, string> = { WETH: 'ETH', cbBTC: 'BTC', XAUt0: 'XAU', NVDAx: 'NVDA', SPYx: 'SPY', TSLAx: 'TSLA', QQQx: 'QQQ', EWYx: 'EWY', ANTx: 'ANT' };
 /** A market's round logo. A coin with no picture gets its first letter. */
 export function Coin({ s, z = 16 }: { s: string; z?: number }) {
   const b = PICTURE_OF[baseOf(s)] || baseOf(s), round: Css = { width: z, height: z, borderRadius: '50%', flex: 'none', display: 'grid', placeItems: 'center' };
