@@ -1,0 +1,45 @@
+// What the host answers for paper market making (`crates/host/src/cmd/quote.rs`, the figures from
+// `crates/fill/src/quote.rs`). A new field there = a new field here.
+
+export type Mk = { venue: string; symbol: string };
+/** How far each quote is from the centre: bps of the mid, or price steps of the book. */
+export type Spread = { bps: number } | { ticks: number };
+/** The size of each quote, and the unit of `max_inv`. */
+export type Size = { coins: number } | { usd: number };
+export type Sides = 'both' | 'bid' | 'ask';
+export type Rule = { spread: Spread; size: Size; refresh_ms: number; max_inv: number; skew_bps: number; sides: Sides };
+export type Cfg = { rule: Rule; submit_ms: number; cancel_ms: number; maker_fee: number; taker_fee: number; gap_ms: number; tick: number | null };
+
+/** One fill of a quote. `side` 1 = the bid filled (bought). `after` = markouts in bps at 1 s, 10 s, 60 s (null: not known). */
+export type QFill = { n: number; t: number; side: number; price: number; coins: number; maker: boolean; fee: number; mid: number | null; inv: number; after: (number | null)[] };
+export type Markout = { after_ms: number; n: number; usd: number; notional: number; bps: number | null };
+export type Point = { t: number; inv: number; pnl: number };
+/** What the quoting did. `pnl` = `edge` + `moves` - `fees`, marked to `mid`. Shares are of `covered_ms`. */
+export type Quoted = {
+  from: number; to: number; covered_ms: number; bid_ms: number; ask_ms: number; bid_share: number | null; ask_share: number | null;
+  fills_n: number; maker_n: number; bought: number; sold: number; volume: number; inv: number; cash: number; fees: number; edge: number;
+  mid: number | null; inv_usd: number | null; pnl: number | null; moves: number | null; pnl_bps: number | null; markouts: Markout[];
+  /** The book's spread at the end (bps of the mid), and the profit with what is held valued at the touch it would close on. */
+  spread_bps: number | null; touch: number | null; pnl_touch: number | null;
+  orders: number; cancels: number; refused: number; holes: number; tick: number | null; tick_from: 'book' | 'set' | null;
+  fills: QFill[]; points: Point[]; every_ms: number;
+};
+/** A test on a recording (`test`) or a quote bot on the live book (`live`). `line`: the bot's line to the venue. */
+export type Run = {
+  id: string; kind: 'test' | 'live'; market: Mk; cfg: Cfg; fee_from: 'venue' | 'set' | 'unknown'; t: number; on: boolean; stopped: number | null;
+  line: string | null; why: string | null; answer: Quoted;
+};
+export type RunRow = {
+  id: string; kind: 'test' | 'live'; market: Mk; t: number; on: boolean; stopped: number | null; line: string | null; rule: Rule;
+  from: number; to: number; covered_ms: number; fills_n: number; volume: number; inv: number; pnl: number | null; pnl_bps: number | null;
+};
+/** A market with a recording: its stretches `[from, to]`, oldest first. */
+export type Recorded = Mk & { events: number; bytes: number; stretches: [number, number][] };
+/** `quote.state`: the market chosen (null when there is none to quote on), its defaults and where they come from. */
+export type QuoteState = {
+  market: Mk | null; markets: Recorded[]; runs: RunRow[];
+  stretches?: [number, number][]; rule?: Rule; submit_ms?: number; cancel_ms?: number; delay_note?: string;
+  maker_fee?: number; fee_from?: 'venue' | 'unknown'; fee_note?: string; gap_ms?: number; live?: boolean; past?: boolean; past_from?: 'files' | 'chain' | null;
+};
+/** A test at work: the time reached in the recording, its share of the stretch, and the figures so far. */
+export type Prog = { t: number | null; share: number | null; fills: number; inv: number; pnl: number | null };

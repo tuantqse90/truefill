@@ -449,10 +449,10 @@ fn local(h: &Host) -> Value {
 
 /// The folders an export takes whole, and what is left where it is: market data and the book's recordings (they
 /// download again and are large), the cache, earlier exports, and everything of the account.
-const EXPORTED: [&str; 6] = ["bots", "indicators", "tests", "optimise", "fills", "paper"];
+const EXPORTED: [&str; 7] = ["bots", "indicators", "tests", "optimise", "fills", "paper", "quotes"];
 
 /// `account.export`: the person's own work in one zip under `exports/`: bots, own indicators, tests, optimise
-/// results, true fill answers, paper bots, the settings, and the paper journal as a CSV. `{path, name, files, bytes}`.
+/// results, true fill answers, paper bots, market making runs, the settings, and the paper journal as a CSV. `{path, name, files, bytes}`.
 fn export(h: &Arc<Host>) -> Res {
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
     for dir in EXPORTED {
@@ -465,7 +465,7 @@ fn export(h: &Arc<Host>) -> Res {
     for f in ["settings.json", "alerts.json"] { if let Ok(b) = std::fs::read(h.path(f)) { files.push((f.into(), b)); } }
     let kept = files.len();
     files.push(("journal.csv".into(), super::paper::journal_csv(h).into_bytes()));
-    files.push(("README.txt".into(), format!("Truefill export, {} files.\n\nbots/        your bots (Python)\nindicators/  your own indicators (Python)\ntests/       saved tests\noptimise/    the last optimise run of each bot\nfills/       the last true fill check of each bot\npaper/       paper bots: their state and the code each one runs\nsettings.json\nalerts.json  the Tell me at 80% alerts that are on\njournal.csv  every entry and exit of the paper bots, oldest first\n\nMarket data and order book recordings are not here: they download again. Nothing of the account is here.\nTo bring it back, copy the folders into Truefill's data folder (Account, Every file, Open in Finder).\n", kept).into_bytes()));
+    files.push(("README.txt".into(), format!("Truefill export, {} files.\n\nbots/        your bots (Python)\nindicators/  your own indicators (Python)\ntests/       saved tests\noptimise/    the last optimise run of each bot\nfills/       the last true fill check of each bot\npaper/       paper bots: their state and the code each one runs\nquotes/      market making: tests on recordings and the quote bots on paper\nsettings.json\nalerts.json  the Tell me at 80% alerts that are on\njournal.csv  every entry and exit of the paper bots, oldest first\n\nMarket data and order book recordings are not here: they download again. Nothing of the account is here.\nTo bring it back, copy the folders into Truefill's data folder (Account, Every file, Open in Finder).\n", kept).into_bytes()));
     let now = now_ms();
     let (y, m, d, hh, mm) = super::test::civil(now);
     let zip = crate::zip::pack(&files, (y, m, d, hh, mm)).map_err(|e| failed(format!("The export could not be packed: {e}.")))?;

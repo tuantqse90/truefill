@@ -29,6 +29,7 @@ version in the **[changelog](CHANGELOG.md)**.
   - [The bar engine's contract](#the-bar-engines-contract)
   - [How true fill works](#how-true-fill-works)
   - [How paper works](#how-paper-works)
+  - [How paper market making works](#how-paper-market-making-works)
   - [Market data](#market-data)
   - [Live books and recordings](#live-books-and-recordings)
   - [What is on disk](#what-is-on-disk)
@@ -72,6 +73,7 @@ version in the **[changelog](CHANGELOG.md)**.
 | Compare | Two saved tests side by side |
 | True fill | The test's orders on the recorded order book: candle price against true price, per trade and in total |
 | Paper | The same bot run forward on live prices with paper money: pause it, close its position by hand |
+| Market making | A quoting rule (a bid and an ask around the mid, a limit, a skew) tested on a recorded order book or quoting on the live book on paper: profit at the mid and at the touch, the spread it earned, what it held, every fill and how it looked a second, ten seconds and a minute later |
 | Data | What is on your disk, downloads, gaps, CSV import, order book recordings |
 | Docs | The library's own description, and one page to hand to an AI assistant ("Copy for AI") |
 
@@ -143,7 +145,7 @@ flowchart TB
 
   host --> data["truefill-data<br/>venue clients, the store, gaps"]
   host --> live["truefill-live<br/>WebSocket feeds, Kuru followed<br/>through data, recordings"]
-  host --> fill["truefill-fill<br/>true fill"]
+  host --> fill["truefill-fill<br/>true fill, market making"]
   host -->|"JSON lines, one process per run"| worker["python -m truefill.worker"]
 
   worker --> lib["truefill (Python)<br/>Bot, Param, indicators, rules"]
@@ -177,8 +179,8 @@ opened and clicked in a browser. A screen that works through that bridge works i
 | `crates/py` (`truefill._core`) | The compiled half of the Python library: holds one market's bars, runs a bot over them with the core's engine, computes every indicator with the code the chart draws. PyO3, abi3, Python 3.10 and later | core |
 | `python/truefill` | The public library: `Bot`, `Param`, `Indicator`, every indicator by name, rule helpers, the worker, the command line, and the library's description of itself (`truefill.api()`, `truefill.docs()`) | `_core` |
 | `crates/data` (`truefill-data`) | One client per venue, the store on disk, downloads page by page, gaps, the archive of old Hyperliquid candles, OKX's daily order book files, Kuru's book rebuilt from the chain, a past day or as it changes | core |
-| `crates/live` (`truefill-live`) | One market's order book and trades over the venue's public WebSocket (or, for Kuru, followed on the chain by a follower the host hands in), and recordings of them | core, fill |
-| `crates/fill` (`truefill-fill`) | True fill: a test's orders priced on a recording, where the difference went, what a recording holds and its picture, venue messages into events | core, Monte |
+| `crates/live` (`truefill-live`) | One market's order book and trades over the venue's public WebSocket (or, for Kuru, followed on the chain by a follower the host hands in), recordings of them, and taps that hand every event to a reader (paper market making) | core, fill |
+| `crates/fill` (`truefill-fill`) | True fill: a test's orders priced on a recording, where the difference went, what a recording holds and its picture, venue messages into events. Paper market making: a quoting rule whose resting orders the same simulator fills | core, Monte |
 | `crates/host` (`truefill-host`) | Everything the window can ask, behind `dispatch(cmd, json)`: one file per area in `src/cmd/`, the pool of Python workers, long jobs, the bell | core, data, live, fill |
 | `crates/dev` (`truefill-dev`) | The host over HTTP on `127.0.0.1`. A developer tool | host |
 | `app/src` | The screens: React 19, TypeScript, Vite, CodeMirror for the editor, a canvas chart of its own (`chart/draw.ts`) | the host, through `rpc` |
@@ -199,8 +201,9 @@ const report = await rpc('test.run', { file: 'ma_cross.py', market: { venue: 'li
 - The answer is always `{"ok": true, "result": …}` or `{"ok": false, "error": {code, message, detail}}`. `code` is
   for the screen to branch on, `message` is a sentence for the person.
 - The areas: `app`, `settings`, `job`, `notify`, `market`, `ind`, `combine`, `bots`, `test`, `fill`, `live`, `paper`,
-  `account`.
-- Work that takes longer than a click (a download, an optimise run, a long test, a true fill check) is a **job**:
+  `quote`, `account`.
+- Work that takes longer than a click (a download, an optimise run, a long test, a true fill check, a market making
+  test) is a **job**:
   the command answers with a job id, the screen asks `job.get` until it ends, and `job.cancel` stops it.
 - What changes on its own (a paper bot traded, a recording lost its venue) becomes a line in the bell
   (`notify.list`), and the window follows the host's events with `app.events`.
@@ -320,6 +323,64 @@ at the next bar's open. The trades that were not there the run before are the fi
   tray.
 - Nothing here places, signs or sends an order anywhere.
 
+### How paper market making works
+
+A quoting rule keeps a bid and an ask around the mid. It runs on the simulated venue true fill uses, over a recording
+(`quote.test`, a job) or forward on the live book (`quote.start`, a quote bot on paper). Both hand the same `Quoter`
+(`crates/fill/src/quote.rs`) the book's events in order, and it answers the same whichever way they come.
+
+```mermaid
+flowchart LR
+  rec[("A recording<br/>tapes/")] -->|"two minutes at a time"| q
+  feed["A live feed<br/>truefill-live"] -->|"a tap: every event,<br/>from the whole book on"| q
+  q["Quoter<br/>truefill-fill, quote.rs<br/>the rule: a bid and an ask"] -->|"quotes that only rest,<br/>cancels"| sim["The simulated venue<br/>sim.rs: Monte's level queue"]
+  sim -->|"rested, refused,<br/>gone, filled"| q
+  q --> answer["The answer<br/>fills, inventory, cash, profit,<br/>markouts, time quoted"]
+  answer --> disk[("quotes/")]
+```
+
+- **The rule.** Each quote sits the half spread from the centre (bps of the mid, or ticks of the book), rounded away
+  from the centre onto the book's own price step and never at or through the other side's best price. The centre is
+  the mid, moved against what is held by up to the skew when the limit is reached. A quote is the size (coins, or
+  dollars at the mid), or what is left below the most to hold. Every refresh of the stream's own time the quotes are
+  looked at again: one still at the right price keeps its place in the queue, any other is cancelled and a new one
+  sent. Bid only or ask only quotes one side.
+- **The venue.** One simulator for the whole stretch, fed every event once. A quote is a limit order that only rests:
+  it reaches the book after the venue's delay and is refused there if it would take at once. It joins the back of
+  its price's queue (what trades at its price takes what was ahead first; a drop no trade explains is a cancel,
+  mostly behind it) and fills when trades reach it or the book moves through it. A cancel takes its own delay, and
+  the quote can fill until it lands. The delays a run starts from: Lighter 50 ms for a quote and 350 ms for a cancel
+  (its standard account holds cancels 300 ms and lets an order that only rests straight through), Kuru 400 and 400
+  (each is a transaction), the others 100 and 100.
+- **The fee.** The maker fee is a setting. It starts at the venue's base account: Lighter's standard account 0,
+  Hyperliquid 0.015%, Binance and OKX 0.02%. Kuru sets a fee per market on the chain, which is not read yet: it
+  starts at 0, and the answer says the fee is not known (`fee_from`: `venue`, `set` or `unknown`).
+- **The answer.** Every fill (time, side, price, size, fee, the mid before it, what was held after it), the inventory
+  and the profit over time, cash, fees, and the profit marked to the mid in three parts: the spread earned (each fill
+  against the mid before it), what holding the inventory made as the price moved, and fees. Next to it the profit at
+  the touch (what is held valued at the bid when long, the ask when short) and the book's spread at the end: a book
+  whose side has emptied puts the mid far from any price a trade could happen at. Markouts at 1 s, 10 s and 60 s
+  (the mid then against each fill's price, for its side, weighted by the fill's dollars), and the share of the time
+  a quote rested on each side. The newest 2,000 fills are listed; the totals count every one.
+- **Holes.** More than 5 s without an event (65 s on Kuru) is a hole: every quote is taken as gone, the venue starts
+  again from the book after it, a markout that falls inside it is not known, and its time is left out of the shares.
+- **Paging.** A test reads the recording two minutes at a time (a busy day is tens of millions of events).
+  `crates/fill/tests/quote.rs` holds the answer equal, bit for bit, to the answer on the whole recording at once and
+  to the same events handed over in chunks, as a live feed does.
+- **Live.** A quote bot holds a tap on the market's feed (`Feed::tap`: the events a recording gets). It takes them in
+  every 200 ms, shows its answer every second and writes it to `quotes/<id>.json` at a new fill and every 10 s. A bot
+  that was on when the app closed goes on when it opens: the time between is a hole, and what rested is gone. A tap
+  that falls a million events behind starts again from the whole book, and that is a hole too.
+- **The limit.** The most to hold stops a quote that would add to what is held, valued at the mid when the quote is
+  sent. It never sells what is held: coins bought cheaply that doubled are worth twice the limit.
+- Nothing here places, signs or sends an order. A quote only ever rests on the simulated venue.
+
+Measured on 17 Dec 2026 (UTC): a quote bot on Lighter SOL for five minutes, and a test over the same five minutes of
+a recording made beside it, gave the same answer fill for fill (353 fills, $9.48 lost at the mid, 80% of the time
+quoted on each side). Five minutes of that market (51,020 events) test in 30 to 40 ms; a whole day of Kuru MON read
+from the chain (14 Dec, 358,977 events) in 0.15 to 0.2 s. That day Kuru's MON book stopped at 22:34 with its best ask
+at 0.0204 against a bid of 0.00715: marked to that mid the default rule lost $1,102, at the touch $1,723.
+
 ### Market data
 
 | Venue | Markets | Default taker fee | History from |
@@ -377,6 +438,7 @@ tests/                    saved tests and their list
 optimise/                 the last search of each bot
 fills/                    the last true fill check of each bot
 paper/                    each paper bot: its state and its own copy of the code
+quotes/                   market making: each test on a recording and each quote bot on paper (rule, answer, fills)
 cache/                    markets as .tfd files, handed to a bot's process
 settings.json             the look, the defaults of a new test, the chart
 notifications.json        the bell
@@ -410,6 +472,7 @@ people keep their data.
 | Starters | `crates/host/tests/starters.rs` | Each of the 37 starter bots runs on the sample without a mistake and trades |
 | Paper | `crates/host/tests/paper.rs` | Pause, Resume and Close by hand, replayed, equal a plain test |
 | True fill in pages | `crates/fill/tests/paged.rs` | The check a stretch at a time equals the check on the whole recording, bit for bit |
+| Market making | `crates/fill/tests/quote.rs`, `crates/fill/src/quote.rs` | A quoting rule over three recordings, whole, a page at a time (40 ms to an hour) and in chunks as a live feed hands them over, gives one answer bit for bit; the queue, refused quotes, cancels that take time, the limit, holes and a bot that goes on after a restart |
 | The library | `python/tests/test_golden.py`, `test_api.py` | The Python library against the design, and its description of itself: every name has its sentence, every whole bot of the guide runs |
 
 ```
@@ -464,7 +527,7 @@ crates/py     the compiled core of the Python library
 python/       the Python library `truefill`: Bot, Param, every indicator, the worker, the command line
 crates/data   venue clients and the store on disk
 crates/live   the venues' public WebSockets and order book recordings
-crates/fill   true fill: a test's orders replayed on a recording through Monte
+crates/fill   true fill and paper market making: orders replayed on a recording through Monte
 crates/host   everything the window can ask, behind one function
 crates/dev    the host over HTTP for development
 app/          the window: React + TypeScript (app/src) in a Tauri 2 shell (app/src-tauri)
@@ -496,7 +559,9 @@ docs/img/     the pictures of this page
 - True fill needs a recording of the seconds a trade happened in: one you recorded, or for OKX a past day read from
   the venue's files, or for Kuru a past day read from the chain. A test over a year is checked only where a recording
   covers it.
-- True fill has not been compared with a real executed order.
+- True fill has not been compared with a real executed order, nor paper market making with a real quote.
+- Paper market making is one built-in rule. A maker bot of your own in Python (a bot that hears the book) is not
+  there yet. Kuru's maker fee is not read from the chain: it is 0 unless you set it.
 - macOS only so far. No Windows or Linux build has been made, and the macOS build is unsigned.
 - Syncing an account between machines is not turned on.
 - Alerts are lines in the app's bell; no system notification is sent.

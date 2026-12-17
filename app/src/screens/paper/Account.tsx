@@ -85,8 +85,8 @@ export default function Account() {
   if (!data) return error ? <Note title="The paper account did not open" tone="dn" action={<B2 onClick={reload}>Try again</B2>}>{error.message}</Note> : null;
   if (!data.bots.length) {
     return (
-      <Note title="No bot runs on paper yet" action={<B2 kind="main" icon="plus" to="bots">Add a bot</B2>}>
-        Open a bot and press Run on paper. It trades the venue's live bars with pretend money, the same way its test did. No order is ever sent to a venue.
+      <Note title="No bot runs on paper yet" action={<><B2 kind="main" icon="plus" to="bots">Add a bot</B2><B2 icon="layers" to="quote">Market making</B2></>}>
+        Open a bot and press Run on paper. It trades the venue's live bars with pretend money, the same way its test did. Or test a quoting rule on a market's order book in Market making. No order is ever sent to a venue.
       </Note>
     );
   }
@@ -113,6 +113,7 @@ export default function Account() {
         <span style={{ flex: 1 }} />
         <div style={{ display: 'flex', gap: 8, alignSelf: 'flex-start' }}>
           {alive ? <B2 icon="stop" onClick={() => setAsk({ what: 'stopall' })} disabled={!!busy}>Stop all</B2> : idle ? <B2 icon="play" onClick={() => void act('all', 'paper.again', { all: true })} disabled={!!busy}>Start all</B2> : null}
+          <B2 icon="layers" to="quote">Market making</B2>
           <B2 kind="main" icon="plus" to="bots">Add a bot</B2>
         </div>
       </div>

@@ -63,7 +63,7 @@ pub fn call(h: &Arc<Host>, verb: &str, a: &Value) -> Res {
 
 /// The market a verb is about. An order book has no timeframe: `{venue, symbol}` is a whole answer here, and with no
 /// market at all it is the chart's.
-fn mk(h: &Host, a: &Value) -> Result<Mk, Fail> {
+pub(super) fn mk(h: &Host, a: &Value) -> Result<Mk, Fail> {
     if let (Some(venue), Some(symbol)) = (a["market"]["venue"].as_str(), a["market"]["symbol"].as_str()) {
         // the venue becomes a folder name: only a venue this app knows
         if venue == super::import::VENUE { return Err(bad("A market that came from a file has no order book: true fill needs a venue's.")); }
@@ -88,13 +88,14 @@ fn sub(m: &Mk) -> Result<Sub, Fail> {
     }
 }
 
-/// The feed of a market, started when it is not running. Feeds nobody watches are stopped on the way.
-fn feed(h: &Arc<Host>, m: &Mk) -> Result<Arc<Feed>, Fail> {
+/// The feed of a market, started when it is not running. Feeds nobody watches are stopped on the way (a feed a
+/// paper quote bot reads, `quote.rs`, is watched).
+pub(super) fn feed(h: &Arc<Host>, m: &Mk) -> Result<Arc<Feed>, Fail> {
     let live = h.state::<Live>();
     {
         let mut feeds = live.feeds.lock().unwrap();
         feeds.retain(|id, f| {
-            let keep = *id == m.id() || f.recording().is_some() || f.idle_ms() < IDLE_MS;
+            let keep = *id == m.id() || f.recording().is_some() || f.tapped() || f.idle_ms() < IDLE_MS;
             if !keep { f.stop(); }
             keep && !f.stopped()
         });

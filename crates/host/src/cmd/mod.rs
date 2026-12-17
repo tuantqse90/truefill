@@ -16,6 +16,7 @@ pub mod ind;
 pub mod live;
 pub mod market;
 pub mod paper;
+pub mod quote;
 pub mod tell;
 pub mod test;
 
@@ -31,6 +32,7 @@ pub fn route(h: &Arc<Host>, cmd: &str, a: &Value) -> Res {
         "paper" => paper::call(h, verb, a),
         "fill" => fill::call(h, verb, a),
         "live" => live::call(h, verb, a),
+        "quote" => quote::call(h, verb, a),
         "account" => account::call(h, verb, a),
         _ => Err(missing(format!("there is no command {cmd}"))),
     }
@@ -42,6 +44,7 @@ pub fn seed(h: &Arc<Host>) {
     bots::seed(h);
     live::resume(h);
     tell::resume(h);
+    quote::resume(h);
 }
 
 pub(crate) fn unknown(area: &str, verb: &str) -> Res { Err(missing(format!("there is no command {area}.{verb}"))) }

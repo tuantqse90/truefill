@@ -5,6 +5,9 @@
 //! true fill replays later ([`read`]). Nothing here needs an account or a key: these are the venues' public
 //! market data streams, and nothing about the user is sent. A venue without a stream (Kuru, whose book is on the
 //! chain) is followed by a [`Follow`] the caller hands in: the same book, trades, states and recordings.
+//!
+//! A [`Tap`] hands every event the feed takes in to a reader in another thread (paper market making), the same
+//! events a recording would get, from the whole book on.
 
 mod tapefile;
 
@@ -13,7 +16,7 @@ use std::io;
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
@@ -97,6 +100,39 @@ struct Inner {
     why: Option<String>,
     events: u64,
     writer: Option<Writer>,
+    taps: Vec<Weak<Tap>>,
+}
+
+/// The most events a [`Tap`] holds for its reader; past this they are dropped and the reader is told.
+const TAP_MOST: usize = 1_000_000;
+
+/// Every event a feed takes in from the first whole book on, in order, for a reader that takes them now and then.
+/// Drop it to stop. A reader too slow for the feed loses events: the tap starts again from the whole book and says
+/// so ([`Tap::take`]).
+#[derive(Default)]
+pub struct Tap {
+    q: Mutex<(Vec<Event>, bool)>,
+}
+
+impl Tap {
+    /// The events since the last take, and whether some were lost before them (the first of them is then the
+    /// whole book).
+    pub fn take(&self) -> (Vec<Event>, bool) {
+        let mut g = self.q.lock().unwrap_or_else(|e| e.into_inner());
+        let lost = std::mem::take(&mut g.1);
+        (std::mem::take(&mut g.0), lost)
+    }
+
+    fn give(&self, e: &Event, book: &Book) {
+        let mut g = self.q.lock().unwrap_or_else(|e| e.into_inner());
+        if g.0.len() >= TAP_MOST {
+            g.0.clear();
+            g.1 = true;
+            g.0.push(Event::Book { t: book.t, bids: book.bids(usize::MAX), asks: book.asks(usize::MAX) });
+            return;
+        }
+        g.0.push(e.clone());
+    }
 }
 
 /// One market's live stream. Dropping every handle does not stop it: call [`Feed::stop`].
@@ -279,7 +315,7 @@ pub fn okx(msg: &Value, inst: &str, contract: f64, seq: &mut Option<u64>) -> Res
 impl Feed {
     fn new(sub: Sub) -> Arc<Feed> {
         Arc::new(Feed {
-            sub, inner: Mutex::new(Inner { book: Book::default(), whole: false, trades: VecDeque::new(), state: State::Connecting, why: None, events: 0, writer: None }),
+            sub, inner: Mutex::new(Inner { book: Book::default(), whole: false, trades: VecDeque::new(), state: State::Connecting, why: None, events: 0, writer: None, taps: Vec::new() }),
             stop: AtomicBool::new(false), heard: AtomicI64::new(0), asked: AtomicI64::new(now()),
         })
     }
@@ -352,6 +388,21 @@ impl Feed {
         w.map(|mut w| { let _ = w.flush(); w.recorded() })
     }
     pub fn recording(&self) -> Option<PathBuf> { self.lock().writer.as_ref().map(|w| w.path().to_path_buf()) }
+
+    /// A new reader of every event from now on, starting with the whole book as it is now (when the venue has
+    /// sent one). Counts as someone watching while it is held ([`Feed::tapped`]).
+    pub fn tap(&self) -> Arc<Tap> {
+        let tap = Arc::new(Tap::default());
+        let mut g = self.lock();
+        if g.whole && !g.book.crossed() {
+            let book = Event::Book { t: g.book.t, bids: g.book.bids(usize::MAX), asks: g.book.asks(usize::MAX) };
+            tap.give(&book, &g.book);
+        }
+        g.taps.push(Arc::downgrade(&tap));
+        tap
+    }
+    /// Whether a [`Tap`] is held.
+    pub fn tapped(&self) -> bool { self.lock().taps.iter().any(|t| t.strong_count() > 0) }
 
     fn set(&self, state: State, why: Option<String>) {
         let mut g = self.lock();
@@ -519,11 +570,16 @@ fn absorb(g: &mut Inner, events: Vec<Event>, replay: bool, book0: &mut i64) {
         if !g.whole && matches!(e, Event::Level { .. }) { continue; }
         g.book.apply(&e);
         g.events += 1;
+        if g.whole && !g.taps.is_empty() {
+            let book = &g.book;
+            for t in g.taps.iter().filter_map(Weak::upgrade) { t.give(&e, book); }
+        }
         // a recording starts with a whole book: until the venue has sent one, nothing is written
         if g.whole { if let Some(w) = g.writer.as_mut() { if w.push(e).is_err() { g.writer = None; } } }
     }
     if resort { g.trades.make_contiguous().sort_by_key(|x| x.t); }
     while g.trades.len() > 400 { g.trades.pop_front(); }
+    g.taps.retain(|t| t.strong_count() > 0);
     // every few minutes the whole book goes in again, so a long recording can be read from its middle
     if g.whole && !g.book.crossed() && g.writer.as_ref().is_some_and(|w| w.wants_book()) {
         let whole = Event::Book { t: g.book.t, bids: g.book.bids(usize::MAX), asks: g.book.asks(usize::MAX) };
@@ -565,6 +621,40 @@ mod tests {
         let until = now() + 2_000;
         while wrong.peek(1, 1).state != State::Offline && now() < until { std::thread::sleep(Duration::from_millis(10)); }
         assert!(wrong.peek(1, 1).why.is_some_and(|w| w.contains("chain")));
+    }
+
+    /// A tap gets the whole book, then every event taken in, in order; dropped, it stops counting as a reader.
+    #[test]
+    fn a_tap_gets_every_event_from_the_whole_book_on() {
+        let go = Arc::new(AtomicI64::new(0));
+        let g2 = go.clone();
+        let f = Feed::follow(Sub::Kuru { symbol: "MON".into() }, Box::new(move |hand, stop| {
+            hand(vec![Event::Level { t: 900, side: 1, price: 0.9, size: 1.0 }]);
+            hand(vec![Event::Book { t: 1_000, bids: vec![(1.0, 5.0)], asks: vec![(1.1, 4.0)] }]);
+            g2.store(1, Ordering::Relaxed);
+            while g2.load(Ordering::Relaxed) < 2 { std::thread::sleep(Duration::from_millis(2)); }
+            hand(vec![Event::Trade { t: 1_500, price: 1.1, size: 1.0, side: 1 }, Event::Level { t: 1_500, side: -1, price: 1.1, size: 3.0 }]);
+            g2.store(3, Ordering::Relaxed);
+            while !stop.load(Ordering::Relaxed) { std::thread::sleep(Duration::from_millis(5)); }
+            Ok(())
+        }));
+        let until = now() + 5_000;
+        while go.load(Ordering::Relaxed) < 1 && now() < until { std::thread::sleep(Duration::from_millis(2)); }
+        let tap = f.tap();
+        assert!(f.tapped());
+        go.store(2, Ordering::Relaxed);
+        while go.load(Ordering::Relaxed) < 3 && now() < until { std::thread::sleep(Duration::from_millis(2)); }
+        let (ev, lost) = tap.take();
+        assert!(!lost);
+        assert_eq!(ev, vec![
+            Event::Book { t: 1_000, bids: vec![(1.0, 5.0)], asks: vec![(1.1, 4.0)] },
+            Event::Trade { t: 1_500, price: 1.1, size: 1.0, side: 1 },
+            Event::Level { t: 1_500, side: -1, price: 1.1, size: 3.0 },
+        ]);
+        assert!(tap.take().0.is_empty());
+        drop(tap);
+        assert!(!f.tapped());
+        f.stop();
     }
 
     #[test]

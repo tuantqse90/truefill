@@ -427,6 +427,12 @@ fn nothing_a_user_reads_names_the_simulator() {
     text += &serde_json::to_string(&moments(&ev, 1, 100.0, &cfg(0), 500)).unwrap();
     text += &serde_json::to_string(&coverage(&ev, 5_000)).unwrap();
     text += &serde_json::to_string(&stage(&ev, 1_000, 3_000, 5, 5)).unwrap();
+    let rule = truefill_fill::Rule { spread: truefill_fill::Spread::Ticks(1.0), size: truefill_fill::Size::Coins(1.0), refresh_ms: 500, max_inv: 5.0, skew_bps: 2.0, sides: truefill_fill::Sides::Both };
+    let qc = truefill_fill::QuoteCfg { rule, submit_ms: 50, cancel_ms: 300, maker_fee: 0.0, taker_fee: 0.0, gap_ms: 5_000, tick: None };
+    let q = truefill_fill::quote(&ev, &qc);
+    assert!(q.orders > 0);
+    text += &serde_json::to_string(&q).unwrap();
+    text += &serde_json::to_string(&qc).unwrap();
     for e in [FillError::Outside, FillError::Gap, FillError::NoBook, FillError::Crossed, FillError::BadOrder, FillError::Thin] {
         text += &e.to_string();
         text += &serde_json::to_string(&e).unwrap();

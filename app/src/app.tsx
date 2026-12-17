@@ -13,12 +13,13 @@ import bots from './screens/bots';
 import test from './screens/test';
 import fill from './screens/fill';
 import paper from './screens/paper';
+import quote from './screens/quote';
 import data from './screens/data';
 import docs from './screens/docs';
 import start from './screens/start';
 import account from './screens/account';
 
-const ROUTES: Route[] = [...chart, ...ind, ...combine, ...bots, ...test, ...fill, ...paper, ...data, ...docs, ...start, ...account];
+const ROUTES: Route[] = [...chart, ...ind, ...combine, ...bots, ...test, ...fill, ...paper, ...quote, ...data, ...docs, ...start, ...account];
 
 export type AppState = {
   version: string;

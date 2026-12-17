@@ -41,7 +41,7 @@ fn delays(venue: &str) -> (u64, u64) {
 
 /// How long without an event is a hole in a recording. A day read from Kuru's chain has no event while nothing
 /// changes (every block was read: the silence is a book that did not move) and its book whole at every minute.
-fn hole_ms(venue: &str) -> i64 {
+pub(super) fn hole_ms(venue: &str) -> i64 {
     match venue { "kuru" => 65_000, _ => tf::GAP_MS }
 }
 
@@ -66,7 +66,7 @@ fn key(h: &Arc<Host>, a: &Value) -> Result<Key, Fail> {
 
 /// The recorded stretches of a market, oldest first: `(from, to)` of each file, two files that follow each other
 /// without a hole counted as one (two days read from the venue's files, a day and a recording made inside it).
-fn parts(rec: &Value) -> Vec<(i64, i64)> {
+pub(super) fn parts(rec: &Value) -> Vec<(i64, i64)> {
     let mut files: Vec<(i64, i64)> = rec["parts"].as_array().into_iter().flatten().filter_map(|p| Some((p["from"].as_i64()?, p["to"].as_i64()?))).collect();
     files.sort();
     let mut out: Vec<(i64, i64)> = Vec::new();
