@@ -12,6 +12,9 @@ much of the profit survives a real fill, then run it on paper against live price
 **[Watch the tour](https://github.com/tuantqse90/truefill/releases/tag/tour-2026-12-12)**: every screen in 8 minutes,
 no voice, captions in English or Vietnamese.
 
+**[Download](https://github.com/tuantqse90/truefill/releases/latest)** the Mac app (Apple silicon), and see what changed in each
+version in the **[changelog](CHANGELOG.md)**.
+
 ## Contents
 
 - [What it does](#what-it-does)
