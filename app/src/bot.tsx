@@ -4,11 +4,12 @@ import { ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import { tfName } from './fmt';
 import { A, seg } from './router';
 import { rpc } from './rpc';
-import { baseOf, Coin, Icon, IconName } from './ui';
+import { B2, baseOf, Coin, Icon, IconName } from './ui';
 
 export type Market = { venue: string; symbol: string; tf: string };
 export type BotMeta = {
-  file: string; market: Market; name: string | null; error: any | null; last: any | null;
+  /** `maker`: a file of maker bots only (Market making runs it), so the steps on candles are not offered. */
+  file: string; market: Market; name: string | null; maker?: boolean; error: any | null; last: any | null;
   done: { code: boolean; report: boolean; optimise: boolean; fill: boolean };
 };
 export type Step = 'Code' | 'Report' | 'Replay' | 'Optimise' | 'True fill';
@@ -66,19 +67,23 @@ export function MarketPick({ market, onPick }: { market: Market; onPick: (m: Mar
 
 /**
  * The bar of a bot's screens. `on` is the step shown; `next` is the yellow button on the right (label, route, icon),
- * by default "Run on paper". `right` puts something else there instead.
+ * by default "Run on paper". `right` puts something else there instead. While another step is the yellow one, "Run on
+ * paper" stands beside it: a paper run needs no recorded order book, so it can not wait for the true fill check.
  */
 export function BotBar({ file, on, meta, onMarket, next, right }: { file: string; on: Step | null; meta: BotMeta | null; onMarket?: (m: Market) => void; next?: [string, string, IconName] | null; right?: ReactNode }) {
   const done = meta?.done, ok = (s: Step) => !!done && (s === 'Code' ? done.code : s === 'Report' || s === 'Replay' ? done.report : s === 'Optimise' ? done.optimise : done.fill);
-  const nx = next === undefined ? (['Run on paper', botPath(file, 'paper'), 'play'] as [string, string, IconName]) : next;
+  const nx = next !== undefined ? next : meta?.maker ? (['Market making', `quote?bot=${encodeURIComponent(file)}`, 'layers'] as [string, string, IconName]) : (['Run on paper', botPath(file, 'paper'), 'play'] as [string, string, IconName]);
+  const paper = on && meta && !meta.maker && right === undefined && nx?.[1] !== botPath(file, 'paper');
+  // a maker bot is not tested on candles: its only step here is its code
+  const steps = meta?.maker ? STEPS.filter(([s]) => s === 'Code') : STEPS;
   return (
     <div style={{ height: 52, flex: 'none', display: 'flex', alignItems: 'center', gap: 12, padding: '0 8px 0 16px', margin: '8px 8px 0', borderRadius: 10, background: 'var(--pan)' }}>
       <A to="bots" label="All bots" style={{ color: 'var(--low)', display: 'grid', placeItems: 'center', width: 20, height: 28 }}><Icon n="back" s={17} /></A>
-      <span style={{ fontSize: 19, fontWeight: 650, letterSpacing: '-.02em', whiteSpace: 'nowrap' }}>{meta?.name || file.replace(/\.py$/, '')}</span>
+      <span title={meta?.name || undefined} style={{ fontSize: 19, fontWeight: 650, letterSpacing: '-.02em', whiteSpace: 'nowrap', minWidth: 60, overflow: 'hidden', textOverflow: 'ellipsis' }}>{meta?.name || file.replace(/\.py$/, '')}</span>
       {meta ? <MarketPick market={meta.market} onPick={(m) => onMarket?.(m)} /> : null}
       <span style={{ flex: 1 }} />
       <nav aria-label="Steps" style={{ display: 'flex', gap: 2 }}>
-        {STEPS.map(([s, to, icon]) => {
+        {steps.map(([s, to, icon]) => {
           const a = s === on, d = ok(s) && !a;
           return (
             <A key={s} to={botPath(file, to)} style={{ display: 'flex', alignItems: 'center', gap: 7, height: 32, padding: '0 13px', borderRadius: 7, fontSize: 13, fontWeight: a ? 650 : 550, background: a ? 'var(--ink)' : 'transparent', color: a ? 'var(--app)' : ok(s) ? 'var(--ink)' : 'var(--mid)', whiteSpace: 'nowrap' }}>
@@ -88,6 +93,7 @@ export function BotBar({ file, on, meta, onMarket, next, right }: { file: string
         })}
       </nav>
       <span style={{ flex: 1 }} />
+      {paper ? <B2 icon="play" to={botPath(file, 'paper')}>Run on paper</B2> : null}
       {right !== undefined ? right : nx ? (
         <A to={nx[1]} style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 8, height: 34, padding: '0 14px', borderRadius: 8, background: 'var(--yel)', color: '#060708', font: '650 13px/1 var(--font)', whiteSpace: 'nowrap' }}><Icon n={nx[2]} s={15} />{nx[0]}</A>
       ) : null}

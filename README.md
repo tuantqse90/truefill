@@ -20,6 +20,7 @@ version in the **[changelog](CHANGELOG.md)**.
 - [What it does](#what-it-does)
 - [Screens](#screens)
 - [A bot](#a-bot)
+- [How much of a backtest survives the book](#how-much-of-a-backtest-survives-the-book)
 - [Built on Monte](#built-on-monte)
 - [Architecture](#architecture)
   - [The shape](#the-shape)
@@ -73,7 +74,7 @@ version in the **[changelog](CHANGELOG.md)**.
 | Compare | Two saved tests side by side |
 | True fill | The test's orders on the recorded order book: candle price against true price, per trade and in total |
 | Paper | The same bot run forward on live prices with paper money: pause it, close its position by hand |
-| Market making | A quoting rule (a bid and an ask around the mid, a limit, a skew) tested on a recorded order book or quoting on the live book on paper: profit at the mid and at the touch, the spread it earned, what it held, every fill and how it looked a second, ten seconds and a minute later |
+| Market making | A quoting rule (a bid and an ask around the mid, a limit, a skew), or a maker bot of your own in Python, tested on a recorded order book or quoting on the live book on paper: profit at the mid and at the touch, the spread it earned, what it held, every fill and how it looked a second, ten seconds and a minute later |
 | Data | What is on your disk, downloads, gaps, CSV import, order book recordings |
 | Docs | The library's own description, and one page to hand to an AI assistant ("Copy for AI") |
 
@@ -106,6 +107,31 @@ The library also works without the app:
 ```
 python -m truefill test bots/ma_cross.py --data crates/host/assets/sample_sol_lighter_1h.tfd
 python -m truefill docs          # the whole library as one Markdown page
+```
+
+## How much of a backtest survives the book
+
+| Market (days of Dec 2026) | Order size | Gap per trade, median | Profit kept by the bots that made money on candles | Trades the book could not fill whole |
+|---|---|---|---|---|
+| OKX BTC swap, 15m (8 to 14) | $1k · $10k · $100k · $1M | 0.0 · 0.0 · 0.0 · 3.3 bps | 98% · 97% · 96% · 77% | none |
+| OKX SOL swap, 15m (1 to 14) | $1k · $10k · $100k · $1M | 1.7 · 1.7 · 3.0 · 18.9 bps | 94% · 94% · 88% · 21% | none |
+| OKX SOL swap, 5m (1 to 14) | $1k · $10k · $100k · $1M | 1.7 · 1.7 · 2.9 · 17.8 bps | 88% · 87% · 76% · became a loss | none |
+| Kuru WETH on Monad, 5m (8 to 14) | $100 · $1k · $10k · $100k | 8.1 · 8.9 · 8.5 · 7,089 bps | a loss at every size | 0% · 6% · 87% · 99% |
+| Kuru MON on Monad, 5m (8 to 14) | $100 · $1k · $10k · $100k | 31 · 31 · 2,876 · 9,822 bps | a loss at every size | 0% · 8% · 99% · over 99% |
+
+Every starter bot that traded was tested on candles, then again with true fill on the venue's own order book of
+the same seconds, with the same fee (0.05% a side on OKX, 0.02% on Kuru) and its whole deposit in each order. On
+OKX's deep books the median trade lost 0 to 3 bps up to $100k and the bots that made money kept most of it, while
+on Kuru's thin book a few orders met a side that had emptied and cost more than all the others, and above $1k most
+orders could not be filled whole. True fill cannot see hidden orders or anyone reacting to yours, so the largest
+sizes are the least certain; the method, every bot and the worst trades are in
+[docs/proof-2026-12.md](docs/proof-2026-12.md).
+
+```
+# the days must be among the last 28, the ones the app lists
+cargo run --release -p truefill-host --example proof -- run --root <empty folder> --python .venv/bin/python \
+  --market okx/SOL-USDT-SWAP/15m --days 2026-12-01..2026-12-14 --sizes 1000,10000,100000,1000000 --out sol.json
+cargo run --release -p truefill-host --example proof -- table sol.json
 ```
 
 ## Built on Monte
@@ -151,6 +177,7 @@ flowchart TB
   worker --> lib["truefill (Python)<br/>Bot, Param, indicators, rules"]
   lib --> py["truefill._core<br/>PyO3 extension"]
   py --> core["truefill-core<br/>series, indicators, rules, the bar engine"]
+  py -->|"a maker bot's quotes"| fill
 
   host --> core
   live --> fill
@@ -177,11 +204,11 @@ opened and clicked in a browser. A screen that works through that bridge works i
 | Part | What it owns | Uses |
 | --- | --- | --- |
 | `crates/core` (`truefill-core`) | Rolling maths over series, the indicator registry and what each draws, the nine order book indicators, rules and votes, the bar engine and its statistics, the dataset and recording formats as bytes. No I/O, no clock, no threads: the same input always gives the same output | serde |
-| `crates/py` (`truefill._core`) | The compiled half of the Python library: holds one market's bars, runs a bot over them with the core's engine, computes every indicator with the code the chart draws. PyO3, abi3, Python 3.10 and later | core |
-| `python/truefill` | The public library: `Bot`, `Param`, `Indicator`, every indicator by name, rule helpers, the worker, the command line, and the library's description of itself (`truefill.api()`, `truefill.docs()`) | `_core` |
+| `crates/py` (`truefill._core`) | The compiled half of the Python library: holds one market's bars, runs a bot over them with the core's engine, computes every indicator with the code the chart draws, and holds the quoter a maker bot quotes through (`maker.rs`). PyO3, abi3, Python 3.10 and later | core, fill |
+| `python/truefill` | The public library: `Bot`, `Maker`, `Param`, `Indicator`, every indicator by name, rule helpers, the worker, the command line, and the library's description of itself (`truefill.api()`, `truefill.docs()`) | `_core` |
 | `crates/data` (`truefill-data`) | One client per venue, the store on disk, downloads page by page, gaps, the archive of old Hyperliquid candles, OKX's daily order book files, Kuru's book rebuilt from the chain, a past day or as it changes, Truefill's own releases on GitHub (`release.rs`) | core |
 | `crates/live` (`truefill-live`) | One market's order book and trades over the venue's public WebSocket (or, for Kuru, followed on the chain by a follower the host hands in), recordings of them, and taps that hand every event to a reader (paper market making) | core, fill |
-| `crates/fill` (`truefill-fill`) | True fill: a test's orders priced on a recording, where the difference went, what a recording holds and its picture, venue messages into events. Paper market making: a quoting rule whose resting orders the same simulator fills | core, Monte |
+| `crates/fill` (`truefill-fill`) | True fill: a test's orders priced on a recording, where the difference went, what a recording holds and its picture, venue messages into events. Paper market making: a quoting rule, or a maker bot, whose resting orders the same simulator fills | core, Monte |
 | `crates/host` (`truefill-host`) | Everything the window can ask, behind `dispatch(cmd, json)`: one file per area in `src/cmd/`, the pool of Python workers, long jobs, the bell, the daily look for a newer version (`cmd/update.rs`) | core, data, live, fill |
 | `crates/dev` (`truefill-dev`) | The host over HTTP on `127.0.0.1`. A developer tool | host |
 | `app/src` | The screens: React 19, TypeScript, Vite, CodeMirror for the editor, a canvas chart of its own (`chart/draw.ts`) | the host, through `rpc` |
@@ -231,8 +258,13 @@ sequenceDiagram
 ```
 
 - **A bot never runs inside the app.** One Python process per run (`python -m truefill.worker`, JSON lines on stdin
-  and stdout). A process that hangs or dies is killed and replaced; the app only ever waits with a limit (30 seconds
-  for a run from a click, longer for a job).
+  and stdout), so a helper file is read again for every test and nothing one bot changes reaches another. A test runs on
+  the code and the candles it began with to its end, and a saved one is never written over by one that came out another way. A process that
+  hangs or dies is killed; the app only ever waits with a limit (30 seconds for a run from a click, longer for a job).
+  When the app quits or crashes, its bots' processes end with it.
+- **A file may have any name.** Python's own modules come before the bots folder, so a bot saved as `token.py` does not
+  stand in for the module Python itself needs. A helper file called `signal.py` is still the person's for the bot that
+  imports it; where Python has to keep its own (`json`, `math`), the error names the file that was passed over.
 - **A mistake in a bot is an answer, not a failure**: `{error: {type, message, line}}`, which the editor shows as
   "Line 18" and a sentence.
 - **A bot only ever sees closed bars.** The session keeps a cursor at the bar about to open; a series reads up to the
@@ -318,7 +350,8 @@ at the next bar's open. The trades that were not there the run before are the fi
 
 - One fetch per market per bar, however many bots share the market. Never the bar that is still forming.
 - What a person does by hand (Pause, Resume, Close position) is a list on the bot that the tester is handed with
-  every run. It is replayed, never patched in.
+  every run. It is replayed, never patched in. A press counts from the last closed bar: a bot that still has bars to
+  take in runs those first, and Stop waits for them too.
 - A paper bot is compared with the newest saved test that ran with the same numbers.
 - Paper bots resume when the app starts, and while one runs, closing the window hides it and the app stays in the
   tray.
@@ -326,8 +359,9 @@ at the next bar's open. The trades that were not there the run before are the fi
 
 ### How paper market making works
 
-A quoting rule keeps a bid and an ask around the mid. It runs on the simulated venue true fill uses, over a recording
-(`quote.test`, a job) or forward on the live book (`quote.start`, a quote bot on paper). Both hand the same `Quoter`
+A quoting rule keeps a bid and an ask around the mid; a maker bot of your own (a Python class, `Maker`) can choose
+the quotes instead. Either runs on the simulated venue true fill uses, over a recording (`quote.test`, a job) or
+forward on the live book (`quote.start`, a quote bot on paper). Every way hands the same `Quoter`
 (`crates/fill/src/quote.rs`) the book's events in order, and it answers the same whichever way they come.
 
 ```mermaid
@@ -338,6 +372,13 @@ flowchart LR
   sim -->|"rested, refused,<br/>gone, filled"| q
   q --> answer["The answer<br/>fills, inventory, cash, profit,<br/>markouts, time quoted"]
   answer --> disk[("quotes/")]
+  rec -->|"the same pages, as bytes<br/>over JSON lines"| w
+  feed -->|"what the tap heard,<br/>every 200 ms"| w
+  subgraph w["A maker bot's own Python process"]
+    qb["The same Quoter<br/>truefill._core, maker.rs"] -->|"on_book(book), when it may act"| bot["Your Maker class"]
+    bot -->|"the quotes it wants"| qb
+  end
+  w --> answer
 ```
 
 - **The rule.** Each quote sits the half spread from the centre (bps of the mid, or ticks of the book), rounded away
@@ -346,6 +387,17 @@ flowchart LR
   dollars at the mid), or what is left below the most to hold. Every refresh of the stream's own time the quotes are
   looked at again: one still at the right price keeps its place in the queue, any other is cancelled and a new one
   sent. Bid only or ask only quotes one side.
+- **A maker bot.** A class that extends `Maker` and writes `on_book(self, book)`: it sees the venue's book (best
+  prices, levels, the price step, the public trades since it was last asked) and its own state (`self.held`,
+  `self.cash`, `self.pnl`, `self.quotes`), and answers the quotes it wants resting, up to 20 a side, or `None` to
+  leave them. It is asked only when it may act: every `refresh_ms` of the stream's own time, at a moment one of its
+  quotes filled and at a moment the best bid or ask price moved (each can be turned off). Its quotes go through the
+  same venue the same way: a quote already at a wanted price keeps its place, any other is cancelled, a new price is
+  sent; a bid is rounded down onto the step and an ask up. The bot runs in a Python process of its own, which holds
+  the quoter (`truefill._core.Quoting`, the same Rust code): the host reads the recording, or the live tap, and hands
+  over the events a page at a time as the recording's own bytes, so nothing crosses the pipe per event and the bot is
+  called in the same process as the quoter. A bot on the live book runs a copy of its file made when it started
+  (`quotes/<id>.py`). A mistake in it stops the run with the line it is on; what it printed is kept with the run.
 - **The venue.** One simulator for the whole stretch, fed every event once. A quote is a limit order that only rests:
   it reaches the book after the venue's delay and is refused there if it would take at once. It joins the back of
   its price's queue (what trades at its price takes what was ahead first; a drop no trade explains is a cancel,
@@ -354,8 +406,13 @@ flowchart LR
   (its standard account holds cancels 300 ms and lets an order that only rests straight through), Kuru 400 and 400
   (each is a transaction), the others 100 and 100.
 - **The fee.** The maker fee is a setting. It starts at the venue's base account: Lighter's standard account 0,
-  Hyperliquid 0.015%, Binance and OKX 0.02%. Kuru sets a fee per market on the chain, which is not read yet: it
-  starts at 0, and the answer says the fee is not known (`fee_from`: `venue`, `set` or `unknown`).
+  Hyperliquid 0.015%, Binance and OKX 0.02%. Kuru sets its fees per market on the chain, and they are read there
+  (`fee_from: "chain"`): the market's own `makerFeePps()` and `takerFeePps()` are caps (1% on all ten markets), and
+  its AccountCore's `effectiveSpotMakerFeePps` and `effectiveSpotTakerFeePps` give what an account with no fee tier
+  of its own pays: 0.01% on a resting order and 0.02% on a taking one on every market (read 18 Dec 2026), the taker
+  fee of a Kuru run included. When the chain can not be read the run starts at Kuru's published base tier, 0.01%
+  (`venue`). Most resting orders on Kuru's books pay 0 (12,424 of 12,425 read on four markets): their makers have
+  tiers of their own, which a person can set (`set`).
 - **The answer.** Every fill (time, side, price, size, fee, the mid before it, what was held after it), the inventory
   and the profit over time, cash, fees, and the profit marked to the mid in three parts: the spread earned (each fill
   against the mid before it), what holding the inventory made as the price moved, and fees. Next to it the profit at
@@ -367,11 +424,13 @@ flowchart LR
   again from the book after it, a markout that falls inside it is not known, and its time is left out of the shares.
 - **Paging.** A test reads the recording two minutes at a time (a busy day is tens of millions of events).
   `crates/fill/tests/quote.rs` holds the answer equal, bit for bit, to the answer on the whole recording at once and
-  to the same events handed over in chunks, as a live feed does.
-- **Live.** A quote bot holds a tap on the market's feed (`Feed::tap`: the events a recording gets). It takes them in
-  every 200 ms, shows its answer every second and writes it to `quotes/<id>.json` at a new fill and every 10 s. A bot
-  that was on when the app closed goes on when it opens: the time between is a hole, and what rested is gone. A tap
-  that falls a million events behind starts again from the whole book, and that is a hole too.
+  to the same events handed over in chunks, as a live feed does, for the rule and for a maker bot;
+  `crates/host/tests/maker.rs` holds it for a Python maker bot through the app, pages of 1 s, 7 s and an hour.
+- **Live.** A quote bot holds a tap on the market's feed (`Feed::tap`: the events a recording gets), taken when it
+  starts. It takes them in every 200 ms, shows its answer every second and writes it to `quotes/<id>.json` at a new
+  fill and every 10 s. A bot that was on when the app closed goes on when it opens: the time between is a hole, and
+  what rested is gone (a maker bot starts again from its class: what it kept on `self` is not kept). A tap that falls
+  a million events behind starts again from the whole book, and that is a hole too.
 - **The limit.** The most to hold stops a quote that would add to what is held, valued at the mid when the quote is
   sent. It never sells what is held: coins bought cheaply that doubled are worth twice the limit.
 - Nothing here places, signs or sends an order. A quote only ever rests on the simulated venue.
@@ -382,6 +441,13 @@ quoted on each side). Five minutes of that market (51,020 events) test in 30 to 
 from the chain (14 Dec, 358,977 events) in 0.15 to 0.2 s. That day Kuru's MON book stopped at 22:34 with its best ask
 at 0.0204 against a bid of 0.00715: marked to that mid the default rule lost $1,102, at the touch $1,723.
 
+Measured on 18 Dec 2026 (UTC), with Kuru's fees read from the chain: the same Kuru MON day quoted by a Python maker bot
+(the guide's LeanQuoter, asked 20,240 times) takes 2.3 s, about 150,000 events a second, against 0.5 s for the rule.
+On the live book, Kuru WETH for six minutes and MON for eight, the rule and two Python maker bots each gave the same
+fills as a test over a recording made beside them. On MON every figure of the
+answer was the same too (9, 1 and 2 fills over 478 s); on WETH all but the last 1.75 s, which the recording, stopped
+before it was closed in order, did not say it held (fixed).
+
 ### Market data
 
 | Venue | Markets | Default taker fee | History from |
@@ -390,7 +456,7 @@ at 0.0204 against a bid of 0.00715: marked to that mid the default rule lost $1,
 | Hyperliquid | perps | 0.045% | 1 Jan 2023 |
 | Binance | USD-M futures | 0.05% | 8 Sep 2019 |
 | OKX | swaps | 0.05% | 25 Feb 2022 |
-| Kuru (Monad) | spot against USDC: MON, WETH, cbBTC, XAUt0 and the stock tokens NVDAx, SPYx, TSLAx, QQQx, EWYx, ANTx | 0.095% | 15 Oct 2026 (ANTx 17 Nov) |
+| Kuru (Monad) | spot against USDC: MON, WETH, cbBTC, XAUt0 and the stock tokens NVDAx, SPYx, TSLAx, QQQx, EWYx, ANTx | 0.02% | 15 Oct 2026 (ANTx 17 Nov) |
 
 - Six timeframes: 1m, 5m, 15m, 1h, 4h, 1d. Each is kept as it was downloaded.
 - One client per venue (`crates/data`): blocking calls, one request at a time per venue, paced below what the venue
@@ -403,8 +469,10 @@ at 0.0204 against a bid of 0.00715: marked to that mid the default rule lost $1,
 - Kuru's candles are its own (its data API, no key): the trades of its book only, a flat candle for a minute without
   a trade, 5,000 a call. It makes 1m, 5m, 1h and 1d; 15m and 4h are made here from its 5m and 1h. Candles downloaded
   before 18 Dec 2026 came from Truefill's archive (the token's price over every exchange of Monad): the first launch
-  of a newer app drops them once and they download again. Spot: no funding. Its taker fee depends on the taker's tier
-  (0.035%, 0.095% or 0.2% in the trades read on 17 Dec 2026); the default is the middle one, and Settings changes it.
+  of a newer app drops them once and they download again. Spot: no funding. Its taker fee depends on the taker's tier:
+  0.02% for an account with no tier of its own (the market's AccountCore, read 18 Dec 2026), the default here, and
+  0.0035%, 0.0095% or 0.02% in the trades of four markets (checked against the USDC they moved). Settings changes it.
+  Before 18 Dec 2026 the app read those trades as ten times as much and started Kuru at 0.095%.
 - A CSV of candles can be imported as its own market. It has no funding, and whatever needs a venue (update, order
   book, true fill, paper) says so in a sentence.
 - The app ships with one market so it works offline on first launch: SOL on Lighter, 1h, 389 days, the venue's own
@@ -438,9 +506,9 @@ tapes/{venue}/{symbol}/{day ms}.day.tape     a day read from the venue's own fil
 tests/                    saved tests and their list
 optimise/                 the last search of each bot
 fills/                    the last true fill check of each bot
-paper/                    each paper bot: its state and its own copy of the code
+paper/                    each paper bot: its state and its own copy of the code (`<id>/` when it imports files of yours: all of them)
 quotes/                   market making: each test on a recording and each quote bot on paper (rule, answer, fills)
-cache/                    markets as .tfd files, handed to a bot's process
+cache/                    markets as .tfd files, handed to a bot's process (`run-*`: the candles and code one run holds on to)
 settings.json             the look, the defaults of a new test, the chart
 notifications.json        the bell
 ```
@@ -471,20 +539,38 @@ people keep their data.
 | No future | `crates/core/tests/no_future.rs` | Every indicator a bot may call, computed on the whole data and on its first bars only, gives a bot the same lines, figure and direction |
 | Hours are hours | `crates/core/tests/hours.rs` | A value an indicator calls "Hours" is the same on 15m, 1h and 4h bars at the same close |
 | Starters | `crates/host/tests/starters.rs` | Each of the 37 starter bots runs on the sample without a mistake and trades |
-| Paper | `crates/host/tests/paper.rs` | Pause, Resume and Close by hand, replayed, equal a plain test |
+| Saved tests | `crates/host/tests/saved.rs` | A saved test stays what it was: changed code, its own file or a helper file beside it, makes another test; a run goes on with the code and the candles it began with; the wall of starters holds one set of candles |
+| Paper | `crates/host/tests/paper.rs` | Pause, Resume and Close by hand, replayed, equal a plain test; a helper file changed later changes no paper bot |
+| Alerts | `crates/host/src/cmd/ind.rs` | Every indicator with an alert rings both ways on the sample, and at the bar its words say |
 | True fill in pages | `crates/fill/tests/paged.rs` | The check a stretch at a time equals the check on the whole recording, bit for bit |
-| Market making | `crates/fill/tests/quote.rs`, `crates/fill/src/quote.rs` | A quoting rule over three recordings, whole, a page at a time (40 ms to an hour) and in chunks as a live feed hands them over, gives one answer bit for bit; the queue, refused quotes, cancels that take time, the limit, holes and a bot that goes on after a restart |
-| The library | `python/tests/test_golden.py`, `test_api.py` | The Python library against the design, and its description of itself: every name has its sentence, every whole bot of the guide runs |
+| Market making | `crates/fill/tests/quote.rs`, `crates/fill/src/quote.rs` | A quoting rule, and a maker bot, over three recordings, whole, a page at a time (40 ms to an hour) and in chunks as a live feed hands them over, gives one answer bit for bit; the queue, refused quotes, cancels that take time, the limit, holes, a bot that goes on after a restart, a maker bot asked on fills and touch moves, its mistake |
+| Maker bots | `crates/host/tests/maker.rs`, `python/tests/test_api.py` | A Python maker bot through the app, read in pages of 1 s, 7 s and an hour, gives one answer; its mistake stops the test at its line; every maker bot of the guide quotes and fills, whole or in pieces |
+| Self-check | `crates/host/tests/check.rs`, `crates/host/src/check.rs` | What a packaged app proves before it ships (`--self-check`), with its own Python and no network: the golden figure, and the built-in rule (1,003 fills, -$698.68) and a Python maker bot (270 fills, -$87.93) quoting on twelve minutes of a written order book. The release scripts stop when it fails |
+| The library | `python/tests/test_golden.py`, `test_api.py`, `test_names.py` | The Python library against the design, and its description of itself: every name has its sentence, every whole bot of the guide runs, and a bot or a helper file may have any name |
+| Every screen | `scripts/screens.ts`, `crates/host/examples/screens_seed.rs` | Every route of `app/src/app.tsx` (read when it runs, so a new screen is opened too) in headless Chrome through the development bridge, in the dark and the light theme, on a new data folder with every venue out of reach: a test of the starter bot, a paper bot holding a Lighter position, a recording quoted by the rule and by a maker bot. First launch opens Set up and Skip goes on; Account and Delete account are opened signed in as well. A screen fails on an exception, a console error, a failed request, an error answer of the host that is not a venue's, an empty main area, or a text it must show (the maker bot in Market making, "A maker bot" in Docs, "Place it yourself in Chord" on the paper bot). It clicks nothing that opens the browser. One screenshot per screen and theme |
+
+Every one of them, with a summary, in one command (it makes the Python environment when there is none):
+
+```
+sh scripts/check_all.sh                # golden files, every Rust suite, the library, python/DOCS.md, the screens' types
+sh scripts/check_all.sh --network      # also the tests that ask the venues and Monad's chain (a few minutes)
+sh scripts/check_all.sh --app          # also builds the debug app with Python inside and runs its --self-check
+sh scripts/check_all.sh --screens      # also every screen in headless Chrome (needs Chrome, Chromium or Edge; about two minutes)
+```
+
+Or one by one:
 
 ```
 node golden/export.mjs                 # writes the golden files the Rust tests read
 cargo test -p truefill-core -p truefill-data -p truefill-fill -p truefill-live -p truefill-host
-.venv/bin/python python/tests/test_golden.py && .venv/bin/python python/tests/test_api.py
+.venv/bin/python python/tests/test_golden.py && .venv/bin/python python/tests/test_api.py && .venv/bin/python python/tests/test_names.py
+bun scripts/screens.ts [folder]        # every screen, both themes; screenshots into the folder (default target/screens)
 ```
 
 ## Build and run
 
-Needs Rust 1.85 or later, [uv](https://docs.astral.sh/uv/), [Bun](https://bun.sh) and Node. Built and run on macOS.
+Needs Rust 1.85 or later, [uv](https://docs.astral.sh/uv/), [Bun](https://bun.sh) and Node. Built and run on macOS; the
+Windows app is built on GitHub's Windows runner (below).
 
 ```
 git clone https://github.com/tuantqse90/truefill && cd truefill
@@ -526,7 +612,86 @@ cd app && bunx tauri build --target x86_64-apple-darwin --bundles app --config s
 TARGET=x86_64-apple-darwin sh scripts/make_dmg.sh   # target/x86_64-apple-darwin/release/bundle/dmg/Truefill_<version>_x64.dmg
 ```
 
-The image has an ad hoc signature only. It is not signed with a Developer ID and not notarised.
+The image has an ad hoc signature only: it is not signed with a Developer ID and not notarised, so macOS asks
+before the first start. `make_dmg.sh` is ready for both.
+
+**Signing and notarising the Mac app.** Once, by the holder of the Apple account:
+
+1. Join the [Apple Developer Program](https://developer.apple.com/programs/) (99 USD a year).
+2. Make a "Developer ID Application" certificate (Xcode, Settings, Accounts, Manage Certificates, +) and keep it in
+   the login keychain. `security find-identity -p codesigning -v` then lists
+   `Developer ID Application: <name> (<team id>)`.
+3. Make an app-specific password for the Apple ID (account.apple.com, Sign-In and Security) and store it for the
+   notary tool: `xcrun notarytool store-credentials truefill-notary --apple-id <apple id> --team-id <team id>` (it
+   asks for the password and keeps it in the keychain).
+
+Then each image, after the build above (and the same with `TARGET=x86_64-apple-darwin` for Intel):
+
+```
+APPLE_SIGNING_IDENTITY="Developer ID Application: <name> (<team id>)" APPLE_NOTARY_PROFILE=truefill-notary sh scripts/make_dmg.sh
+```
+
+It signs every piece of code in the app inside out (the Python interpreter, its libraries, the library's compiled
+core, then the app's binary, then the bundle) with the hardened runtime and a secure timestamp, runs `--self-check`
+on that copy, notarises and staples the app, makes the image, signs, notarises and staples it, and asks Gatekeeper
+about both. Give the variables on that line only: Tauri's build reads `APPLE_SIGNING_IDENTITY` too.
+`APPLE_ID`, `APPLE_TEAM_ID` and `APPLE_APP_PASSWORD` may stand in for the stored profile.
+`APPLE_SIGNING_IDENTITY=- sh scripts/make_dmg.sh` signs the same way with an ad hoc identity and sends nothing to
+Apple: it shows the app and its Python run under the hardened runtime (that image is not for downloading). Under the
+hardened runtime the app's Python loads only compiled code signed with the app's Team ID: the standard library and
+`truefill`, not a compiled module from outside the app.
+
+**Windows (unsigned).** `.github/workflows/windows.yml` builds `Truefill_<version>_x64-setup.exe` on GitHub's Windows
+runner: Python inside (`scripts/bundle_python.ps1`, the twin of `bundle_python.sh`), the NSIS installer, then it
+installs that on the runner and runs `--self-check`, which must give the golden figure and quote on an order book
+as pinned. Run it from Actions
+(Windows, Run workflow: the installer is the run's artifact), or push a tag `v<x.y.z>`: the installer then goes onto
+that tag's release, or into a new draft release when there is none yet. On a Windows machine:
+
+```
+pwsh scripts/bundle_python.ps1
+cd app; bun install; bunx tauri build --bundles nsis --config src-tauri/tauri.bundle.conf.json
+```
+
+There is no signing certificate: before the first start SmartScreen says "Windows protected your PC" (More info, Run
+anyway). The installer needs no administrator, and fetches Edge WebView2 when Windows does not have it.
+
+**The Python library on PyPI.** The package `truefill` (the library and the `truefill` command, not the app) is
+ready and not published yet. `.github/workflows/wheels.yml` builds the sdist and one wheel per system: macOS (Apple
+silicon, Intel), Linux (x86_64, aarch64; manylinux2014) and Windows (x64), each for every Python from 3.10. Each is
+installed in fresh environments with Python 3.10, 3.13 and 3.14 and must give the golden figure on the sample before
+it is kept; the sdist is built from source the same way.
+
+Publishing uses PyPI's trusted publishing, so no token exists anywhere. Once, by the owner of the project:
+
+1. Accounts on [pypi.org](https://pypi.org) and [test.pypi.org](https://test.pypi.org), with two-factor sign-in.
+2. On each, Your account, Publishing, add a pending publisher: project `truefill`, owner `tuantqse90`, repository
+   `truefill`, workflow `wheels.yml`, environment `testpypi` on TestPyPI and `pypi` on PyPI.
+3. In this repository's Settings, Environments, give `pypi` a required reviewer (yourself), so an upload waits for a
+   click.
+
+Each version, after its changelog entry and version bump:
+
+1. Actions, Wheels, Run workflow with publish `testpypi`. Then in an empty folder:
+   `uv run --isolated --no-project --index-url https://test.pypi.org/simple/ --with truefill==<version> truefill test my_bot.py --data <file.tfd>`.
+2. Run it again with publish `pypi`, then `pip install truefill==<version>` in a fresh environment. An index never
+   takes the same version twice: a fix after that is a new version.
+
+By hand from a Mac instead (macOS wheels only, so Linux and Windows would build the sdist and need Rust):
+
+```
+rm -rf dist
+uvx maturin sdist --out dist
+uvx maturin build --release --out dist
+uvx maturin build --release --target x86_64-apple-darwin --out dist
+uvx twine check --strict dist/*
+uvx twine upload --repository testpypi dist/*
+uvx twine upload dist/*
+```
+
+`twine upload` asks for a username, `__token__`, and an API token as the password (Account settings, API tokens).
+The first upload needs a token for the whole account, because the project does not exist yet; replace it with one
+scoped to `truefill` right after. Keep it in your password manager or type it: never in a file of this repository.
 
 ## Repository layout
 
@@ -542,28 +707,33 @@ crates/dev    the host over HTTP for development
 app/          the window: React + TypeScript (app/src) in a Tauri 2 shell (app/src-tauri)
 bots/         the 37 starter bots
 golden/       the reference maths the tests compare against
-scripts/      packing the sample market, bundling Python, making the disk image
-docs/img/     the pictures of this page
+scripts/      packing the sample market, bundling Python (macOS and Windows), making and signing the disk image,
+              every test in one command, every screen in headless Chrome
+.github/      the Windows app and the Python library's wheels, built on GitHub
+docs/         the pictures of this page (img/) and the study of how much of a backtest survives the book
 ```
 
 ## Network and privacy
 
 - The app talks to the four venues' **public** market data endpoints (HTTPS for candles and funding, WebSocket for
   the live book), to OKX's public files for a past day's order book, to Monad's public RPC for Kuru's order book,
-  live and past days (`https://rpc.monad.xyz`, no key: the market contracts' logs and their `getL2Book` view), to
-  Kuru's data API for its markets and candles (`https://api.mainnet.kuru.io/api/v1/markets`, no key), and to
+  live and past days, and its fees (`https://rpc.monad.xyz`, no key: the market contracts' logs, their `getL2Book`
+  view and their fee views), to Kuru's data API for its markets and candles
+  (`https://api.mainnet.kuru.io/api/v1/markets`, no key), and to
   Truefill's archive for old Hyperliquid candles (`GET https://api.getchord.xyz/v1/hl/candles`, no key), and to
   GitHub to see whether a newer Truefill is out (below). Nothing else.
 - Once a day, and when you press Check now in What's new, the app reads this repository's list of releases
   (`https://api.github.com/repos/tuantqse90/truefill/releases`) and, when one is newer, its `CHANGELOG.md`
   (`https://raw.githubusercontent.com/tuantqse90/truefill/main/CHANGELOG.md`). The same bare request as the venues':
-  no key, nothing about you or your Mac. A newer version is said once in the bell; Download opens the disk image in
-  your browser and nothing installs itself. Settings, "Look for a new version once a day", turns it off.
-- A paper bot's long position on Kuru can be opened in Chord (`https://getchord.xyz`) in your own browser, with the
-  order filled in: Truefill writes the link and asks the system to open it, sends nothing itself, and places nothing.
+  no key, nothing about you or your computer. A newer version is said once in the bell; Download opens the disk image
+  (on Windows the installer) in your browser and nothing installs itself. Settings, "Look for a new version once a
+  day", turns it off.
+- A paper bot's position on Lighter, or its long position on Kuru, can be opened in Chord (`https://getchord.xyz`) in
+  your own browser, with the order filled in: Truefill writes the link and asks the system to open it, sends nothing
+  itself, and places nothing.
   Only Chord addresses and this repository's release pages are opened this way.
 - No account is needed and no key is ever asked for. An account, if you make one, is a name and a key kept in the
-  keychain of your Mac; nothing is sent anywhere.
+  keychain of your Mac (Credential Manager on Windows); nothing is sent anywhere.
 - No telemetry. Bots, tests, data and recordings stay in the app's folder, and "Export everything" hands you your
   bots, tests and journal as one zip.
 
@@ -574,9 +744,13 @@ docs/img/     the pictures of this page
   the venue's files, or for Kuru a past day read from the chain. A test over a year is checked only where a recording
   covers it.
 - True fill has not been compared with a real executed order, nor paper market making with a real quote.
-- Paper market making is one built-in rule. A maker bot of your own in Python (a bot that hears the book) is not
-  there yet. Kuru's maker fee is not read from the chain: it is 0 unless you set it.
-- macOS only so far. No Windows or Linux build has been made, and the macOS build is unsigned.
+- A maker bot sees the venue's book as recorded: its own quotes are not in it, and one book is the only market it
+  hears. It has no parameters of its own on the Market making screen (they are its code's). Kuru's fee is a new
+  account's: a tier of your own is a fee you set.
+- macOS and Windows. The Windows app is built on GitHub, unsigned (SmartScreen warns before its first start), and its
+  screens still say "this Mac" in places; there is no Linux app. The macOS build is not signed with a Developer ID nor
+  notarised yet (`make_dmg.sh` is ready for both).
+- The Python library is ready for PyPI and not published there yet: build it from this repository (Build and run).
 - Syncing an account between machines is not turned on.
 - Alerts are lines in the app's bell; no system notification is sent.
 
@@ -586,5 +760,6 @@ Apache 2.0, the whole repository: see [`LICENSE`](LICENSE).
 
 Monte is Apache 2.0 as well, copyright its authors. Truefill uses it unmodified, as a library. The app carries both
 licence texts and a NOTICE in `Truefill.app/Contents/Resources/licenses/` (source: `app/src-tauri/resources/licenses/`).
+The Python library's compiled core holds the quoter a maker bot quotes through, so its wheel carries the same files.
 
-The logos in `app/public/coins/` belong to their owners. They are there only to name a market.
+The logos in `app/public/coins/` belong to their owners. They are there only to name a market. Their sources: [`docs/coin-logos.md`](docs/coin-logos.md).

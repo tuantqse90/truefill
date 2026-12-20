@@ -15,6 +15,7 @@ use std::time::Duration;
 use serde_json::{json, Map, Value};
 use truefill_core::Data;
 
+use super::helpers::{Code, Frozen};
 use crate::ctx::{bad, failed, flag, int_or, missing, now_ms, num_or, safe_name, str_of, write_atomic, Fail, Host, Key, Res};
 
 /// Everything this area writes (saved tests and their list, a finished search, an export) goes through here one at
@@ -40,6 +41,7 @@ pub fn call(h: &Arc<Host>, verb: &str, a: &Value) -> Res {
 }
 
 /// Everything that decides a test's result.
+#[derive(Clone)]
 pub struct Setup {
     pub file: String,
     pub path: String,
@@ -65,14 +67,18 @@ impl Setup {
         if !path.exists() { return Err(missing(format!("there is no bot file {file}"))); }
         // no market given: the bot's own
         let (key, d) = if a["market"].is_object() { h.market(a)? } else { h.market(&json!({ "market": super::bots::market_of(h, &file) }))? };
+        Ok((Setup::on(h, a, file, path.display().to_string(), key, &d)?, d))
+    }
+
+    /// The same for a file and bars the caller already has.
+    pub fn on(h: &Arc<Host>, a: &Value, file: String, path: String, key: Key, d: &Data) -> Result<Setup, Fail> {
         let set = super::app::settings(h);
-        let step = step_of(&key, &d);
+        let step = step_of(&key, d);
         let warm = int_or(a, "warm", 300).min(d.n.saturating_sub(2)).max(2);
         // the range: bar numbers (`i0`, `i1`) or times (`from`, `to`), else everything after the warm-up
         let at = |t: i64| d.t.partition_point(|x| *x < t);
         let i0 = a["i0"].as_u64().map(|x| x as usize).or_else(|| a["from"].as_i64().map(at)).unwrap_or(warm).clamp(2.min(d.n), d.n);
-        // a bar that has not closed is not history yet (a download may have stored it half made): no test trades it
-        let end = d.t.partition_point(|x| x.saturating_add(step) <= now_ms()).max(i0);
+        let end = closed(d, step).max(i0);
         let i1 = a["i1"].as_u64().map(|x| x as usize).or_else(|| a["to"].as_i64().map(|t| at(t + 1))).unwrap_or(end).clamp(i0, end);
         if i1 <= i0 + 1 { return Err(bad("the range holds no bars to trade")); }
         let days = num_or(a, "unseen_days", set["unseen_days"].as_f64().unwrap_or(100.0)).max(0.0);
@@ -81,8 +87,8 @@ impl Setup {
         let split = if unseen == 0 || i1 - i0 < 40 { i1 } else { i1 - unseen.min((i1 - i0) / 2) };
         let fee = a["fee"].as_f64().or_else(|| set["fees"][&key.venue].as_f64()).unwrap_or(0.00028);
         let lev = lev_of(a, &set)?;
-        Ok((Setup { path: path.display().to_string(), file, class: a["name"].as_str().map(String::from), key, params: if a["params"].is_object() { a["params"].clone() } else { json!({}) },
-            cap: num_or(a, "cap", set["cash"].as_f64().unwrap_or(10_000.0)), fee, lev, funding: a["funding"].as_bool().unwrap_or(true), i0, i1, split, save: flag(a, "save") }, d))
+        Ok(Setup { path, file, class: a["name"].as_str().map(String::from), key, params: if a["params"].is_object() { a["params"].clone() } else { json!({}) },
+            cap: num_or(a, "cap", set["cash"].as_f64().unwrap_or(10_000.0)), fee, lev, funding: a["funding"].as_bool().unwrap_or(true), i0, i1, split, save: flag(a, "save") })
     }
 }
 
@@ -97,12 +103,16 @@ pub fn lev_of(a: &Value, set: &Value) -> Result<f64, Fail> {
 }
 
 /// Milliseconds one bar lasts.
-fn step_of(key: &Key, d: &Data) -> i64 {
+pub fn step_of(key: &Key, d: &Data) -> i64 {
     truefill_data::step_ms(&key.tf).unwrap_or_else(|| d.t.get(1).copied().unwrap_or(3_600_000) - d.t.first().copied().unwrap_or(0)).max(1)
 }
 
-fn one(h: &Arc<Host>, s: &Setup, data: &str, i0: usize, i1: usize, limit: Duration, cancel: Option<&AtomicBool>, on_event: &mut dyn FnMut(&Value)) -> Result<Value, Fail> {
-    h.workers.call(&json!({ "cmd": "test", "file": s.path, "data": data, "params": s.params, "i0": i0, "i1": i1, "cap": s.cap, "fee": s.fee, "lev": s.lev, "funding": s.funding, "name": s.class }), limit, cancel, on_event)
+/// How many bars have closed. One that has not is not history yet (a download may have stored it half made): no test
+/// trades it, and nothing that shows a test's figure does (`combine.rs`).
+pub fn closed(d: &Data, step: i64) -> usize { d.t.partition_point(|x| x.saturating_add(step) <= now_ms()) }
+
+fn one(h: &Arc<Host>, s: &Setup, path: &str, data: &str, i0: usize, i1: usize, limit: Duration, cancel: Option<&AtomicBool>, on_event: &mut dyn FnMut(&Value)) -> Result<Value, Fail> {
+    h.workers.call(&json!({ "cmd": "test", "file": path, "data": data, "params": s.params, "i0": i0, "i1": i1, "cap": s.cap, "fee": s.fee, "lev": s.lev, "funding": s.funding, "name": s.class }), limit, cancel, on_event)
 }
 
 /// A bot's own mistake, or its process running out of time, as the answer the Code screen shows.
@@ -114,10 +124,9 @@ fn brief(r: &Value) -> Value {
     json!({ "net": r["net"], "n": r["n"], "dd": r["dd"], "win": r["win"], "pf": r["pf"], "sharpe": r["sharpe"], "fees": r["fees"], "fund": r["fund"] })
 }
 
-/// The numbers of a bot (its `Param`s) with the range each may take: `{name, value, lo, hi, step, percent, whole,
+/// The numbers of a bot (its `Param`s, `about` = what its file defines) with the range each may take: `{name, value, lo, hi, step, percent, whole,
 /// line, col, end}`. With `used` (the values one run had) `value` is the run's and `saved` the file's.
-fn numbers(h: &Arc<Host>, file: &str, class: &Value, used: Option<&Value>) -> Value {
-    let about = super::bots::describe(h, file).unwrap_or(Value::Null);
+fn numbers(about: Value, class: &Value, used: Option<&Value>) -> Value {
     let bots = about["bots"].as_array().cloned().unwrap_or_default();
     let Some(c) = bots.iter().find(|b| b["name"] == *class).or(bots.first()) else { return json!([]) };
     Value::Array(c["params"].as_array().map(|ps| ps.iter().map(|p| {
@@ -134,17 +143,23 @@ fn rounded(v: &Value, k: f64) -> Value {
 
 /// Run the test. A mistake in the bot is an answer (`{error: {type, message, line, …}}`), not a failure.
 pub fn run(h: &Arc<Host>, (s, d): &(Setup, Arc<Data>), limit: Duration, cancel: Option<&AtomicBool>, on_event: &mut dyn FnMut(&Value)) -> Res {
-    let data = h.dataset(&s.key)?.display().to_string();
-    let all = match one(h, s, &data, s.i0, s.i1, limit, cancel, on_event) {
+    let pinned = h.pin(&s.key, d)?;
+    let data = pinned.path();
+    let mut bot = Frozen::new(&s.path, h.path("cache").join(format!("run-{}", h.id())));
+    let all = match one(h, s, &s.path, &data, s.i0, s.i1, limit, cancel, on_event) {
         Ok(a) if a["ok"] == true => a,
         Ok(a) => return Ok(json!({ "error": a["error"], "printed": a["printed"], "file": s.file })),
         Err(e) if e.code == "cancelled" => return Err(e),
         Err(e) => { let mut t = trouble(&s.path, e); t["file"] = json!(s.file); return Ok(t); }
     };
     let r = &all["result"];
-    let part = |i0: usize, i1: usize| -> Value {
+    // the two stretches run after the whole: their bars count on from it in what a job says (`start`)
+    let mut part = |i0: usize, i1: usize| -> Value {
         if i1 <= i0 + 1 { return Value::Null; }
-        match one(h, s, &data, i0, i1, limit, cancel, &mut |_| {}) { Ok(a) if a["ok"] == true => brief(&a["result"]), _ => Value::Null }
+        let Ok(copy) = bot.copy() else { return Value::Null };
+        let path = copy.as_deref().unwrap_or(&s.path);
+        let before = (s.i1 - s.i0 + i0 - s.i0) as u64;
+        match one(h, s, path, &data, i0, i1, limit, cancel, &mut |e| { let mut e = e.clone(); e["done"] = json!(before + e["done"].as_u64().unwrap_or(0)); on_event(&e); }) { Ok(a) if a["ok"] == true => brief(&a["result"]), _ => Value::Null }
     };
     let (search, unseen) = if s.split < s.i1 { (part(s.i0, s.split), part(s.split, s.i1)) } else { (Value::Null, Value::Null) };
     let f = |k: &str| r[k].as_f64().unwrap_or(0.0);
@@ -177,15 +192,17 @@ pub fn run(h: &Arc<Host>, (s, d): &(Setup, Arc<Data>), limit: Duration, cancel: 
         json!({ "n": l.len(), "win": l.iter().filter(|x| **x > 0.0).count() as f64 / l.len().max(1) as f64, "avg": sum / l.len().max(1) as f64, "net": sum })
     };
 
+    let (big, gone) = larger(trades, s.cap, s.lev);
+
     // can you trust it: profit on the unseen days, better than holding, enough trades, and (once checked) true fill
     let un = unseen["net"].as_f64();
     let fill = h.read::<Value>(&format!("fills/{}.json", s.file.trim_end_matches(".py"))).filter(|v| (v["params"] == s.params || v["params"] == r["params"]) && v["market"] == json!(s.key));
     let mut checks = vec![
         json!({ "key": "unseen", "label": "Profit on unseen days", "ok": un.map(|x| x > 0.0), "value": un }),
-        json!({ "key": "hold", "label": format!("Beats holding {}", s.key.symbol), "ok": net > hold_net, "value": hold_net }),
+        json!({ "key": "hold", "label": format!("Beats holding {}", super::tell::coin(&s.key.symbol)), "ok": net > hold_net, "value": hold_net }),
         json!({ "key": "trades", "label": "Enough trades", "ok": n >= 30, "value": n }),
     ];
-    checks.push(match &fill { Some(v) => json!({ "key": "fill", "label": "Keeps half at true fill", "ok": v["kept"].as_f64().map(|k| k >= 0.5), "value": v["kept"] }), None => json!({ "key": "fill", "label": "Keeps half at true fill", "ok": null, "value": null }) });
+    checks.push(match &fill { Some(v) => json!({ "key": "fill", "label": "Keeps half at true fill", "ok": v["kept"].as_f64().map(|k| k >= 0.5), "value": v["kept"], "made": true }), None => json!({ "key": "fill", "label": "Keeps half at true fill", "ok": null, "value": null }) });
     // a check that has not been made is not a pass: the score is out of all four
     let score = checks.iter().filter(|c| c["ok"] == true).count();
 
@@ -193,15 +210,16 @@ pub fn run(h: &Arc<Host>, (s, d): &(Setup, Arc<Data>), limit: Duration, cancel: 
     let step = step_of(&s.key, d);
     let days = |a: usize, b: usize| b.saturating_sub(a) as f64 * step as f64 / DAY;
 
+    let about = match bot.copy()? { Some(p) => super::bots::describe_at(h, &p), None => super::bots::describe(h, &s.file).unwrap_or(Value::Null) };
     let mut out = json!({
-        "bot": { "file": s.file, "name": r["bot"] }, "market": s.key, "params": r["params"], "numbers": numbers(h, &s.file, &r["bot"], Some(&r["params"])), "cap": s.cap, "fee": s.fee,
+        "bot": { "file": s.file, "name": r["bot"] }, "market": s.key, "params": r["params"], "numbers": numbers(about, &r["bot"], Some(&r["params"])), "cap": s.cap, "fee": s.fee,
         "lev": s.lev, "funding": s.funding,
         "i0": s.i0, "i1": s.i1, "split": s.split, "t0": d.t[s.i0], "t1": d.t[s.i1 - 1], "t_split": d.t.get(s.split).copied(), "step": step,
         "days": days(s.i0, s.i1), "span": { "all": days(s.i0, s.i1), "search": days(s.i0, s.split), "unseen": days(s.split, s.i1) },
         "data": { "bars": d.n, "first": d.t[0], "last": d.t[d.n - 1] }, "times": &d.t[s.i0..s.i1],
         "all": r, "ret": net / s.cap, "search": search, "unseen": unseen, "hold": hold.iter().map(|x| (x * 100.0).round() / 100.0).collect::<Vec<_>>(), "hold_net": hold_net, "months": months,
         "money": { "gross": net + f("fees") + f("fund"), "fees": f("fees"), "fund": f("fund"), "net": net },
-        "sides": { "long": side(1), "short": side(-1) }, "checks": checks, "score": score, "of": checks.len(),
+        "sides": { "long": side(1), "short": side(-1) }, "larger": big, "gone": gone, "checks": checks, "score": score, "of": checks.len(),
         "log": r["log"], "printed": all["printed"], "t": now_ms(),
     });
     // the curves are for drawing: cents and millionths are enough, and a saved test stays small
@@ -210,9 +228,10 @@ pub fn run(h: &Arc<Host>, (s, d): &(Setup, Arc<Data>), limit: Duration, cancel: 
     if s.save {
         // one save at a time: two at once would both read the list of tests before either wrote it
         let _one = WRITES.lock().unwrap_or_else(|e| e.into_inner());
-        // the same bot, numbers, market and range tested again is the same test: it keeps its id
-        let sig = sig_of(s, d, r, &out["numbers"]);
-        let id = index(h).iter().find(|t| t["sig"] == sig.as_str()).and_then(|t| t["id"].as_str().map(String::from)).unwrap_or_else(|| h.id());
+        // the same code, numbers, market and range tested again is the same test: it keeps its id. One that came out
+        // another way is not: whatever made the difference, what was saved stays as it was
+        let sig = sig_of(s, &bot.code, d, r, &out["numbers"]);
+        let id = index(h).iter().find(|t| t["sig"] == sig.as_str() && same(t, &out)).and_then(|t| t["id"].as_str().map(String::from)).unwrap_or_else(|| h.id());
         out["id"] = json!(id);
         out["sig"] = json!(sig);
         h.write(&format!("tests/{id}.json"), &out)?;
@@ -221,13 +240,32 @@ pub fn run(h: &Arc<Host>, (s, d): &(Setup, Arc<Data>), limit: Duration, cancel: 
     Ok(out)
 }
 
-/// What decides a result, as one short string: the bot's code, its numbers, the market, the range, the money.
-fn sig_of(s: &Setup, d: &Data, r: &Value, numbers: &Value) -> String {
+/// Orders larger than the balance at the test's leverage (`buy("200%")`, `buy(20000)` on $10,000): they are filled,
+/// because a bot may mean it, and the report has to say so: `{n, most}`, the largest in balances, or nothing. Beside
+/// it, when a loss took the whole balance: that moment; nothing was opened after it.
+fn larger(trades: &[Value], cap: f64, lev: f64) -> (Value, Value) {
+    let (mut cash, mut n, mut most, mut gone) = (cap, 0, 1.0f64, Value::Null);
+    for t in trades {
+        let x = t["q"].as_f64().unwrap_or(0.0) * t["inp"].as_f64().unwrap_or(0.0) / (cash * lev);
+        if x.is_finite() && x > 1.001 { n += 1; most = most.max(x); }
+        cash += t["net"].as_f64().unwrap_or(0.0);
+        if t["why"] == "Liquidated" { gone = t["t_out"].clone(); }
+    }
+    (if n > 0 { json!({ "n": n, "most": (most * 100.0).round() / 100.0 }) } else { Value::Null }, gone)
+}
+
+/// Whether a line of the list of saved tests has the figures of this one.
+fn same(line: &Value, t: &Value) -> bool {
+    ["net", "n", "dd"].iter().all(|k| match (line[k].as_f64(), t["all"][k].as_f64()) { (Some(a), Some(b)) => (a - b).abs() <= 1e-6 * a.abs().max(1.0), (a, b) => a.is_none() && b.is_none() })
+}
+
+/// What decides a result, as one short string: the bot's code and the helper files it imports, its numbers, the market,
+/// the range, the money.
+fn sig_of(s: &Setup, code: &Code, d: &Data, r: &Value, numbers: &Value) -> String {
     let mut x: u64 = 0xcbf2_9ce4_8422_2325;
     let mut eat = |b: &[u8]| for c in b { x ^= *c as u64; x = x.wrapping_mul(0x0000_0100_0000_01b3); };
     // the code with its numbers blanked: 15 / 140 written in the file and 15 / 140 tried from the Report are one test
-    let code = std::fs::read(&s.path).unwrap_or_default();
-    let mut lines: Vec<Vec<u8>> = code.split(|c| *c == b'\n').map(|l| l.to_vec()).collect();
+    let mut lines: Vec<Vec<u8>> = code.own.split(|c| *c == b'\n').map(|l| l.to_vec()).collect();
     let mut spans: Vec<(usize, usize, usize)> = numbers.as_array().map(|n| n.iter().filter_map(|p| Some((p["line"].as_u64()? as usize, p["col"].as_u64()? as usize, p["end"].as_u64()? as usize))).collect()).unwrap_or_default();
     spans.sort_by(|a, b| b.cmp(a));
     for (line, col, end) in spans { if let Some(l) = lines.get_mut(line.wrapping_sub(1)) { if col <= end && end <= l.len() { l.splice(col..end, *b"_"); } } }
@@ -235,6 +273,8 @@ fn sig_of(s: &Setup, d: &Data, r: &Value, numbers: &Value) -> String {
     eat(format!("|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}", s.key.id(), r["bot"], r["params"], s.cap, s.fee, s.i0, s.i1, s.split, d.n, d.t[s.i0], d.c[s.i1 - 1]).as_bytes());
     // a test at 1x with funding keeps the id it had before these two existed
     if s.lev != 1.0 || !s.funding { eat(format!("|{}|{}", s.lev, s.funding).as_bytes()); }
+    // and so does one whose bot imports no file of the person's
+    for (name, text) in &code.beside { eat(format!("|{name}|").as_bytes()); eat(text); }
     format!("{x:016x}")
 }
 
@@ -256,14 +296,22 @@ pub fn civil(t: i64) -> (i64, i64, i64, i64, i64) {
 /// Months since 1970.
 fn month_of(t: i64) -> i64 { let (y, m, ..) = civil(t); y * 12 + m - 1 }
 
-/// The same test as a job, for long histories: the Running screen watches it and can stop it. The result is saved.
+/// The same test as a job: the Report watches it, shows how far it is and can stop it. A bot may take half an hour here
+/// (`test.run` gives it 30 seconds). It is saved and read with `test.get`; with `save: false` the result is the whole
+/// answer. A bot asked for again with the same settings while it runs is the same job.
 fn start(h: &Arc<Host>, a: &Value) -> Res {
     let mut a = a.clone();
-    a["save"] = json!(true);
+    if a["save"].is_null() { a["save"] = json!(true); }
     let s = Setup::read(h, &a)?;
-    let about = json!({ "file": s.0.file, "market": s.0.key, "bars": s.0.i1 - s.0.i0 });
+    let code = std::fs::read(&s.0.path).unwrap_or_default().iter().fold(0xcbf2_9ce4_8422_2325u64, |x, c| (x ^ *c as u64).wrapping_mul(0x0000_0100_0000_01b3));
+    let about = json!({ "file": s.0.file, "market": s.0.key, "bars": s.0.i1 - s.0.i0, "asked": a, "code": format!("{code:016x}") });
+    // not the number of bars: a candle that came in meanwhile makes it no other test
+    let same = |j: &Value| ["file", "market", "asked", "code"].iter().all(|k| j[*k] == about[*k]);
+    if let Some(j) = h.jobs.list(Some("test")).as_array().into_iter().flatten().find(|j| j["state"] == "running" && same(&j["about"])) { return Ok(json!({ "job": j["id"], "already": true })); }
+    let save = s.0.save;
     let id = h.jobs.start(h, "test", about, move |h, job| {
-        let (total, began) = (s.0.i1 - s.0.i0, now_ms());
+        // with days kept unseen every bar runs twice: once in the whole, once in its stretch
+        let (total, began) = ((s.0.i1 - s.0.i0) * if s.0.split < s.0.i1 { 2 } else { 1 }, now_ms());
         let r = run(h, &s, Duration::from_secs(1800), Some(&job.cancel), &mut |e| { job.progress(json!({ "done": e["done"], "total": total, "equity": e["equity"], "trades": e["trades"], "t": e["t"] })); })?;
         if !job.cancelled() {
             let name = r["bot"]["name"].as_str().map(String::from).unwrap_or_else(|| s.0.file.trim_end_matches(".py").to_string());
@@ -273,7 +321,7 @@ fn start(h: &Arc<Host>, a: &Value) -> Res {
                 _ => super::tell::done(h, began, format!("{name}: the test stopped"), r["error"]["message"].as_str().unwrap_or("The bot made a mistake").to_string(), link, Some("dn")),
             }
         }
-        Ok(json!({ "id": r["id"], "error": r["error"], "net": r["all"]["net"], "n": r["all"]["n"] }))
+        Ok(if save { json!({ "id": r["id"], "error": r["error"], "printed": r["printed"], "file": r["file"], "net": r["all"]["net"], "n": r["all"]["n"] }) } else { r })
     });
     Ok(json!({ "job": id }))
 }
@@ -309,13 +357,16 @@ fn optimise(h: &Arc<Host>, a: &Value) -> Res {
     let id = h.jobs.start(h, "optimise", about, move |h, job| {
         let (s, d) = &s;
         let began = now_ms();
-        let data = h.dataset(&s.key)?.display().to_string();
+        let pinned = h.pin(&s.key, d)?;
+        let data = pinned.path();
+        let mut bot = Frozen::new(&s.path, h.path("cache").join(format!("run-{}", h.id())));
         let grid: Map<String, Value> = keys.iter().cloned().zip(vals.iter().map(|v| Value::Array(v.clone()))).collect();
         let two = s.split < s.i1;
         let total = if two { cells * 2 } else { cells };
         job.progress(json!({ "done": 0, "total": total }));
-        let ask = |i0: usize, i1: usize, base: usize, job: &crate::jobs::Run| -> Result<Vec<Value>, Fail> {
-            let cmd = json!({ "cmd": "optimise", "file": s.path, "data": data, "grid": grid, "fixed": s.params, "i0": i0, "i1": i1, "cap": s.cap, "fee": s.fee, "lev": s.lev, "funding": s.funding, "name": s.class });
+        let mut ask = |i0: usize, i1: usize, base: usize, job: &crate::jobs::Run| -> Result<Vec<Value>, Fail> {
+            let path = bot.copy()?.unwrap_or_else(|| s.path.clone());
+            let cmd = json!({ "cmd": "optimise", "file": path, "data": data, "grid": grid, "fixed": s.params, "i0": i0, "i1": i1, "cap": s.cap, "fee": s.fee, "lev": s.lev, "funding": s.funding, "name": s.class });
             let a = h.workers.call(&cmd, Duration::from_secs(3600), Some(&job.cancel), &mut |e| { job.progress(json!({ "done": base + e["done"].as_u64().unwrap_or(0) as usize * cells / 100, "total": total })); })?;
             if a["ok"] != true { return Err(Fail::new("bot", a["error"]["message"].as_str().unwrap_or("the bot failed").to_string()).with(a["error"].clone())); }
             Ok(a["result"]["rows"].as_array().cloned().unwrap_or_default())
@@ -336,7 +387,7 @@ fn optimise(h: &Arc<Host>, a: &Value) -> Res {
         top.truncate(9);
         let out = json!({ "keys": keys, "values": vals, "rows": rows, "best": best, "honest": honest, "both": both, "top": top, "cells": cells, "days": { "search": ds, "unseen": du },
             "i0": s.i0, "split": s.split, "i1": s.i1, "t0": d.t[s.i0], "t1": d.t[s.i1 - 1], "market": s.key, "file": s.file, "fixed": s.params, "cap": s.cap, "fee": s.fee, "lev": s.lev, "funding": s.funding,
-            "numbers": numbers(h, &s.file, &json!(s.class), None), "asked": asked, "t": now_ms() });
+            "numbers": numbers(super::bots::describe(h, &s.file).unwrap_or(Value::Null), &json!(s.class), None), "asked": asked, "t": now_ms() });
         { let _one = WRITES.lock().unwrap_or_else(|e| e.into_inner()); h.write(&format!("optimise/{}.json", s.file.trim_end_matches(".py")), &out)?; }
         super::tell::done(h, began, format!("{}: the optimise run is done", s.class.as_deref().unwrap_or(s.file.trim_end_matches(".py"))),
             format!("{cells} combinations, {both} earned on both stretches"), format!("bot/{}/optimise", s.file), None);
@@ -539,10 +590,10 @@ fn list(h: &Host, file: Option<&str>) -> Value {
     Value::Array(index(h).into_iter().filter(|t| file.map(|f| t["file"] == f).unwrap_or(true)).collect())
 }
 
-/// The newest saved test of each bot file, for the list of bots.
 /// Every saved test's line of the list, newest first.
 pub fn lines(h: &Host) -> Vec<Value> { index(h) }
 
+/// The newest saved test of each bot file, for the list of bots.
 pub fn latest(h: &Host) -> HashMap<String, Value> {
     let mut m = HashMap::new();
     for t in index(h) { if let Some(f) = t["file"].as_str() { m.entry(f.to_string()).or_insert(t.clone()); } }

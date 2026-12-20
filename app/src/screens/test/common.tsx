@@ -14,7 +14,7 @@ export type Num = { name: string; value: number; saved?: number; lo: number | nu
 export type BotError = { type: string; message: string; file?: string | null; line?: number | null; function?: string | null; text?: string };
 export type Failed = { error: BotError; printed?: string | null; file: string };
 type Side = { n: number; win: number; avg: number; net: number };
-export type Check = { key: 'unseen' | 'hold' | 'trades' | 'fill'; label: string; ok: boolean | null; value: number | null };
+export type Check = { key: 'unseen' | 'hold' | 'trades' | 'fill'; label: string; ok: boolean | null; value: number | null; /** true fill only: a check of this bot at these numbers is kept */ made?: boolean };
 /** The answer of `test.run` / `test.get`: one bot on one market over one range. */
 export type Test = {
   id?: string; bot: { file: string; name: string }; market: Market; params: Record<string, number>; numbers: Num[]; cap: number; fee: number; lev?: number; funding?: boolean;
@@ -23,6 +23,8 @@ export type Test = {
   all: Brief & { eq: number[]; dn: number[]; trades: Trade[] }; ret: number; search: Brief | null; unseen: Brief | null; hold: number[]; hold_net: number;
   months: { t: number; start: number; end: number; ret: number }[]; money: { gross: number; fees: number; fund: number; net: number }; sides: { long: Side; short: Side };
   checks: Check[]; score: number; of: number; t: number; error?: undefined;
+  /** Orders larger than the balance at this leverage, and when a loss took the whole balance (a test saved by 0.1.1 has neither). */
+  larger?: { n: number; most: number } | null; gone?: number | null;
 };
 
 export const isFailed = (x: unknown): x is Failed => !!x && typeof x === 'object' && !!(x as Failed).error;

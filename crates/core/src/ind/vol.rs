@@ -19,8 +19,9 @@ fn band(u: S, m: S, l: S) -> Vec<Plot> {
 }
 /// `bV` of the reference: the close against the middle of a band (its fourth plot).
 fn band_vote(d: &Data, e: &[Plot], i: usize) -> f64 { sign(d.c[i] - e[3].at(i)) }
-/// What every band shares: it votes with its middle line, and that line is the figure it shows.
-pub(super) fn band_opts() -> Opts { Opts::new().vt(band_vote).val(|_, e, i| e[3].at(i)) }
+/// What every band shares: it votes with its middle line, and that line is the figure it shows; price leaves it over
+/// the upper line or under the lower one.
+pub(super) fn band_opts() -> Opts { Opts::new().vt(band_vote).val(|_, e, i| e[3].at(i)).edge(|_, e, i| (e[1].at(i), e[2].at(i))) }
 
 /// (`m + k * s`, `m - k * s`): a middle line with `k` times a spread on each side.
 fn spread(m: &[f64], s: &[f64], k: f64) -> (S, S) {
@@ -61,7 +62,9 @@ pub fn register(r: &mut Registry) {
         let (u, l) = (hh(&d.h, p.u("n")), ll(&d.l, p.u("n")));
         let m = m2(&u, &l, |x, y, _| (x + y) / 2.0);
         band(u, m, l)
-    }, "The highest high and lowest low. Breaks start trends.", band_opts());
+    }, "The highest high and lowest low. Breaks start trends.",
+        // a bar's own high is in the channel, so no close is ever over it: a break is one over the channel before the bar
+        band_opts().edge(|_, e, i| if i > 0 { (e[1].at(i - 1), e[2].at(i - 1)) } else { (f64::NAN, f64::NAN) }));
     r.add("vol", "starc", "Starc bands", "starc", vec![pf("n", "Average", 6.0, 2.0, 60.0, 1.0), pf("a", "Range", 15.0, 2.0, 60.0, 1.0), width(2.0)], |d, p| {
         let m = sma(&d.c, p.u("n"));
         let (u, l) = spread(&m, &atr(d, p.u("a")), p.f("k"));

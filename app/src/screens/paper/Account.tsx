@@ -5,7 +5,7 @@ import { CSSProperties, ReactNode, useRef, useState } from 'react';
 import { GRID, R } from '../../app';
 import { ticks } from '../../chart/draw';
 import { Surface } from '../../chart/Surface';
-import { clamp, dday, dtime, fix, money, p2, span, tone } from '../../fmt';
+import { axisUsd, clamp, dday, dtime, fix, money, p2, span, tone } from '../../fmt';
 import { A } from '../../router';
 import { rpc } from '../../rpc';
 import { alpha, FONT, P } from '../../theme';
@@ -28,14 +28,14 @@ function paintValue(g: CanvasRenderingContext2D, w: number, h: number, eq: Answe
   for (const v of ticks(lo, hi, 4)) {
     const y = Math.round(Y(v)) + 0.5;
     g.strokeStyle = p.grid; g.beginPath(); g.moveTo(0, y); g.lineTo(W, y); g.stroke();
-    g.fillStyle = p.low; g.textAlign = 'left'; g.fillText('$' + v.toLocaleString('en-US'), W + 9, y);
+    g.fillStyle = p.low; g.textAlign = 'left'; g.fillText(axisUsd(v), W + 9, y);
   }
   const yb = Math.round(Y(base)) + 0.5;
   g.strokeStyle = p.low; g.setLineDash([2, 3]); g.beginPath(); g.moveTo(0, yb); g.lineTo(W, yb); g.stroke(); g.setLineDash([]);
   const now = E[n - 1], c = now >= base ? p.up : p.dn;
   g.beginPath(); g.moveTo(0, Y(E[0]));
   for (let i = 1; i < n; i++) g.lineTo(X(T[i]), Y(E[i]));
-  if (n === 1) g.lineTo(X(t1), Y(now));
+  if (T[n - 1] < t1) g.lineTo(X(t1), Y(now)); // before the first bar closes every point has the same time: a flat line
   g.strokeStyle = c; g.lineWidth = 2.4; g.lineJoin = 'round'; g.stroke();
   g.lineTo(X(t1), H); g.lineTo(0, H); g.fillStyle = alpha(c, 0.13); g.fill();
   g.fillStyle = p.ink; g.beginPath(); g.arc(X(t1), Y(now), 4.5, 0, 7); g.fill();
@@ -99,7 +99,7 @@ export default function Account() {
   const moved = (id: string, px: number) => { const was = flash.current[id]; let c = was ? was[1] : 'var(--ink)'; if (was && was[0] !== px) c = px > was[0] ? 'var(--up)' : 'var(--dn)'; flash.current[id] = [px, c]; return c; };
 
   const top = (
-    <Card>
+    <Card style={{ position: 'relative' }}>
       <div style={{ display: 'flex', alignItems: 'flex-end', gap: 40, padding: '16px 20px 10px' }}>
         <div>
           <div style={{ color: 'var(--mid)', fontSize: 13, marginBottom: 8 }}>Paper account</div>
@@ -110,8 +110,7 @@ export default function Account() {
         </div>
         {stat('24 hours', total.day)}
         {stat(total.since !== null && data.now > total.since ? span(data.now - total.since) : 'Since the start', total.net)}
-        <span style={{ flex: 1 }} />
-        <div style={{ display: 'flex', gap: 8, alignSelf: 'flex-start' }}>
+        <div style={{ position: 'absolute', top: 16, right: 20, display: 'flex', gap: 8 }}>
           {alive ? <B2 icon="stop" onClick={() => setAsk({ what: 'stopall' })} disabled={!!busy}>Stop all</B2> : idle ? <B2 icon="play" onClick={() => void act('all', 'paper.again', { all: true })} disabled={!!busy}>Start all</B2> : null}
           <B2 icon="layers" to="quote">Market making</B2>
           <B2 kind="main" icon="plus" to="bots">Add a bot</B2>
@@ -147,7 +146,7 @@ export default function Account() {
   const tabs = [`Positions ${positions.length}`, `Bots ${bots.length}`, `Closed ${data.closed_total}`];
   const body = tab === 0 ? (
     <>
-      <div style={head(POS)}><span>Bot</span><span>Side</span><span style={right}>Size</span><span style={right}>Entry</span><span style={right}>Price</span><span style={{ display: 'flex', justifyContent: 'space-between', padding: '0 71px' }}><span>Stop</span><span>Take</span></span><span style={right}>Profit</span><span /></div>
+      <div style={head(POS)}><span>Bot</span><span>Side</span><span style={right}>Size</span><span style={right}>Entry</span><span style={right}>Price</span><span style={{ display: 'flex' }}><span style={{ width: 62, textAlign: 'right' }}>Stop</span><span style={{ flex: 1 }} /><span style={{ width: 62 }}>Take</span></span><span style={right}>Profit</span><span /></div>
       <div className="scroll" style={{ flex: 1 }}>
         {positions.length ? positions.map((o) => (
           <A key={o.id} to={'paper/' + o.id} className="row-hover" style={row(POS)}>

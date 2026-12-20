@@ -425,15 +425,16 @@ fn count(p: &Path, keep: impl Fn(&str) -> bool) -> (u64, u64) {
         .filter_map(|e| e.metadata().ok()).filter(|m| m.is_file()).fold((0, 0), |(n, b), m| (n + 1, b + m.len()))
 }
 
+/// How many markets are on this Mac: a market counts once, whatever timeframes are held of it.
+pub fn markets(h: &Host) -> usize {
+    h.store.held().into_iter().map(|x| (x.venue, x.symbol)).collect::<std::collections::HashSet<_>>().len()
+}
+
 fn local(h: &Host) -> Value {
     let (bots, bots_bytes) = count(&h.path("bots"), |n| n.ends_with(".py"));
     let (tests, _) = count(&h.path("tests"), |n| n.ends_with(".json") && n != "index.json");
     let (_, tests_bytes) = weigh(&h.path("tests"), 0);
     let (paper, _) = count(&h.path("paper"), |n| n.ends_with(".json"));
-    let held = h.store.held();
-    let mut markets: Vec<(&str, &str)> = held.iter().map(|x| (x.venue.as_str(), x.symbol.as_str())).collect();
-    markets.sort();
-    markets.dedup();
     let (_, data_bytes) = weigh(&h.path("data"), 0);
     let (_, all) = weigh(&h.path(""), 0);
     json!({
@@ -441,7 +442,7 @@ fn local(h: &Host) -> Value {
         "bots": { "files": bots, "bytes": bots_bytes },
         "tests": { "count": tests, "bytes": tests_bytes },
         "paper": { "count": paper },
-        "data": { "markets": markets.len(), "bytes": data_bytes },
+        "data": { "markets": markets(h), "bytes": data_bytes },
         "other_bytes": all.saturating_sub(bots_bytes + tests_bytes + data_bytes),
         "bytes": all,
     })

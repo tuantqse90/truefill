@@ -2,12 +2,13 @@
 // changes something the app reads; a change is saved when it is made.
 import { CSSProperties, ReactNode, useEffect, useState } from 'react';
 import { useApp } from '../../app';
-import { bytes } from '../../fmt';
+import { bytes, tfName } from '../../fmt';
 import { rpc, useRpc } from '../../rpc';
 import { setTheme, Theme } from '../../theme';
 import { go } from '../../router';
-import { B2, Card, Grow, Icon } from '../../ui';
+import { B2, baseOf, Card, Grow, Icon } from '../../ui';
 import { Local, many } from './api';
+import { CrossAlert } from '../ind/shared';
 import { BigRow, CARD, Page, Switch, Ttl } from './parts';
 
 type Css = CSSProperties;
@@ -82,6 +83,7 @@ const Kbd = ({ children }: { children: ReactNode }) => <kbd style={{ minWidth: 2
 export default function Settings() {
   const { state, venues, set, open } = useApp(), s = state.settings;
   const local = useRpc<Local>('account.local');
+  const alerts = useRpc<{ alerts: CrossAlert[] }>('ind.alerts');
   const [err, setErr] = useState<string | null>(null), [saveErr, setSaveErr] = useState<string | null>(null);
   const [sys, setSys] = useState(() => matchMedia('(prefers-color-scheme: light)').matches);
   // with `Same as macOS` the look follows the system while this screen is open (the app reads it when it starts)
@@ -112,7 +114,7 @@ export default function Settings() {
       <Line right={<Switch on={s.updates !== false} onChange={(v) => void change({ updates: v })} label="Look for a new version once a day" />}>Look for a new version once a day</Line>
       <Line right={<span style={BIG}>{state.indicators.toLocaleString('en-US')}</span>}>Indicators</Line>
       <Line right={<span style={BIG}>{state.markets_held.toLocaleString('en-US')}</span>}>Markets on this Mac</Line>
-      <Line right={<><B2 kind="ghost" onClick={() => open('search')} style={{ marginRight: 4 }}>Open</B2><Kbd>⌘</Kbd><Kbd>K</Kbd></>}>Search</Line>
+      <Line right={<><B2 kind="ghost" onClick={() => open('search')} style={{ marginRight: 4 }}>Open</B2><Kbd>{navigator.platform.startsWith('Mac') ? '⌘' : 'Ctrl'}</Kbd><Kbd>K</Kbd></>}>Search</Line>
     </Card>
   );
   const tests = (
@@ -137,6 +139,10 @@ export default function Settings() {
       <BigRow icon="warn" title="A venue stops answering" sub="Bell only" right={<Switch on={s.notify.venue_offline !== false} onChange={(v) => void change({ notify: { venue_offline: v } })} label="A venue stops answering" />} />
       <BigRow icon="flask" title="A long test is done" sub="Bell only, after 20 seconds or more" right={<Switch on={s.notify.test_done === true} onChange={(v) => void change({ notify: { test_done: v } })} label="A long test is done" />} />
       <BigRow icon="layers" title="A recording has a gap" sub="Bell only, a minute or more" right={<Switch on={s.notify.recording_gap !== false} onChange={(v) => void change({ notify: { recording_gap: v } })} label="A recording has a gap" />} />
+      {(alerts.data?.alerts || []).map((a) => (
+        <BigRow key={a.market.venue + a.market.symbol + a.market.tf + a.id} icon="bell" coin={a.market.symbol} wrap title={`${baseOf(a.market.symbol)}: ${a.text}`} sub={`${tfName(a.market.tf)} bars, from its settings on the chart`}
+          right={<B2 kind="ghost" h={30} onClick={() => void rpc('ind.alert', { market: a.market, id: a.id, on: false }).finally(alerts.reload)}>Turn off</B2>} />
+      ))}
     </Card>
   );
   const data = (

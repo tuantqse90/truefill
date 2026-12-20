@@ -1,7 +1,7 @@
 // The candle chart of Replay, as the design draws it: candles up to the bar being formed, the bot's trades as
 // boxes with their profit, the bot's own lines, the price tag. Positions are bar numbers of `d` (0 = its first bar)
 // and may be fractional, so the window glides.
-import { ticks } from '../../chart/draw';
+import { tickDp, ticks } from '../../chart/draw';
 import { clamp, dday, money, p2, price } from '../../fmt';
 import { alpha, FONT, P } from '../../theme';
 
@@ -41,7 +41,7 @@ export function candleChart(g: CanvasRenderingContext2D, w: number, h: number, o
 
   g.fillStyle = p.well; g.fillRect(0, 0, w, h); g.font = '11px ' + FONT; g.textBaseline = 'middle';
   g.strokeStyle = p.grid; g.lineWidth = 1; g.beginPath();
-  const tk = ticks(lo, hi, Math.max(3, H / 70)), stepV = tk.length > 1 ? tk[1] - tk[0] : 1, dec = clamp(Math.ceil(-Math.log10(stepV) + 1e-9), 0, 8);
+  const tk = ticks(lo, hi, Math.max(3, H / 70)), dec = tickDp(tk);
   for (const v of tk) { const y = Math.round(Y(v)) + 0.5; g.moveTo(0, y); g.lineTo(W, y); }
   const st = STEPS.find((s) => s * 6e4 / o.ms * bw > 92) || 172800, dt: [number, number][] = [];
   for (let i = i0; i <= o.to + 2; i++) { const t = timeOf(i); if ((t / 6e4) % st === 0) { dt.push([i, t]); const x = Math.round(X(i)) + 0.5; g.moveTo(x, 0); g.lineTo(x, h - bt); } }

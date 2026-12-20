@@ -45,4 +45,6 @@ input[type='range']::-moz-range-thumb { width: 16px; height: 16px; border-radius
 ::-webkit-scrollbar-track { background: transparent; }
 .scroll { overflow: auto; min-height: 0; }
 .row-hover:hover { background: var(--rai); }
+/* what a narrow window leaves out so that the rest of its row fits (the smallest is 1240 px, tauri.conf.json) */
+@media (max-width: 1359px) { .wide-only { display: none; } }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }

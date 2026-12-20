@@ -2,6 +2,7 @@
 // table, seg, field, check) as components; sizes and colours are the kit's.
 import { CSSProperties, ReactNode, useEffect, useRef, useState } from 'react';
 import { IC, IconName } from './icons';
+import { logoOf } from './coins';
 
 export type { IconName };
 type Css = CSSProperties;
@@ -22,21 +23,19 @@ export function Mark({ s = 18, body = 'var(--ink)', fill }: { s?: number; body?:
   );
 }
 
-const HAVE = new Set(['AAPL', 'AMZN', 'ANT', 'AVAX', 'BNB', 'BRENTOIL', 'BTC', 'DOGE', 'ETH', 'GOOGL', 'HYPE', 'LINK', 'LIT', 'MON', 'MU', 'NVDA', 'SNDK', 'SOL', 'SOXL', 'XRP', 'ZEC']);
 /** The base coin of a venue's symbol: SOLUSDT, SOL-USD, SOL-USDT-SWAP, kPEPE, 1000PEPE -> SOL, SOL, SOL, PEPE, PEPE. */
 export function baseOf(symbol: string) { return symbol.replace(/-SWAP$/i, '').replace(/[-_/:]?(USDT|USDC|USD|PERP)$/i, '').replace(/^(1000000|1000|k)(?=[A-Z])/, '') || symbol; }
 /** A venue's symbol as it is printed in a narrow place: OKX ends every perpetual with -SWAP, which says nothing here. */
 export function tidy(symbol: string) { return symbol.replace(/-SWAP$/i, ''); }
-/** The coin a wrapped or bridged token stands for, for its picture only (its name stays the venue's: Kuru's WETH). */
-const PICTURE_OF: Record<string, string> = { WETH: 'ETH', cbBTC: 'BTC', XAUt0: 'XAU', NVDAx: 'NVDA', SPYx: 'SPY', TSLAx: 'TSLA', QQQx: 'QQQ', EWYx: 'EWY', ANTx: 'ANT' };
-/** A market's round logo. A coin with no picture gets its first letter. */
+/** A market's round logo, in the app (no connection needed). A coin with no logo gets its first letter. */
 export function Coin({ s, z = 16 }: { s: string; z?: number }) {
-  const b = PICTURE_OF[baseOf(s)] || baseOf(s), round: Css = { width: z, height: z, borderRadius: '50%', flex: 'none', display: 'grid', placeItems: 'center' };
-  if (b === 'ETH' || b === 'XRP') { const k = b === 'ETH' ? 1 : 0.62; return <span style={{ ...round, background: '#E9EAEC' }}><img src={`./coins/${b}.svg`} alt="" style={{ width: z * k, height: z * k, display: 'block' }} /></span>; }
-  if (b === 'HYPE') return <span style={{ ...round, background: '#0B2B27' }}><img src="./coins/HYPE.svg" alt="" style={{ width: z * 0.68, height: z * 0.68, display: 'block' }} /></span>;
-  if (HAVE.has(b)) return <img src={`./coins/${b}.svg`} alt="" style={{ width: z, height: z, borderRadius: '50%', flex: 'none', display: 'block' }} />;
-  const t = ({ XAU: 'Au', XAG: 'Ag', US100: 'US', US500: 'US', SPY: 'S', QQQ: 'Q', WTI: 'W' } as Record<string, string>)[b] || b[0];
-  return <span style={{ ...round, background: 'var(--ln)', color: 'var(--ink)', fontSize: Math.round(z * 0.5), fontWeight: 600 }}>{t}</span>;
+  const base = baseOf(s), logo = logoOf(s, base);
+  if (logo) return <img src={`./coins/${logo}.webp`} alt="" width={z} height={z} style={{ width: z, height: z, borderRadius: '50%', flex: 'none', display: 'block', boxShadow: '0 0 0 1px var(--ln)' }} />;
+  return <span style={{ width: z, height: z, borderRadius: '50%', flex: 'none', display: 'grid', placeItems: 'center', background: 'var(--ln)', color: 'var(--ink)', fontSize: Math.round(z * 0.5), lineHeight: 1, fontWeight: 600 }}>{base[0]}</span>;
+}
+/** Words that name a market, with its logo before them. */
+export function Named({ s, z = 14, gap = 6, style, children }: { s: string; z?: number; gap?: number; style?: Css; children: ReactNode }) {
+  return <span style={{ display: 'inline-flex', alignItems: 'center', gap, whiteSpace: 'nowrap', verticalAlign: 'middle', ...style }}><Coin s={s} z={z} /><span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>{children}</span></span>;
 }
 
 type BtnProps = { kind?: 'plain' | 'main' | 'ghost'; icon?: IconName; href?: string; label?: string; style?: Css; children?: ReactNode; onClick?: () => void; disabled?: boolean; title?: string; big?: boolean };
@@ -66,8 +65,8 @@ export function Panel({ title, tabs, tab, onTab, right, style, pad = 0, children
 }
 
 /** A row of choices where one is on (timeframes, venues, modes). */
-/** `fill`: the choices share the width; when they do not fit (five venues in Market Watch) the row scrolls sideways
- *  and the chosen one is brought into view. */
+/** `fill`: the choices share the width, set tight (Market Watch holds five venues); when they still do not fit the row
+ *  scrolls sideways and the chosen one is brought into view. */
 export function Seg<T extends string>({ list, value, onChange, h = 26, fill, style, label }: { list: readonly T[] | readonly [T, ReactNode][]; value: T; onChange: (v: T) => void; h?: number; fill?: boolean; style?: Css; label?: string }) {
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -77,7 +76,7 @@ export function Seg<T extends string>({ list, value, onChange, h = 26, fill, sty
   return (
     <div ref={box} role="radiogroup" aria-label={label} style={{ display: 'flex', gap: 2, background: 'var(--rai)', borderRadius: 8, padding: 3, ...(fill ? { overflowX: 'auto', scrollbarWidth: 'none' } : {}), ...style }}>
       {list.map((x) => { const [v, t] = Array.isArray(x) ? (x as [T, ReactNode]) : [x as T, x as ReactNode]; const on = v === value; return (
-        <button key={v} type="button" role="radio" aria-checked={on} onClick={() => onChange(v)} style={{ flex: fill ? '1 0 auto' : undefined, height: h, padding: fill ? '0 5px' : '0 10px', border: 0, borderRadius: 6, font: '600 12px/1 var(--font)', whiteSpace: 'nowrap', background: on ? 'var(--ink)' : 'transparent', color: on ? 'var(--app)' : 'var(--mid)' }}>{t}</button>); })}
+        <button key={v} type="button" role="radio" aria-checked={on} onClick={() => onChange(v)} style={{ flex: fill ? '1 0 auto' : undefined, height: h, padding: fill ? '0 3px' : '0 10px', border: 0, borderRadius: 6, font: `600 ${fill ? 11.5 : 12}px/1 var(--font)`, whiteSpace: 'nowrap', background: on ? 'var(--ink)' : 'transparent', color: on ? 'var(--app)' : 'var(--mid)' }}>{t}</button>); })}
     </div>
   );
 }

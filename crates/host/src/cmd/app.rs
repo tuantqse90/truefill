@@ -78,7 +78,7 @@ pub fn settings(h: &Host) -> Value {
         "cash": 10000.0,            // deposit of a new test
         "unseen_days": 100,         // the last days a test keeps unseen
         "lev": 1.0,                 // leverage of a new test
-        "fees": { "lighter": 0.00028, "hyperliquid": 0.00045, "binance": 0.0005, "okx": 0.0005, "kuru": 0.00095 },
+        "fees": { "lighter": 0.00028, "hyperliquid": 0.00045, "binance": 0.0005, "okx": 0.0005, "kuru": 0.0002 },
         "market": { "venue": "lighter", "symbol": "SOL", "tf": "1h" },
         "chart": { "indicators": [], "chosen": false, "tabs": [], "bot": null },   // indicators on the chart, other markets open as tabs, the bot whose trades are drawn
         "notify": { "paper_trades": true, "venue_offline": true, "test_done": false, "recording_gap": true },
@@ -114,13 +114,12 @@ fn set(h: &Host, a: &Value) -> Res {
 }
 
 fn state(h: &Arc<Host>) -> Res {
-    let held = h.store.held();
     Ok(json!({
         "version": env!("CARGO_PKG_VERSION"),
         "settings": settings(h),
         "account": super::account::summary(h),
-        "markets_held": held.len(),
-        "indicators": registry().list.len(),
+        "markets_held": super::account::markets(h),
+        "indicators": super::ind::total(),
         "folder": h.cfg.root.display().to_string(),
     }))
 }

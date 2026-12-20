@@ -1,6 +1,6 @@
 // What's new: this version's changelog entry, whether a newer Truefill is out (GitHub, read by the host once a day or
 // on "Check now"), and the versions before. Nothing installs itself: Download opens the disk image for this Mac's
-// chip in the browser, and the person drags it over the old app. The host answers `update.state`; nothing is
+// chip (on Windows the installer) in the browser, and the person drags it over the old app (or runs the installer). The host answers `update.state`; nothing is
 // computed here.
 import { CSSProperties, ReactNode, useEffect, useRef, useState } from 'react';
 import { GRID, useApp } from '../../app';
@@ -94,7 +94,7 @@ export default function Update() {
               {n.image ? <B2 kind="main" h={40} icon="down2" onClick={() => open(n.image!.url)}>Download for {s.chip}, {bytes(n.image.bytes)}</B2> : null}
               <B2 h={40} onClick={() => open(n.page || `${RELEASES}/`)}>Release page</B2>
             </div>
-            <span style={{ fontSize: 13.5, color: 'var(--mid)', lineHeight: 1.5 }}>Open the disk image and drag Truefill onto Applications, replacing this one. Your bots, tests, recordings and data stay where they are.</span>
+            <span style={{ fontSize: 13.5, color: 'var(--mid)', lineHeight: 1.5 }}>{s.chip === 'Windows' ? 'Run the installer: it replaces this version.' : 'Open the disk image and drag Truefill onto Applications, replacing this one.'} Your bots, tests, recordings and data stay where they are.</span>
           </>
         ) : (
           <span style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 15 }}>

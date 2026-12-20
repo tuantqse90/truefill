@@ -5,10 +5,16 @@ const group = (s: string) => s.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 
 /** 1234.5 -> "1,234.50" */
 export function fix(x: number, d = 2) { const [a, b] = Math.abs(x).toFixed(d).split('.'); return (x < 0 ? '-' : '') + group(a) + (b ? '.' + b : ''); }
-/** +$5,064.82 / -$120.00 / $0.00. `plus: false` drops the + sign. */
-export function money(x: number, d = 2, plus = true) { return (x > 0 && plus ? '+' : x < 0 ? '-' : '') + '$' + fix(Math.abs(x), d); }
-/** A share as a percent: 0.0123 -> "+1.23%". */
-export function pct(x: number, d = 2, plus = true) { const v = x * 100; return (v > 0 && plus ? '+' : '') + v.toFixed(d) + '%'; }
+/** +$5,064.82 / -$120.00 / $0.00. `plus: false` drops the + sign. Whole dollars (d = 0) keep the cents of an amount
+ *  under $10, so a small result says something, and an amount that rounds to nothing has no sign. */
+export function money(x: number, d = 2, plus = true) {
+  const a = Math.abs(x), k = d === 0 && a >= 0.005 && a < 9.995 ? 2 : d, sign = +a.toFixed(k) === 0 ? '' : x < 0 ? '-' : plus ? '+' : '';
+  return sign + '$' + fix(a, k);
+}
+/** A figure on a money axis: 12000 is "$12,000", -500 is "-$500", and never "$-0". */
+export function axisUsd(v: number) { return (v < 0 ? '-' : '') + '$' + Math.abs(v).toLocaleString('en-US'); }
+/** A share as a percent: 0.0123 -> "+1.23%". One that rounds to nothing has no sign. */
+export function pct(x: number, d = 2, plus = true) { const v = x * 100; return +v.toFixed(d) === 0 ? (0).toFixed(d) + '%' : (v > 0 && plus ? '+' : '') + v.toFixed(d) + '%'; }
 /** A price with the decimals its size calls for. */
 export function price(x: number) { const a = Math.abs(x); return fix(x, a >= 1000 ? 1 : a >= 100 ? 2 : a >= 1 ? 3 : a >= 0.01 ? 5 : 7); }
 /** Big figures short: 1.2B, 34.5M, 12.3k. */
@@ -39,6 +45,8 @@ export function span(ms: number) { const m = Math.round(ms / 60000); if (m < 60)
 export function ago(t: number, now = Date.now()) { const d = now - t; return d < 60000 ? 'now' : span(d) + ' ago'; }
 /** The colour of a result: up for zero or more, down for less. */
 export const tone = (x: number) => (x >= 0 ? 'var(--up)' : 'var(--dn)');
+/** The colour of a change written by `pct`: what reads 0.00% went neither way. */
+export const toneMove = (x: number, d = 2) => (+(x * 100).toFixed(d) === 0 ? 'var(--mid)' : tone(x));
 export const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
 /** Bytes as "1.2 MB". */
 /** A size in the unit it reads best in: the unit is picked after rounding, so 999,990,000 bytes is "1.0 GB", not "1000.0 MB". */

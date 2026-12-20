@@ -68,8 +68,9 @@ pub struct Seg {
     pub fund: f64,
     #[serde(default)]
     pub dd: f64,
-    /// What the person did by hand in this stretch, in the order they did it: `(open time of the last bar taken in
-    /// then, "pause" | "resume" | "close")`. The tester is given them with every run (`Session.run` `hands`).
+    /// What the person did by hand in this stretch, in the order they did it: `(open time of the last bar that had
+    /// closed then, "pause" | "resume" | "close" | "stop")`. The tester is given them with every run (`Session.run`
+    /// `hands`); "stop" ends the stretch at that bar and is kept only when the bot had bars to take in first.
     #[serde(default)]
     pub hands: Vec<(i64, String)>,
     /// How many of them the figures above include.
@@ -143,7 +144,18 @@ impl Bot {
     pub fn running(&self) -> bool { self.state == "running" }
     /// Running, but held back by hand: it is shown no new bar until it is resumed.
     pub fn paused(&self) -> bool {
-        self.running() && self.seg().is_some_and(|s| s.hands.iter().filter(|x| x.1 != "close").next_back().is_some_and(|x| x.1 == "pause"))
+        self.running() && self.seg().is_some_and(|s| s.hands.iter().filter(|x| x.1 == "pause" || x.1 == "resume").next_back().is_some_and(|x| x.1 == "pause"))
+    }
+    /// Told to do `what` ("close", "stop") and not there yet: it takes in the bars it missed first.
+    pub fn told(&self, what: &str) -> bool {
+        self.running() && self.seg().is_some_and(|s| s.hands.iter().skip(s.done).any(|x| x.1 == what))
+    }
+    /// Stopped by the person: what it holds is closed at the last close it took in.
+    pub fn stop(&mut self, st: &Paper) {
+        if let Some(s) = self.segs.last_mut() { s.end = Some(st.now()); }
+        self.state = "stopped".into();
+        self.why = "You stopped it".into();
+        self.gen = st.next_gen();
     }
     pub fn step(&self) -> i64 { data::step_ms(&self.market.tf).unwrap_or(HOUR) }
     pub fn seg(&self) -> Option<&Seg> { self.segs.last() }
@@ -315,6 +327,22 @@ impl Paper {
         };
         if !wait.is_zero() { std::thread::sleep(wait); }
     }
+    /// The bar a press counts from: the last one that had closed. What the bot missed before it (the app was closed, the
+    /// venue was away) is taken in as if nobody had pressed anything. The bar that closed a moment ago may still be on
+    /// its way: then it is the one before it, the price the screen shows.
+    pub fn pressed(&self, b: &Bot) -> i64 {
+        let step = b.step();
+        let closed = self.now().div_euclid(step) * step - step;
+        let fetched = self.feed(&b.market, |fd| fd.fetched);
+        if fetched >= closed - step { fetched.min(closed) } else { closed }
+    }
+    /// The bot has bars to take in before it stands at `t`. A market can have no bar for an hour nobody traded in:
+    /// nothing is missing then.
+    pub fn behind(&self, b: &Bot, t: i64) -> bool {
+        let Some(s) = b.seg() else { return false };
+        let last = s.ts.last().copied().unwrap_or(s.t0 - b.step());
+        last < t && self.feed(&b.market, |fd| fd.fetched < t || last < fd.have)
+    }
     fn feed<T>(&self, k: &Key, with: impl FnOnce(&mut Feed) -> T) -> T { with(self.feeds.lock().unwrap().entry(k.id()).or_default()) }
 }
 
@@ -440,9 +468,9 @@ fn pass(h: &Arc<Host>, st: &Paper, v: &dyn Venue) {
         }
         // a bot runs when the store holds a closed bar it has not taken in (reading the bars costs: not every pass),
         // and only up to `have`: a bar that still waits for its funding is not taken in by a bot that is catching up
-        let have = st.feed(&key, |fd| fd.have);
+        let (have, fetched) = st.feed(&key, |fd| (fd.have, fd.fetched));
         for id in ids {
-            let behind = st.bots.lock().unwrap().get(&id).and_then(|b| b.seg().map(|s| match s.ts.last() { Some(t) => *t < have || s.done < s.hands.len(), None => s.t0 <= have })).unwrap_or(false);
+            let behind = st.bots.lock().unwrap().get(&id).and_then(|b| b.seg().map(|s| match s.ts.last() { Some(t) => *t < have || s.hands.get(s.done).is_some_and(|x| x.0 <= fetched), None => s.t0 <= have })).unwrap_or(false);
             if behind { run(h, st, &id, &key, have.min(closed)); }
         }
     }
@@ -544,7 +572,7 @@ fn down(h: &Arc<Host>, st: &Paper, venue: &str, e: &data::Error, now: i64) {
         h.emit("paper", json!({ "what": "venue", "venue": venue }));
         if wants(h, "venue_offline") {
             let title = if code == "io" { "The disk refused a write".to_string() } else { format!("{} stopped answering", venue_name(venue)) };
-            h.emit("notify", json!({ "kind": "venue", "tone": "dn", "title": title, "text": format!("{n} paper bot{} wait until it is back", if n == 1 { "" } else { "s" }), "link": "paper", "icon": "warn" }));
+            h.emit("notify", json!({ "kind": "venue", "tone": "dn", "title": title, "text": if n == 1 { "1 paper bot waits until it is back".to_string() } else { format!("{n} paper bots wait until it is back") }, "link": "paper", "icon": "warn" }));
         }
     }
 }
@@ -581,7 +609,7 @@ fn look(st: &Paper, v: &dyn Venue) {
 
 // ---- running a bot
 
-fn group(n: u64) -> String {
+pub fn group(n: u64) -> String {
     let s = n.to_string();
     let mut out = String::new();
     for (i, c) in s.chars().enumerate() { if i > 0 && (s.len() - i) % 3 == 0 { out.push(','); } out.push(c); }
@@ -613,7 +641,7 @@ struct Job { id: String, gen: u64, t0: i64, cap: f64, len: usize, last: Option<i
 
 fn ask(h: &Arc<Host>, b: &Job, key: &Key, i0: usize, i1: usize) -> Result<Value, Fail> {
     let data = h.dataset(key)?.display().to_string();
-    let file = h.path(&format!("paper/{}.py", b.id)).display().to_string();
+    let file = super::super::helpers::kept(&h.path(&format!("paper/{}.py", b.id))).display().to_string();
     let limit = Duration::from_secs((30 + (i1 - i0) / 1_000).min(600) as u64);
     h.workers.call(&json!({ "cmd": "test", "file": file, "data": data, "params": b.params, "i0": i0, "i1": i1, "cap": b.cap, "fee": b.fee, "lev": b.lev, "funding": b.funding, "name": b.name, "hands": b.hands }), limit, None, &mut |_| {})
 }
@@ -664,7 +692,19 @@ fn run(h: &Arc<Host>, st: &Paper, id: &str, key: &Key, closed: i64) {
     let i0 = d.t.partition_point(|t| *t < job.t0);
     let mut i1 = d.t.partition_point(|t| *t <= closed);
     if i1 <= i0 { return; }
-    if job.len == i1 - i0 && job.last == Some(d.t[i1 - 1]) && job.done == job.hands.len() { return; }
+    // what the person did by hand, each at the last bar there was then; one whose bars are not all here yet waits
+    let fetched = st.feed(key, |fd| fd.fetched);
+    let mut hands: Vec<(i64, String)> = Vec::new();
+    for (k, (t, what)) in job.hands.iter().enumerate() {
+        let at = match d.t.partition_point(|x| x <= t) { 0 => *t, n => d.t[n - 1] };
+        if k >= job.done && (at > d.t[i1 - 1] || (*t > fetched && *t > at)) { break; }
+        hands.push((at, what.clone()));
+    }
+    let done = hands.len();
+    let halt = hands.iter().find(|x| x.1 == "stop").map(|x| x.0);
+    if let Some(t) = halt { i1 = d.t.partition_point(|x| *x <= t).clamp(i0 + 1, i1); }
+    if job.len == i1 - i0 && job.last == Some(d.t[i1 - 1]) && job.done == done { return; }
+    let job = Job { hands: hands.iter().filter(|x| x.1 != "stop").cloned().collect(), ..job };
     if i0 < 2 { return fail(h, st, id, gen, json!({ "type": "Data", "message": "There are no bars before its start bar to warm the indicators up on.", "line": null })); }
 
     let mut ans = match ask(h, &job, key, i0, i1) {
@@ -712,7 +752,8 @@ fn run(h: &Arc<Host>, st: &Paper, id: &str, key: &Key, closed: i64) {
         s.fees = f(r, "fees");
         s.fund = f(r, "fund");
         s.dd = f(r, "dd");
-        s.done = job.hands.len();
+        s.hands.splice(..done, hands);
+        s.done = done;
         b.values = r["params"].clone();
         b.log = r["log"].as_array().map(|l| l[l.len().saturating_sub(300)..].to_vec()).unwrap_or_default();
         b.printed = ans["printed"].as_str().map(tail).unwrap_or_default();
@@ -721,7 +762,7 @@ fn run(h: &Arc<Host>, st: &Paper, id: &str, key: &Key, closed: i64) {
             b.state = "stopped".into();
             b.why = format!("It lost {}% of its paper money", (b.limit * 100.0).round());
             b.gen = st.next_gen();
-        }
+        } else if halt.is_some() { b.stop(st); }
         let after = b.fills();
         let fresh: Vec<Fill> = after.into_iter().filter(|x| !before.iter().any(|y| y.seg == x.seg && y.t == x.t && y.kind == x.kind && y.side == x.side)).collect();
         let _ = save(h, b);
@@ -745,7 +786,7 @@ fn run(h: &Arc<Host>, st: &Paper, id: &str, key: &Key, closed: i64) {
         if x.why == "By hand" { continue; }
         let n = match (x.kind, x.net) {
             ("out", Some(net)) => json!({ "kind": "paper", "tone": if net >= 0.0 { "up" } else { "dn" }, "title": format!("{name} closed {}", usd0(net)), "text": format!("{} at {}", match x.why.as_str() { "Stop" => "Stop", "Take" => "Take", _ => "Closed" }, px(x.price)), "link": route, "icon": coin, "t": x.t, "net": net }),
-            _ => json!({ "kind": "paper", "tone": null, "title": format!("{name} {} {coin}", if x.side > 0 { "bought" } else { "sold" }), "text": format!("At {}", px(x.price)), "link": route, "icon": coin, "t": x.t }),
+            _ => json!({ "kind": "paper", "tone": null, "title": format!("{name} {} {coin}", if x.side > 0 { "bought" } else { "sold" }, coin = crate::cmd::tell::coin(coin)), "text": format!("At {}", px(x.price)), "link": route, "icon": coin, "t": x.t }),
         };
         h.emit("notify", n);
     }

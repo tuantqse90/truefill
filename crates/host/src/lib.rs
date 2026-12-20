@@ -4,6 +4,7 @@
 //! The Tauri shell and the development bridge both call it and nothing else, so a screen that works through the
 //! bridge works in the app.
 
+pub mod check;
 pub mod cmd;
 pub mod ctx;
 pub mod jobs;

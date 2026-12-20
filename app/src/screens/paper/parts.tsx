@@ -8,15 +8,22 @@ import { baseOf, Icon } from '../../ui';
 export type State = 'running' | 'waiting' | 'stopped' | 'failed';
 /** An open position. `price` is the venue's price when `live`, else the last close; `profit` is after the entry fee and funding. */
 export type Position = { side: number; q: number; entry: number; t: number; price: number; price_t: number; live: boolean; last: number; profit: number; fee: number; fund: number; stop: number | null; take: number | null };
-/** Chord's links for a position: buy the same dollars now, and its stop and take as sales that wait for their price. */
-export type HandOff = { usd: number; buy: string; stop: string | null; take: string | null };
+/** Chord's links for a position. `spot` (a long on Kuru): buy the same dollars now (`open`), its stop and take as sales that
+ *  wait for their price. `perp` (Lighter, either side): open the same side now, `margin` dollars put in at `lev`, worth `usd`;
+ *  Chord's perp ticket takes no stop or take, so those are null. */
+export type HandOff =
+  | { kind: 'spot'; usd: number; open: string; stop: string | null; take: string | null }
+  | { kind: 'perp'; side: 'long' | 'short'; usd: number; margin: number; lev: number; open: string; stop: null; take: null };
 export type BotRow = {
   id: string; name: string; file: string; market: Market; venue_name: string; state: State; why: string; since: number | null;
   /** Running, but held back by hand: it is shown no new bar until it is resumed (`paper.pause` / `paper.resume`). */
   paused?: boolean;
+  /** Bars it missed are still to be taken in; a press (`closing`, `stopping`) counts from now and waits for them. */
+  behind?: boolean; closing?: boolean; stopping?: boolean;
   cap: number; value: number; net: number; limit: number; fee: number; created: number; t0: number | null; last_bar: number | null; bars: number; step: number; next_close: number | null;
   trades: number; position: Position | null;
-  /** A long position on Kuru as links that open Chord's ticket filled in (the host makes them; null otherwise). */
+  /** A long position on Kuru, or a position on Lighter, as links that open Chord's ticket filled in (the host makes them;
+   *  null otherwise). */
   hand_off?: HandOff | null;
   error: { type?: string; message?: string; line?: number | null } | null; params: Record<string, number | string | boolean | null>;
 };
@@ -52,7 +59,7 @@ export function px(x: number) { const a = Math.abs(x); return fix(x, a >= 10000 
 /** "SOL H1, Lighter" */
 export const marketName = (b: { market: Market; venue_name: string }) => `${baseOf(b.market.symbol)} ${tfName(b.market.tf)}, ${b.venue_name}`;
 /** What a bot is doing, in a word or three. */
-export const stateName = (b: BotRow) => (b.state === 'running' ? (b.paused ? 'Paused' : 'Running') : b.state === 'waiting' ? `Waiting for ${b.venue_name}` : b.state === 'failed' ? 'Stopped on an error' : 'Stopped');
+export const stateName = (b: BotRow) => (b.stopping ? 'Stopping' : b.state === 'running' ? (b.paused ? 'Paused' : 'Running') : b.state === 'waiting' ? `Waiting for ${b.venue_name}` : b.state === 'failed' ? 'Stopped on an error' : 'Stopped');
 /** "Sold at 59.409", "Take at 61.200": a fill as the journal says it. */
 export const fillName = (f: { kind: string; side: number; price: number; why: string }) => (f.kind === 'in' ? (f.side > 0 ? 'Bought' : 'Sold') : f.why === 'Take' ? 'Take' : f.why === 'Stop' ? 'Stop' : f.why === 'By hand' ? 'By hand' : 'Closed') + ' at ' + px(f.price);
 /** How long ago, to the second while it is fresh: a venue that stopped answering is watched closely. */
@@ -62,6 +69,9 @@ export function labels(bots: BotRow[]): Record<string, string> {
   const n: Record<string, number> = {}, o: Record<string, string> = {};
   for (const b of bots) n[b.name] = (n[b.name] || 0) + 1;
   for (const b of bots) o[b.id] = n[b.name] > 1 ? `${b.name} ${baseOf(b.market.symbol)} ${tfName(b.market.tf)}` : b.name;
+  // the same code twice on one market: told apart by their order
+  const k: Record<string, number> = {}, all = Object.values(o);
+  for (const b of bots) { const s = o[b.id]; if (all.filter((x) => x === s).length > 1) o[b.id] = `${s} ${(k[s] = (k[s] || 0) + 1)}`; }
   return o;
 }
 

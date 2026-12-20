@@ -16,8 +16,10 @@ function backtest(C, R, q, i0 = 300, i1 = C.length) {
       else if ((pos > 0 && b[2] >= tp) || (pos < 0 && b[3] <= tp)) close(tp, i, 'Take'); }
     if (pos) { const p = pos * n * b[4] * R[i] / 100; cash -= p; fund += p; t.fund += p; }
     const e = cash + (pos ? pos * n * (b[4] - ent) : 0); eq[i - i0] = e; pk = Math.max(pk, e); dn[i - i0] = e / pk - 1; dd = Math.max(dd, 1 - e / pk); }
-  if (pos) close(C[i1 - 1][4], i1 - 1, 'End');
-  const d = []; for (let k = 24; k < eq.length; k += 24) d.push(eq[k] / eq[k - 24] - 1); const m = d.reduce((a, x) => a + x, 0) / d.length, s = Math.sqrt(d.reduce((a, x) => a + (x - m) ** 2, 0) / d.length);
+  if (pos) { close(C[i1 - 1][4], i1 - 1, 'End'); const z = eq.length - 1; eq[z] = cash; dn[z] = cash / pk - 1; dd = Math.max(dd, 1 - cash / pk); }
+  // the account once a day; the rest after the last whole day counts as the part of a day it is
+  const d = [], z = eq.length - 1; for (let k = 0; k < z; k += 24) { const b = Math.min(k + 24, z); d.push([eq[b] / eq[k] - 1, (b - k) / 24]); }
+  const days = d.reduce((a, x) => a + x[1], 0), m = d.reduce((a, x) => a + x[0], 0) / days, s = d.length < 2 ? 0 : Math.sqrt(d.reduce((a, x) => a + (x[0] - m * x[1]) ** 2, 0) / days);
   const w = tr.filter((x) => x.net > 0), L = tr.filter((x) => x.net <= 0), sum = (a) => a.reduce((y, x) => y + x.net, 0);
   return { net: cash - cap, dd, sharpe: s ? m / s * Math.sqrt(365) : 0, pf: sum(w) / Math.max(1e-9, -sum(L)), win: w.length / Math.max(1, tr.length), fees, fund, tr, eq, dn, i0, i1, F, S }; }
 const usd = (v, d = 0, plus = true) => (v > 0 && plus ? '+' : v < 0 ? '-' : '') + '$' + Math.abs(v).toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });

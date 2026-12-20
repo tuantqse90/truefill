@@ -131,7 +131,7 @@ export default function Stacked(_: { params: Params; query: URLSearchParams }) {
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(6,minmax(0,1fr))', gap: 8, height: 132, flex: 'none' }}>
             {small ? small.sets.map((s, i) => (
               <button key={s.title} type="button" aria-pressed={i === act} onClick={() => { setL(s.layers); setAct(i); }} style={{ border: 0, borderRadius: 12, background: 'var(--pan)', color: 'var(--ink)', padding: '10px 0 6px', display: 'flex', flexDirection: 'column', textAlign: 'left', font: '650 13px/1.2 var(--font)', overflow: 'hidden', minWidth: 0, boxShadow: i === act ? 'inset 0 0 0 2px var(--ink)' : 'none' }}>
-                <span style={{ display: 'block', padding: '0 12px', whiteSpace: 'nowrap' }}>{s.title}</span>
+                <span style={{ display: 'block', padding: '0 12px', textWrap: 'balance' }}>{s.title}</span>
                 <span style={{ display: 'block', flex: 1, minHeight: 0, width: '100%', marginTop: 6 }}><Surface aria-hidden="true" paint={tiny(s)} /></span>
               </button>
             )) : ready.error ? <div role="alert" style={{ gridColumn: 'span 6', padding: '12px 4px', fontSize: 13, color: 'var(--mid)' }}>{ready.error.message}</div> : null}

@@ -8,7 +8,7 @@ import { BotBar, botPath, Market, useBot, VENUE } from '../../bot';
 import { bytes, dday, dtime, money, span, tfName } from '../../fmt';
 import { Screen } from '../../router';
 import { rpc, useJob } from '../../rpc';
-import { B2, baseOf, Card, Grow, Note, Panel } from '../../ui';
+import { B2, baseOf, Card, Grow, Named, Note, Panel } from '../../ui';
 import { Book } from './Book';
 import { Past } from './Past';
 import { Check, Day, FillState, Prog, Win } from './types';
@@ -46,10 +46,10 @@ function Where({ c }: { c: Check }) {
   );
 }
 
-function Trades({ c, onPick }: { c: Check; onPick: (t: number) => void }) {
+function Trades({ c, newer, onPick }: { c: Check; newer: FillState['newer']; onPick: (t: number) => void }) {
   const out = c.trades - c.inside;
   return (
-    <Panel title={`${c.covered} ${c.covered === 1 ? 'trade' : 'trades'}`} style={{ ...R, flex: 1 }} bodyStyle={{ overflow: 'auto' }}
+    <Panel title={`${c.covered.toLocaleString('en-US')} ${c.covered === 1 ? 'trade' : 'trades'}${c.skipped ? `, ${c.skipped} not priced` : ''}`} style={{ ...R, flex: 1 }} bodyStyle={{ overflow: 'auto' }}
       right={<span style={{ display: 'grid', gridTemplateColumns: '72px 72px', textAlign: 'right', color: 'var(--low)', marginRight: 4, fontSize: 12 }}><span>Candles</span><span>True fill</span></span>}>
       {c.rows.slice().reverse().map((r) => (
         <button key={r.i} type="button" className="row-hover" onClick={() => onPick(r.t_entry)} title="Show this trade on the book"
@@ -59,8 +59,9 @@ function Trades({ c, onPick }: { c: Check; onPick: (t: number) => void }) {
           <span style={{ fontWeight: 650, color: tone(r.true_net) }}>{money(r.true_net, 0)}</span>
         </button>
       ))}
-      {c.skipped || out ? (
+      {c.skipped || out || newer ? (
         <div style={{ padding: '10px 16px', borderTop: '1px solid var(--grid)', fontSize: 12, color: 'var(--low)', lineHeight: 1.5 }}>
+          {newer ? <div style={{ color: 'var(--tr)', marginBottom: out || c.skipped ? 6 : 0 }}>This check is older than the last test{newer.numbers ? ', which ran with other numbers' : `, which made ${newer.trades} ${newer.trades === 1 ? 'trade' : 'trades'}`}. Check again to price that one.</div> : null}
           {out ? <div>{out} of the test's {c.trades} trades happened outside the recording.</div> : null}
           {c.skipped ? <div>{c.skipped} could not be priced. {c.skips[0]?.message}</div> : null}
         </div>
@@ -144,7 +145,7 @@ const Fill: Screen = ({ params }) => {
   if (!has) {
     return (
       <>{bar}
-        <Note title={rec?.on ? `Recording ${name} on ${venue}` : 'True fill needs the order book'}
+        <Note title={rec?.on ? <Named s={market.symbol} z={20} gap={8}>Recording {name} on {venue}</Named> : 'True fill needs the order book'}
           action={rec?.on ? <>{st.past ? <B2 kind="main" icon="down2" onClick={() => setPast(true)}>Get past days</B2> : null}<B2 onClick={() => void record(false)} disabled={busy}>Stop recording</B2></>
             : st.past ? <><B2 kind="main" icon="down2" onClick={() => setPast(true)}>Get past days</B2>{st.live ? <B2 icon="layers" onClick={() => void record(true)} disabled={busy}>Record {name}</B2> : null}</>
             : <B2 kind="main" icon="layers" onClick={() => void record(true)} disabled={busy}>Record {name} on {venue}</B2>}>
@@ -167,7 +168,7 @@ const Fill: Screen = ({ params }) => {
     <>{bar}
       <main style={{ ...GRID, gridTemplateColumns: '300px minmax(0,1fr)' }}>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minHeight: 0 }}>
-          {done ? <><Kept c={done} /><Where c={done} /><Trades c={done} onPick={(t) => setWin({ t0: t - 50_000, t1: t + 50_000 })} /></> : (
+          {done ? <><Kept c={done} /><Where c={done} /><Trades c={done} newer={st.newer} onPick={(t) => setWin({ t0: t - 50_000, t1: t + 50_000 })} /></> : (
             <Card style={{ padding: 16, gap: 10, flex: 1 }}>
               <div style={{ fontSize: 15, fontWeight: 650 }}>{none ? 'No trade inside the recording yet' : said?.error ? 'The bot stopped with an error' : 'Check this bot at true fill'}</div>
               <div style={{ fontSize: 12.5, color: 'var(--mid)', lineHeight: 1.5 }}>
@@ -183,14 +184,14 @@ const Fill: Screen = ({ params }) => {
           <Card style={{ padding: '12px 16px', gap: 8, flex: 'none' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5, fontWeight: 600 }}>
               <span aria-hidden="true" style={{ width: 7, height: 7, borderRadius: 4, background: rec?.on ? 'var(--tr)' : 'var(--low)' }} />
-              {rec?.on ? 'Recording' : 'Recorded'} {span(long)} of {name}
+              {rec?.on ? 'Recording' : 'Recorded'} {span(long)} of <Named s={market.symbol} gap={5}>{name}</Named>
               <Grow />
               <span style={{ color: 'var(--low)', fontWeight: 500 }}>{bytes(rec?.bytes || 0)}</span>
             </div>
             <div style={{ fontSize: 12, color: 'var(--low)' }}>{dtime(bounds.t0)} to {dtime(bounds.t1)} UTC</div>
             {err ? <div style={{ fontSize: 12, color: 'var(--dn)' }}>{err}</div> : null}
             <div style={{ display: 'flex', gap: 8, marginTop: 2 }}>
-              <B2 kind={done ? 'plain' : 'main'} icon="layers" onClick={() => void check()} style={{ flex: 1 }}>{done ? 'Check again' : 'Check true fill'}</B2>
+              <B2 kind={done && !st.newer ? 'plain' : 'main'} icon="layers" onClick={() => void check()} style={{ flex: 1 }}>{done ? 'Check again' : 'Check true fill'}</B2>
               {st.past || !st.live ? null : <B2 kind="ghost" onClick={() => void record(!rec?.on)} disabled={busy}>{rec?.on ? 'Stop' : 'Record'}</B2>}
             </div>
             {st.past ? (

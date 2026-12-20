@@ -18,37 +18,44 @@ type Book = {
 
 const clock = (t: number) => { const d = new Date(t); return p2(d.getUTCHours()) + ':' + p2(d.getUTCMinutes()) + ':' + p2(d.getUTCSeconds()); };
 
-export function Depth({ m, pd, sd }: { m: Market; pd: number; sd: number }) {
+/** The decimals a price is written with: "1522.35" has two. */
+const places = (x: number) => Math.min(8, (String(x).split('.')[1] || '').length);
+
+export function Depth({ m, pd: told, sd, onMid }: { m: Market; /** null = the venue's list has not said */ pd: number | null; sd: number; onMid: (mid: number | null) => void }) {
   const [book, setBook] = useState<Book | null>(null);
   const [fail, setFail] = useState<string | null>(null);
-  const busy = useRef(false);
+  const busy = useRef(false), seen = useRef(0);
   const market = { venue: m.venue, symbol: m.symbol, tf: m.tf };
   const key = m.venue + '/' + m.symbol;
 
   useEffect(() => {
     let live = true;
-    setBook(null); setFail(null);
+    setBook(null); setFail(null); seen.current = 0;
     const ask = async () => {
       if (busy.current || document.hidden) return;
       busy.current = true;
-      try { const b = await rpc<Book>('live.book', { market, levels: 9, trades: 40 }); if (live) { setBook(b); setFail(null); } }
-      catch (e) { if (live) setFail((e as Error).message); }
+      try { const b = await rpc<Book>('live.book', { market, levels: 9, trades: 40 }); if (live) { setBook(b); setFail(null); onMid(b.state === 'live' || b.state === 'quiet' ? b.mid : null); } }
+      catch (e) { if (live) { setFail((e as Error).message); onMid(null); } }
       finally { busy.current = false; }
     };
     void ask();
     const id = window.setInterval(ask, 600);
-    return () => { live = false; window.clearInterval(id); };
+    return () => { live = false; window.clearInterval(id); onMid(null); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
 
   const rec = !!book?.recording;
   const record = async () => { try { await rpc('live.record', { market, on: !rec }); setBook((b) => (b ? { ...b, recording: rec ? null : { from: 0, to: 0, events: 0, bytes: 0 } } : b)); } catch (e) { setFail((e as Error).message); } };
-  const sz = Math.min(sd, 3);
+  // without the venue's word for it, as fine as the finest price in the book
+  for (const l of [...(book?.asks || []), ...(book?.bids || [])]) seen.current = Math.max(seen.current, places(l.price));
+  const pd = told ?? seen.current, sz = Math.min(sd, 3);
+  // a size the three decimals would write as nothing keeps its own
+  const size = (x: number) => fix(x, x > 0 && x < 0.5 / 10 ** sz ? 5 : sz);
   const line = (l: Level, c: string) => (
     <div key={l.price} style={{ position: 'relative', display: 'flex', justifyContent: 'space-between', height: 20, alignItems: 'center', padding: '0 10px', fontSize: 11.5 }}>
       <span aria-hidden="true" style={{ position: 'absolute', right: 0, top: 1, bottom: 1, width: `${Math.round(l.part * 100)}%`, background: c, opacity: 0.17 }} />
       <span style={{ color: c, position: 'relative' }}>{fix(l.price, pd)}</span>
-      <span style={{ position: 'relative', color: 'var(--mid)' }}>{fix(l.size, sz)}</span>
+      <span style={{ position: 'relative', color: 'var(--mid)' }}>{size(l.size)}</span>
     </div>
   );
   const quiet = (text: string) => <div style={{ flex: 1, display: 'grid', placeItems: 'center', padding: 16, textAlign: 'center', color: 'var(--low)', fontSize: 12, lineHeight: 1.5 }}>{text}</div>;
@@ -79,7 +86,7 @@ export function Depth({ m, pd, sd }: { m: Market; pd: number; sd: number }) {
                 <div key={t.t + ':' + k} style={{ display: 'grid', gridTemplateColumns: '52px minmax(0,1fr) auto', gap: 6, height: 19, alignItems: 'center', padding: '0 10px', fontSize: 11.5 }}>
                   <span style={{ color: 'var(--low)' }}>{clock(t.t)}</span>
                   <span style={{ color: t.side > 0 ? 'var(--up)' : 'var(--dn)' }}>{fix(t.price, pd)}</span>
-                  <span style={{ color: 'var(--mid)', textAlign: 'right' }}>{fix(t.size, sz)}</span>
+                  <span style={{ color: 'var(--mid)', textAlign: 'right' }}>{size(t.size)}</span>
                 </div>
               ))}
             </div>

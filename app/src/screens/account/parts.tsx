@@ -2,7 +2,7 @@
 // The design kit's `subnav`, `ttl`, `big_row`, `sw` (v2b.py).
 import { CSSProperties, ReactNode } from 'react';
 import { A } from '../../router';
-import { Grow, Icon, IconName } from '../../ui';
+import { Coin, Grow, Icon, IconName } from '../../ui';
 
 type Css = CSSProperties;
 
@@ -23,12 +23,14 @@ export function Ttl({ children, right }: { children: ReactNode; right?: ReactNod
 }
 
 /** A row of a card: an icon in a rounded square, a name over a line of detail, a control on the right. */
-export function BigRow({ icon, title, sub, right, first }: { icon: IconName; title: ReactNode; sub?: ReactNode; right?: ReactNode; first?: boolean }) {
+/** `wrap`: a title of unknown length takes a second line instead of being cut off. */
+/** A setting on one line. `coin` (a market's symbol) puts that market's logo where the icon is. */
+export function BigRow({ icon, coin, title, sub, right, first, wrap }: { icon: IconName; coin?: string; title: ReactNode; sub?: ReactNode; right?: ReactNode; first?: boolean; wrap?: boolean }) {
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: 14, minHeight: 64, flex: 1, maxHeight: 112, padding: '0 20px', borderTop: first ? 0 : '1px solid var(--grid)' }}>
-      <span style={{ width: 38, height: 38, borderRadius: 11, background: 'var(--rai)', display: 'grid', placeItems: 'center', color: 'var(--ink)', flex: 'none' }}><Icon n={icon} s={19} /></span>
+      {coin ? <Coin s={coin} z={38} /> : <span style={{ width: 38, height: 38, borderRadius: 11, background: 'var(--rai)', display: 'grid', placeItems: 'center', color: 'var(--ink)', flex: 'none' }}><Icon n={icon} s={19} /></span>}
       <span style={{ minWidth: 0 }}>
-        <span style={{ display: 'block', fontSize: 16, fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{title}</span>
+        <span style={{ display: 'block', fontSize: 16, fontWeight: 600, ...(wrap ? { lineHeight: 1.3 } : { whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }) }}>{title}</span>
         {sub ? <span style={{ display: 'block', fontSize: 13.5, color: 'var(--mid)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{sub}</span> : null}
       </span>
       <Grow />

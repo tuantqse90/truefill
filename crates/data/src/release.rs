@@ -23,7 +23,8 @@ pub struct Release {
     pub date: String,
     /// Its page on GitHub.
     pub page: String,
-    /// Its disk images, as the release names them (`Truefill_<version>_<aarch64|x64>.dmg`).
+    /// Its downloads, as the release names them: the Mac disk images `Truefill_<version>_<aarch64|x64>.dmg` and the
+    /// Windows installer `Truefill_<version>_x64-setup.exe`.
     pub images: Vec<Image>,
 }
 
@@ -58,7 +59,7 @@ pub fn read_releases(v: &Value) -> Result<Vec<Release>, Error> {
             version_of(tag).filter(|_| tag.starts_with('v'))?;
             let images = r["assets"].as_array().map(|a| a.iter().filter_map(|x| {
                 let name = x["name"].as_str()?;
-                name.ends_with(".dmg").then(|| Image { name: name.into(), url: x["browser_download_url"].as_str().unwrap_or("").into(), bytes: x["size"].as_u64().unwrap_or(0) })
+                (name.ends_with(".dmg") || name.ends_with("-setup.exe")).then(|| Image { name: name.into(), url: x["browser_download_url"].as_str().unwrap_or("").into(), bytes: x["size"].as_u64().unwrap_or(0) })
             }).filter(|i| i.url.starts_with("https://github.com/tuantqse90/truefill/releases/download/")).collect()).unwrap_or_default();
             Some(Release {
                 version: tag.trim_start_matches('v').into(),
@@ -72,10 +73,16 @@ pub fn read_releases(v: &Value) -> Result<Vec<Release>, Error> {
     Ok(out)
 }
 
-/// The image for the chip this app was built for: `aarch64` (Apple silicon) or `x64` (Intel).
-pub fn image_for<'a>(r: &'a Release, arch: &str) -> Option<&'a Image> {
-    let tag = if arch == "x86_64" { "_x64.dmg" } else { "_aarch64.dmg" };
-    r.images.iter().find(|i| i.name.ends_with(tag))
+/// How the download for a system ends (`std::env::consts::OS`, `ARCH`): the Mac image for its chip, `aarch64`
+/// (Apple silicon) or `x64` (Intel), or the Windows installer.
+pub fn download_end(os: &str, arch: &str) -> &'static str {
+    if os == "windows" { "_x64-setup.exe" } else if arch == "x86_64" { "_x64.dmg" } else { "_aarch64.dmg" }
+}
+
+/// The download for the system this app was built for.
+pub fn image_for<'a>(r: &'a Release, os: &str, arch: &str) -> Option<&'a Image> {
+    let end = download_end(os, arch);
+    r.images.iter().find(|i| i.name.ends_with(end))
 }
 
 /// The app's releases on GitHub, newest version first.
@@ -114,6 +121,7 @@ mod tests {
               "assets": [
                 { "name": "Truefill_0.1.0_aarch64.dmg", "size": 45966370, "browser_download_url": "https://github.com/tuantqse90/truefill/releases/download/v0.1.0/Truefill_0.1.0_aarch64.dmg" },
                 { "name": "Truefill_0.1.0_x64.dmg", "size": 46332085, "browser_download_url": "https://github.com/tuantqse90/truefill/releases/download/v0.1.0/Truefill_0.1.0_x64.dmg" },
+                { "name": "Truefill_0.1.0_x64-setup.exe", "size": 9000000, "browser_download_url": "https://github.com/tuantqse90/truefill/releases/download/v0.1.0/Truefill_0.1.0_x64-setup.exe" },
                 { "name": "notes.txt", "size": 10, "browser_download_url": "https://github.com/tuantqse90/truefill/releases/download/v0.1.0/notes.txt" }
               ] },
             { "tag_name": "v0.1.10", "draft": false, "prerelease": false, "published_at": "2027-01-02T10:00:00Z", "html_url": "https://github.com/tuantqse90/truefill/releases/tag/v0.1.10", "assets": [] },
@@ -123,10 +131,11 @@ mod tests {
         let r = read_releases(&v).unwrap();
         assert_eq!(r.iter().map(|x| x.version.as_str()).collect::<Vec<_>>(), ["0.1.10", "0.1.0"]);
         assert_eq!(r[1].date, "2026-12-17");
-        assert_eq!(r[1].images.len(), 2, "only disk images");
-        assert_eq!(image_for(&r[1], "aarch64").unwrap().bytes, 45966370);
-        assert_eq!(image_for(&r[1], "x86_64").unwrap().name, "Truefill_0.1.0_x64.dmg");
-        assert!(image_for(&r[0], "aarch64").is_none());
+        assert_eq!(r[1].images.len(), 3, "only disk images and the installer");
+        assert_eq!(image_for(&r[1], "macos", "aarch64").unwrap().bytes, 45966370);
+        assert_eq!(image_for(&r[1], "macos", "x86_64").unwrap().name, "Truefill_0.1.0_x64.dmg");
+        assert_eq!(image_for(&r[1], "windows", "x86_64").unwrap().name, "Truefill_0.1.0_x64-setup.exe");
+        assert!(image_for(&r[0], "macos", "aarch64").is_none());
         assert!(read_releases(&json!({ "message": "API rate limit exceeded" })).is_err());
     }
 }

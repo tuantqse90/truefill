@@ -382,10 +382,12 @@ impl Feed {
         g.writer = Some(w);
         Ok(())
     }
-    /// Stop writing. Gives what the recording holds.
+    /// Stop writing. Gives what the recording holds. The file is closed in order: its last event is a block of its
+    /// own, so the file says where it ends (a reader of the list of recordings goes by the blocks' first times, and a
+    /// test of a stretch stops there).
     pub fn stop_recording(&self) -> Option<Recorded> {
         let w = self.lock().writer.take();
-        w.map(|mut w| { let _ = w.flush(); w.recorded() })
+        w.map(|w| { let r = w.recorded(); w.finish().unwrap_or(r) })
     }
     pub fn recording(&self) -> Option<PathBuf> { self.lock().writer.as_ref().map(|w| w.path().to_path_buf()) }
 
@@ -633,7 +635,7 @@ mod tests {
             hand(vec![Event::Book { t: 1_000, bids: vec![(1.0, 5.0)], asks: vec![(1.1, 4.0)] }]);
             g2.store(1, Ordering::Relaxed);
             while g2.load(Ordering::Relaxed) < 2 { std::thread::sleep(Duration::from_millis(2)); }
-            hand(vec![Event::Trade { t: 1_500, price: 1.1, size: 1.0, side: 1 }, Event::Level { t: 1_500, side: -1, price: 1.1, size: 3.0 }]);
+            hand(vec![Event::Trade { t: 1_500, price: 1.1, size: 1.0, side: 1 }, Event::Level { t: 1_600, side: -1, price: 1.1, size: 3.0 }]);
             g2.store(3, Ordering::Relaxed);
             while !stop.load(Ordering::Relaxed) { std::thread::sleep(Duration::from_millis(5)); }
             Ok(())
@@ -642,6 +644,8 @@ mod tests {
         while go.load(Ordering::Relaxed) < 1 && now() < until { std::thread::sleep(Duration::from_millis(2)); }
         let tap = f.tap();
         assert!(f.tapped());
+        let rec = std::env::temp_dir().join(format!("truefill-tap-{}-{}.tape", std::process::id(), now()));
+        f.record(&rec).unwrap();
         go.store(2, Ordering::Relaxed);
         while go.load(Ordering::Relaxed) < 3 && now() < until { std::thread::sleep(Duration::from_millis(2)); }
         let (ev, lost) = tap.take();
@@ -649,11 +653,17 @@ mod tests {
         assert_eq!(ev, vec![
             Event::Book { t: 1_000, bids: vec![(1.0, 5.0)], asks: vec![(1.1, 4.0)] },
             Event::Trade { t: 1_500, price: 1.1, size: 1.0, side: 1 },
-            Event::Level { t: 1_500, side: -1, price: 1.1, size: 3.0 },
+            Event::Level { t: 1_600, side: -1, price: 1.1, size: 3.0 },
         ]);
         assert!(tap.take().0.is_empty());
         drop(tap);
         assert!(!f.tapped());
+        // the recording made beside it holds the same events, and once stopped it says it ends at the last one (a
+        // test of the stretch a quote bot quoted stops where the file says)
+        assert_eq!(f.stop_recording().map(|r| r.to), Some(1_600));
+        assert_eq!(tapefile::info(&rec).unwrap().to, 1_600);
+        assert_eq!(tapefile::read(&rec, 0, 2_000).unwrap(), ev);
+        let _ = std::fs::remove_file(&rec);
         f.stop();
     }
 

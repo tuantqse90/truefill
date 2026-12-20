@@ -24,6 +24,11 @@ _TYPES = {
     "Lines": [("value", "Series"), ("last", "float"), ("direction", "Series"), ("lines", "list"), ("names", "list")],
     "Cash": [("share", "float")],
     "Indicator": [("compute", "Series"), ("mark", "Series"), ("pane", "bool"), ("lines", "tuple"), ("params", "list"), ("values", "dict")],
+    "Maker": [("on_book", "list"), ("bid", "Quote"), ("ask", "Quote"), ("held", "float"), ("cash", "float"), ("pnl", "float"), ("fills", "int"), ("quotes", "list"),
+              ("refresh_ms", "int"), ("look_on_fill", "bool"), ("look_on_touch", "bool"), ("market", "str"), ("params", "list"), ("values", "dict")],
+    "Book": [("t", "int"), ("bid", "float"), ("ask", "float"), ("bid_size", "float"), ("ask_size", "float"), ("mid", "float"), ("spread_bps", "float"), ("tick", "float"),
+             ("bids", "list"), ("asks", "list"), ("trades", "list"), ("why", "str")],
+    "Quote": [("side", "int"), ("price", "float"), ("coins", "float"), ("resting", "bool")],
 }
 _ABOUT = {
     "Bot": "Your bot is a class that extends it. Inside the class, `self` is the bot.",
@@ -32,6 +37,9 @@ _ABOUT = {
     "Lines": "What an indicator with several lines gives. Each line is a series with a name: `bollinger(20, 2).low`.",
     "Cash": "What `self.cash` gives: the balance, as a number. Times a number it is that share of the balance: `self.buy(self.cash * 0.5)`.",
     "Indicator": "An indicator of your own for the chart: a class that extends it and writes `compute`.",
+    "Maker": "A maker bot is a class that extends it and writes `on_book`. Inside the class, `self` is the bot.",
+    "Book": "The order book when a maker bot is asked: what `on_book(self, book)` is handed. It is the venue's book as recorded: the bot's own quotes are not in it.",
+    "Quote": "A quote: an order that only rests on the book. `self.bid(price, coins)` and `self.ask(price, coins)` make one, `self.quotes` lists those working.",
 }
 _NOTES = {
     ("Bot", "market"): 'Optional: the line `market = "SOL"` in the class says which market it was written for. It is the venue\'s own symbol ("SOL", "ETH" on Lighter). A new bot is tested on it when the app holds that market, else on the chart\'s.',
@@ -42,10 +50,14 @@ _NOTES = {
     ("Cash", "share"): "The share of the balance it stands for: 1 for all of it, 0.5 after `self.cash * 0.5`.",
     ("Indicator", "pane"): "Set it to True to draw the indicator in its own pane under the price.",
     ("Indicator", "lines"): "Levels drawn across its pane, for example (30, 70).",
+    ("Maker", "market"): 'Optional: the line `market = "MON"` in the class says which market it was written for, the venue\'s own symbol.',
+    ("Maker", "refresh_ms"): "How often the bot is asked, in milliseconds of the stream's time: `refresh_ms = 500`. 1000 unless set; 0 asks it at every moment of the stream.",
+    ("Maker", "look_on_fill"): "True unless set: the bot is also asked at a moment one of its quotes filled (`book.why` is \"fill\").",
+    ("Maker", "look_on_touch"): "True unless set: the bot is also asked at a moment the best bid or ask price moved (`book.why` is \"touch\"). A busy book moves many times a second: set it to False to be asked only on time and fills.",
 }
 #: Members the person writes, with the line the editor starts them with.
 _WRITE = {("Bot", "on_bar"): "def on_bar(self, bar):", ("Bot", "signal"): "def signal(self):", ("Indicator", "compute"): "def compute(self, price):",
-          ("Indicator", "mark"): "def mark(self, out):"}
+          ("Indicator", "mark"): "def mark(self, out):", ("Maker", "on_book"): "def on_book(self, book):"}
 #: What a long paid in 24 hours on the app's sample market: the middle day, the day one in ten is above, the worst.
 #: `python/tests/test_api.py` measures them again: packing the sample again = write the new figures here.
 SCALE = ("0.008", "0.029", "0.134")
@@ -145,13 +157,58 @@ class BuyTheDip(Bot):
         elif bar.close > band.mid.last or self.bars_held > 48:
             self.close("Middle")
 '''
+_MAKER = '''from truefill import Maker, Param
+
+
+class LeanQuoter(Maker):
+    """Quote a few ticks outside the best prices, and stop adding to what is held at a limit."""
+
+    ticks = Param(2, 1, 20)
+    usd = Param(200, 50, 2000)
+    most = Param(1000, 200, 10000)
+
+    def on_book(self, book):
+        coins = self.usd / book.mid
+        held = self.held * book.mid
+        quotes = []
+        if held < self.most:
+            quotes.append(self.bid(book.bid - self.ticks * book.tick, coins))
+        if held > -self.most:
+            quotes.append(self.ask(book.ask + self.ticks * book.tick, coins))
+        return quotes
+'''
+_FLOW = '''from truefill import Maker, Param
+
+
+class FollowTheFlow(Maker):
+    """Join the best prices, and step back on the side the last trades were taking."""
+
+    usd = Param(300, 50, 2000)
+    refresh_ms = 500
+    look_on_touch = False
+
+    def on_book(self, book):
+        bought = sum(coins for t, price, coins, side in book.trades if side == 1)
+        sold = sum(coins for t, price, coins, side in book.trades if side == -1)
+        coins = self.usd / book.mid
+        bid, ask = book.bid, book.ask
+        if bought > 2 * sold:
+            ask += 2 * book.tick
+        if sold > 2 * bought:
+            bid -= 2 * book.tick
+        if book.why == "fill" and abs(self.held) * book.mid > 4 * self.usd:
+            return [self.ask(ask, coins)] if self.held > 0 else [self.bid(bid, coins)]
+        return [self.bid(bid, coins), self.ask(ask, coins)]
+'''
 
 
 def _guide(refused: list[str], blind: list[str]) -> list[dict]:
     """The pages a person reads first. A block is a paragraph `p`, a list `list`, or code (`run` marks a whole bot)."""
-    from . import Bot
-    # what `Param.__set_name__` refuses: the methods and the properties of Bot
-    taken = [n for n, v in vars(Bot).items() if not n.startswith("_") and (callable(v) or isinstance(v, property))]
+    from . import Bot, Maker
+    # what `Param.__set_name__` refuses: the methods and the properties of Bot, and of Maker
+    def _taken(c):
+        return [n for n, v in vars(c).items() if not n.startswith("_") and (callable(v) or isinstance(v, property))]
+    taken, taken_m = _taken(Bot), _taken(Maker)
     return [
         {"id": "start", "title": "A bot in one file", "blocks": [
             {"p": "A bot is one Python file with one class. The app calls `on_bar` once for every bar, just after it has closed. What the bot orders there fills at the open of the next bar, and pays the venue's fee and funding."},
@@ -208,12 +265,27 @@ def _guide(refused: list[str], blind: list[str]) -> list[dict]:
                 "`signal` is handed no bar: `price(\"close\").last` is the close of the bar that has just closed. A `Param` reads there as in `on_bar`, and `stop` and `take` may be one.",
             ]},
         ]},
+        {"id": "maker", "title": "A maker bot", "blocks": [
+            {"p": "A maker bot keeps quotes on the order book instead of trading on candles: Market making runs it on a recorded book, and on the live book on paper. It is a class that extends `Maker` and writes `on_book`, which is called when the bot may act: every `refresh_ms` of the stream's time, at a moment one of its quotes filled, and at a moment the best bid or ask price moved. It returns the quotes it wants resting."},
+            {"code": _MAKER, "maker": True},
+            {"list": [
+                "`book.bid` and `book.ask` are the best prices, `book.mid` is halfway between them, `book.tick` is the price step. `book.bids(5)` and `book.asks(5)` are the best levels as `(price, coins)` pairs. It is the venue's book as recorded: the bot's own quotes are not in it.",
+                "`on_book` returns a list of `self.bid(price, coins)` and `self.ask(price, coins)`, up to 20 a side; `None` leaves the quotes as they are and `[]` takes them all off. Sizes are coins: dollars are `usd / book.mid`.",
+                "A quote only rests. One that would trade at once when it reaches the book is refused (`self.ask(book.bid, …)` is). A bid's price is rounded down onto the step and an ask's up (a sum like `book.bid - 2 * book.tick` that lands a hair off the step is read as on it), so `self.bid(book.bid, coins)` joins the queue of the best bid, behind what rests there. Two quotes at one price are one quote of both sizes.",
+                "A quote at a price it already has keeps its place in the queue, and what is left of its size: the new size is not used. Any other is cancelled and a new one sent, which joins the back of its price; a cancel takes time, and the quote can fill until it lands. To change the size at the same price, take the quote off first.",
+                "`self.held` is the coins held (below zero, short), `self.cash` the USD of every fill after fees, `self.pnl` the profit marked to the mid, `self.fills` how many fills; all start at 0. `self.quotes` is what is working, each with `.side`, `.price` (as rounded onto the step), `.coins` left and `.resting`.",
+                "`book.trades` are the public trades since the bot was last asked, oldest first, as `(time, price, coins, side)`; side 1 is a buyer who took an ask. `book.why` says why it is asked: `\"fill\"`, `\"touch\"` or `\"time\"`; when a fill and a move come at the same moment it is `\"fill\"`. What the bot remembers between calls it keeps on `self`, with a starting value as a plain line of the class (`quiet_until = 0`).",
+                "The fee on a resting fill and the venue's delays are settings of the run (the Market making screen), not of the bot. Nothing is sent anywhere: the quotes rest on a simulated venue fed the recorded book.",
+                "A maker bot is not tested on candles and a candle bot does not quote. `Param` works the same in both.",
+            ]},
+            {"code": _FLOW, "maker": True},
+        ]},
         {"id": "limits", "title": "What a bot can not do", "blocks": [
             {"list": [
                 "It can not read a bar that has not closed. These indicators redraw old bars or read ahead, so a bot is refused them: " + ", ".join(f"`{n}`" for n in refused) + ".",
                 "These give a bot a direction but no figure: " + ", ".join(f"`{n}`" for n in blind) + ".",
                 "It can not add to a position: an order on the side already held is ignored.",
-                "A `Param` can not take the name of something a bot does or reads: " + ", ".join(f"`{n}`" for n in taken) + ". The class is refused with a sentence that says so. `stop` and `take` may be Params.",
+                "A `Param` can not take the name of something a bot does or reads: " + ", ".join(f"`{n}`" for n in taken) + "; in a maker bot, " + ", ".join(f"`{n}`" for n in taken_m) + ". The class is refused with a sentence that says so. `stop` and `take` may be Params.",
                 "Only Python's standard library and `truefill` are there to import.",
             ]},
         ]},
@@ -352,7 +424,7 @@ def api() -> dict:
     import truefill as tf
 
     names: list[dict] = []
-    for cls, sig in ((tf.Bot, "class MyBot(Bot)"), (tf.Param, _sig(tf.Param.__init__, "Param")), (tf.Indicator, "class MyIndicator(Indicator)")):
+    for cls, sig in ((tf.Bot, "class MyBot(Bot)"), (tf.Param, _sig(tf.Param.__init__, "Param")), (tf.Indicator, "class MyIndicator(Indicator)"), (tf.Maker, "class MyMaker(Maker)")):
         doc, more = _doc(cls)
         names.append({"name": cls.__name__, "kind": "class", "group": "Classes", "sig": sig, "doc": doc, "more": more, "returns": cls.__name__ if cls is not tf.Param else "float", "bot": True})
     for group, kind, fs in (("Functions", "function", _FUNCS), ("Rules", "rule", _RULES)):
@@ -386,8 +458,10 @@ def docs() -> str:
     a = api()
     out = [f"# Truefill bot library {a['version']}", "",
            "Truefill tests a trading bot on past candles of a perpetual futures market, then on paper. A bot is one Python file.",
+           "A maker bot (section \"A maker bot\") quotes on a recorded order book instead, and on the live book on paper.",
            "This page is everything a bot may use. If you are an AI assistant asked for a bot: answer with one whole file (the imports, one class",
-           "that extends `Bot`, a one sentence docstring), use only the names on this page, and import each one you use from `truefill`.", ""]
+           "that extends `Bot`, or `Maker` for a maker bot, a one sentence docstring), use only the names on this page, and import each one you use",
+           "from `truefill`.", ""]
     for sec in a["guide"]:
         out += [f"## {sec['title']}", ""]
         for b in sec["blocks"]:
@@ -400,7 +474,8 @@ def docs() -> str:
     out += ["## Reference", ""]
     flat = lambda t: " " + " ".join(t.split()) if t else ""
     gives = lambda x: f" -> {x['returns']}" if x.get("returns") else ""
-    head = {"Bot": "Bot: what `self` has", "Bar": "Bar: what `bar` has", "Series": "Series", "Lines": "Lines", "Cash": "Cash", "Indicator": "Indicator: an indicator of your own"}
+    head = {"Bot": "Bot: what `self` has", "Bar": "Bar: what `bar` has", "Series": "Series", "Lines": "Lines", "Cash": "Cash", "Indicator": "Indicator: an indicator of your own",
+            "Maker": "Maker: what `self` has in a maker bot", "Book": "Book: what `book` has", "Quote": "Quote"}
     for t, x in ((t, a["types"][t]) for t in a["order"]):
         out += [f"### {head[t]}", "", x["doc"], ""]
         out += [f"- `{m.get('sig', m['name'])}`{gives(m)}: {m['doc']}{flat(m.get('more'))}" for m in x["members"]] + [""]

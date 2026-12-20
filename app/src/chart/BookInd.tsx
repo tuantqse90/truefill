@@ -5,7 +5,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { p2, price, short } from '../fmt';
 import { Market, rpc } from '../rpc';
 import { alpha, P } from '../theme';
-import { B2, Note } from '../ui';
+import { B2, Named, Note, tidy } from '../ui';
 import { Bars, fixPlots, nums, pane, Plot } from './draw';
 import { Surface } from './Surface';
 
@@ -87,9 +87,9 @@ export function BookWall({ market }: { market: Market }) {
   if (!a) return <div style={{ flex: 1 }} />;
   if (a.empty || !heat) {
     return (
-      <Note title={a.on ? `Recording ${market.symbol} on ${venue}` : 'These nine read the order book'}
-        action={a.on ? undefined : <B2 kind="main" icon="layers" onClick={() => void record(true)}>Record {market.symbol} on {venue}</B2>}>
-        {a.on ? 'The book appears here in a few seconds.' : `Candles do not hold the order book. Record ${market.symbol}'s book and these draw on it, a few looks a second. Recording runs while Truefill is open.`}
+      <Note title={a.on ? <Named s={market.symbol} z={20} gap={8}>Recording {tidy(market.symbol)} on {venue}</Named> : 'These nine read the order book'}
+        action={a.on ? undefined : <B2 kind="main" icon="layers" onClick={() => void record(true)}>Record {tidy(market.symbol)} on {venue}</B2>}>
+        {a.on ? 'The book appears here in a few seconds.' : `Candles do not hold the order book. Record ${tidy(market.symbol)}'s book and these draw on it, a few looks a second. Recording runs while Truefill is open.`}
       </Note>
     );
   }
@@ -97,7 +97,7 @@ export function BookWall({ market }: { market: Market }) {
     <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', gap: 8 }}>
       <div style={{ flex: 'none', display: 'flex', alignItems: 'center', gap: 10, padding: '0 4px', fontSize: 12.5, color: 'var(--mid)' }}>
         <span aria-hidden="true" style={{ width: 7, height: 7, borderRadius: 4, background: a.on ? 'var(--tr)' : 'var(--low)' }} />
-        <span>{market.symbol} on {venue}, {clock(a.t0)} to {clock(a.t1)} UTC{a.on ? '' : ', recording is off'}</span>
+        <Named s={market.symbol} z={16}>{tidy(market.symbol)} on {venue}, {clock(a.t0)} to {clock(a.t1)} UTC{a.on ? '' : ', recording is off'}</Named>
         <span style={{ flex: 1 }} />
         {a.last === null ? null : <span style={{ color: 'var(--ink)', fontWeight: 650, fontSize: 15 }}>{price(a.last)}</span>}
         <B2 kind="ghost" h={28} onClick={() => void record(!a.on)}>{a.on ? 'Stop recording' : 'Record'}</B2>

@@ -273,7 +273,8 @@ fn send(req: &Req) -> (Instant, Result<Reply, Error>) {
             ureq::Error::Timeout(_) => "the venue did not answer in time".to_string(),
             ureq::Error::HostNotFound => "the venue's address was not found (is this computer online?)".to_string(),
             ureq::Error::ConnectionFailed => "the connection to the venue failed".to_string(),
-            ureq::Error::Io(e) => format!("the connection to the venue broke ({})", e.kind()),
+            // "uncategorized error" is Rust's word for none: it tells a person nothing
+            ureq::Error::Io(e) => match e.kind().to_string() { k if k.starts_with("uncategorized") || k.starts_with("other") => "the connection to the venue broke".to_string(), k => format!("the connection to the venue broke ({k})") },
             other => format!("the request could not be made ({other})"),
         };
         return (started, Err(Error::Offline(why)));

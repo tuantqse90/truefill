@@ -41,13 +41,16 @@ export default function Pairs(_: { params: Params; query: URLSearchParams }) {
   const cash = (v: number | null) => (v === null ? 'none' : usd(v));
 
   const paint = (g: CanvasRenderingContext2D, w: number, h: number) => {
-    const p = P(), cw = (w - LW) / n, rh = (h - TH) / n, q = hov.current || [a, b];
-    geo.current = [cw, rh];
     g.textBaseline = 'middle'; g.font = '600 12.5px ' + FONT;
+    // the slanted names of the last columns reach past them: the table leaves that much room on its right
+    const head = K.map((r) => r.name.replace('Chaikin money flow', 'Chaikin flow')), cw0 = (w - LW) / n;
+    const over = Math.max(0, ...head.map((x, i) => g.measureText(x).width * 0.71 + 6 - (n - i - 0.5) * cw0));
+    const p = P(), cw = (w - LW - over) / n, rh = (h - TH) / n, q = hov.current || [a, b];
+    geo.current = [cw, rh];
     K.forEach((r, i) => {
       g.fillStyle = i === q[0] || i === q[1] ? p.ink : p.mid; g.textAlign = 'right';
       g.fillText(r.name, LW - 12, TH + (i + 0.5) * rh);
-      g.save(); g.translate(LW + (i + 0.5) * cw, TH - 10); g.rotate(-Math.PI / 4); g.textAlign = 'left'; g.fillText(r.name.replace('Chaikin money flow', 'Chaikin flow'), 0, 0); g.restore();
+      g.save(); g.translate(LW + (i + 0.5) * cw, TH - 10); g.rotate(-Math.PI / 4); g.textAlign = 'left'; g.fillText(head[i], 0, 0); g.restore();
     });
     const top = md === 's' ? 100 : (md === 'a' ? t.top.all : t.top.unseen) || 1;
     for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) {

@@ -24,6 +24,14 @@
 //!
 //! The answer depends only on the events, in order: fed whole, a page at a time ([`quote_paged`]) or as they
 //! arrive live, it is the same (`tests/quote.rs` holds it bit for bit).
+//!
+//! A maker bot ([`Maker`], a person's Python class through `truefill._core`) can decide the quotes instead of the
+//! rule. It is asked only when it may act: every `refresh_ms` of the stream's time, at a moment one of its quotes
+//! filled, and at a moment the best bid or ask price moved (each can be turned off). It sees the book, what it holds,
+//! its quotes and the public trades since it was last asked ([`Seen`]), and answers the quotes it wants resting
+//! ([`Want`], any number a side up to [`MOST_A_SIDE`]) or nothing (leave them). The same venue fills them the same
+//! way: a quote already resting at a wanted price keeps its place, any other is cancelled, a new price is sent.
+//! A bot that is asked the same things answers the same, so whole = paged holds for it too.
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -96,6 +104,10 @@ pub struct QuoteCfg {
 pub const AFTER_MS: [i64; 3] = [1_000, 10_000, 60_000];
 /// The newest fills an answer lists (the totals count every one).
 pub const KEEP_FILLS: usize = 2_000;
+/// The most quotes a maker bot may want on one side.
+pub const MOST_A_SIDE: usize = 20;
+/// The public trades a maker bot is handed at most (the newest since it was last asked).
+const HEARD: usize = 1_000;
 /// The inventory line keeps between this many and twice this many points: when it has twice, every other one goes
 /// and the step doubles.
 const POINTS: usize = 600;
@@ -187,7 +199,10 @@ pub struct Quoted {
     #[serde(default)]
     pub pnl_touch: Option<f64>,
     pub markouts: Vec<Markout>,
-    /// Quotes sent, cancels sent, quotes the venue refused (they would have taken), holes in the stream.
+    /// Times the quotes were looked at (by the rule, or a maker bot asked); quotes sent, cancels sent, quotes the
+    /// venue refused (they would have taken), holes in the stream.
+    #[serde(default)]
+    pub looks: u64,
     pub orders: u64,
     pub cancels: u64,
     pub refused: u64,
@@ -209,6 +224,84 @@ pub struct Glance {
     pub fills: u64,
     pub inv: f64,
     pub pnl: Option<f64>,
+}
+
+/// A quote a maker bot has working: its side (1 bid, -1 ask), its price, the coins left of it, and whether the
+/// venue said it rests on the book (false while it is on its way).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Working {
+    pub side: i8,
+    pub price: f64,
+    pub coins: f64,
+    pub resting: bool,
+}
+
+/// A public trade of the stream: `side` is the taker's (1 bought, -1 sold).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Heard {
+    pub t: i64,
+    pub price: f64,
+    pub coins: f64,
+    pub side: i8,
+}
+
+/// Why a maker bot is asked now: one of its quotes filled at this moment, the best bid or ask price moved since it
+/// was last asked, or its time came.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Why {
+    Fill,
+    Touch,
+    Time,
+}
+
+impl Why {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Why::Fill => "fill",
+            Why::Touch => "touch",
+            Why::Time => "time",
+        }
+    }
+}
+
+/// What a maker bot is shown when it is asked.
+pub struct Seen<'a> {
+    pub t: i64,
+    pub book: &'a Book,
+    /// The price step quotes are put on.
+    pub tick: f64,
+    /// Coins held (above zero: long), cash (USD, from 0, after fees), fees paid, fills so far, the profit marked to
+    /// the mid now.
+    pub inv: f64,
+    pub cash: f64,
+    pub fees: f64,
+    pub fills: u64,
+    pub pnl: f64,
+    /// Its quotes working now, bids first.
+    pub quotes: Vec<Working>,
+    /// The public trades since it was last asked, oldest first (the newest [`HEARD`]).
+    pub trades: &'a VecDeque<Heard>,
+    pub why: Why,
+}
+
+/// A quote a maker bot wants resting: side 1 a bid, -1 an ask; the price is put on the book's step (a bid down, an
+/// ask up), never better than asked.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Want {
+    pub side: i8,
+    pub price: f64,
+    pub coins: f64,
+}
+
+/// A bot that decides the quotes instead of the rule. `decide` answers the quotes wanted, `None` to leave them as
+/// they are, or a mistake (the quoting stops there: [`Quoter::failed`]).
+pub trait Maker: Send {
+    /// How often it is asked, in ms of the stream's time.
+    fn refresh_ms(&self) -> i64;
+    /// Asked also at a moment one of its quotes filled; at a moment the best bid or ask price moved.
+    fn on_fill(&self) -> bool;
+    fn on_touch(&self) -> bool;
+    fn decide(&mut self, seen: &Seen) -> Result<Option<Vec<Want>>, String>;
 }
 
 /// The price grid quotes are put on: multiples of `tick`, written with `places` decimals so a price is the very
@@ -293,12 +386,18 @@ pub struct Quoter {
     held_t: i64,
     sim: Option<Sim>,
     orders: BTreeMap<u64, Order>,
-    /// The quote each side is working: bid, ask.
-    cur: [Option<u64>; 2],
+    /// The quotes each side is working: bids, asks (the rule works one a side).
+    cur: [Vec<u64>; 2],
     next_look: i64,
     grid: Option<Grid>,
     dues: [VecDeque<Due>; 3],
     next_point: i64,
+    /// A maker bot that decides instead of the rule, what it has not heard yet, the touch when it was last asked
+    /// (the bits of the best bid and ask), and its mistake once it made one.
+    maker: Option<Box<dyn Maker>>,
+    heard: VecDeque<Heard>,
+    touch: Option<(u64, u64)>,
+    failed: Option<String>,
 }
 
 impl Quoter {
@@ -312,8 +411,18 @@ impl Quoter {
             ..Quoted::default()
         };
         Quoter { cfg, q, book: Book::default(), last: None, broke: false, held: Vec::new(), held_t: i64::MIN, sim: None, orders: BTreeMap::new(),
-            cur: [None, None], next_look: i64::MIN, grid, dues: Default::default(), next_point: i64::MIN }
+            cur: [Vec::new(), Vec::new()], next_look: i64::MIN, grid, dues: Default::default(), next_point: i64::MIN,
+            maker: None, heard: VecDeque::new(), touch: None, failed: None }
     }
+
+    /// The quotes decided by `maker` instead of the rule.
+    pub fn with_maker(mut self, maker: Box<dyn Maker>) -> Quoter {
+        self.maker = Some(maker);
+        self
+    }
+
+    /// The maker bot's mistake, once it made one: nothing more is taken in after it.
+    pub fn failed(&self) -> Option<&str> { self.failed.as_deref() }
 
     /// A quoter that goes on from a tally it kept (a live one after a restart). What rested is gone and markouts
     /// that were waiting are not known: the restart is a hole.
@@ -333,6 +442,7 @@ impl Quoter {
     /// Events in time order, each once. A time that goes back is taken as no gap.
     pub fn push(&mut self, events: &[Event]) {
         for e in events {
+            if self.failed.is_some() { return; }
             let t = if self.held.is_empty() { self.last.map_or(e.t(), |l| l.max(e.t())) } else { self.held_t.max(e.t()) };
             if !self.held.is_empty() && t > self.held_t { self.flush(); }
             if self.held.is_empty() { self.held_t = t; }
@@ -341,7 +451,7 @@ impl Quoter {
     }
 
     /// Take in the moment being gathered: no more events of its time will come.
-    pub fn close(&mut self) { if !self.held.is_empty() { self.flush(); } }
+    pub fn close(&mut self) { if !self.held.is_empty() && self.failed.is_none() { self.flush(); } }
 
     fn flush(&mut self) {
         let ev = std::mem::take(&mut self.held);
@@ -408,6 +518,14 @@ impl Quoter {
         self.last = Some(t);
         self.q.to = t;
 
+        if self.maker.is_some() {
+            for e in ev {
+                if let Event::Trade { t, price, size, side } = e {
+                    if self.heard.len() >= HEARD { self.heard.pop_front(); }
+                    self.heard.push_back(Heard { t: *t, price: *price, coins: *size, side: *side });
+                }
+            }
+        }
         for e in ev { self.book.apply(e); }
         match self.sim.as_mut() {
             Some(sim) => sim.feed_at(t, ev),
@@ -425,10 +543,21 @@ impl Quoter {
             }
         }
         let said = match self.sim.as_mut() { Some(sim) => { sim.settle(t); sim.said() } None => Vec::new() };
+        let filled = said.iter().any(|s| matches!(s, Said::Filled { id, .. } if self.orders.contains_key(id)));
         for s in said { self.take(s, before); }
 
-        if t >= self.next_look && self.sim.is_some() && self.look(t) {
-            self.next_look = t.saturating_add(self.cfg.rule.refresh_ms.max(0));
+        let (refresh, why) = match self.maker.as_ref() {
+            None => (self.cfg.rule.refresh_ms, Why::Time),
+            Some(m) => {
+                let moved = self.touch.is_some() && self.touch != self.book.bid().zip(self.book.ask()).map(|(b, a)| (b.0.to_bits(), a.0.to_bits()));
+                let (fill, touch) = (filled && m.on_fill(), moved && m.on_touch());
+                let why = if fill { Why::Fill } else if touch { Why::Touch } else { Why::Time };
+                if (fill || touch) && self.sim.is_some() { self.next_look = self.next_look.min(t); }
+                (m.refresh_ms(), why)
+            }
+        };
+        if t >= self.next_look && self.sim.is_some() && self.failed.is_none() && self.look(t, why) {
+            self.next_look = t.saturating_add(refresh.max(0));
             // a quote with no delay is on the book at once; one with a delay joins at the first event after it lands
             let said = match self.sim.as_mut() { Some(sim) => { sim.settle(t); sim.said() } None => Vec::new() };
             for s in said { self.take(s, before); }
@@ -446,9 +575,11 @@ impl Quoter {
         for d in self.dues.iter_mut() { while d.front().is_some_and(|x| x.at < t) { d.pop_front(); } }
         self.sim = None;
         self.orders.clear();
-        self.cur = [None, None];
+        self.cur = [Vec::new(), Vec::new()];
         self.q.holes += 1;
         self.next_look = i64::MIN;
+        self.heard.clear();
+        self.touch = None;
     }
 
     /// The markouts whose time `due` says has come, on the mid `mid` (not known when `None`).
@@ -471,7 +602,7 @@ impl Quoter {
         }
     }
 
-    fn forget(&mut self, id: u64) { for c in self.cur.iter_mut() { if *c == Some(id) { *c = None; } } }
+    fn forget(&mut self, id: u64) { for c in self.cur.iter_mut() { c.retain(|x| *x != id); } }
 
     /// What the venue said. `mid` is the mid just before this moment.
     fn take(&mut self, s: Said, mid: Option<f64>) {
@@ -510,47 +641,74 @@ impl Quoter {
 
     /// The quotes looked at again at `t`. False when the book can not be quoted on now (it is tried again at the
     /// next moment).
-    fn look(&mut self, t: i64) -> bool {
+    fn look(&mut self, t: i64, why: Why) -> bool {
         let (Some(grid), Some(mid)) = (self.grid, sound_mid(&self.book)) else { return false };
         let (Some((bb, _)), Some((ba, _))) = (self.book.bid(), self.book.ask()) else { return false };
-        let r = self.cfg.rule;
-        let size = match r.size { Size::Coins(c) => c, Size::Usd(u) => u / mid };
-        let most = match r.size { Size::Coins(_) => r.max_inv, Size::Usd(_) => r.max_inv / mid };
-        let inv = self.q.inv;
-        let lean = if most > 0.0 { (inv / most).clamp(-1.0, 1.0) } else { 0.0 };
-        let centre = mid * (1.0 - r.skew_bps / 1e4 * lean);
-        let half = match r.spread { Spread::Bps(b) => centre * b.max(0.0) / 1e4, Spread::Ticks(n) => n.max(0.0) * grid.tick };
-        // away from the centre onto the grid, and never at or through the other side's best price
-        let bid = grid.down(centre - half).min(grid.below(ba));
-        let mut ask = grid.up(centre + half).max(grid.above(bb));
-        if ask <= bid { ask = grid.above(bid); }
-        let room = |side: f64| if most > 0.0 { (most - side * inv).max(0.0) } else { f64::INFINITY };
-        let want = |on: bool, price: f64, side: f64| if on && price > 0.0 { Some((price, size.min(room(side)))).filter(|x| x.1 > size * 0.01) } else { None };
-        let bid_want = want(r.sides != Sides::Ask, bid, 1.0);
-        let ask_want = want(r.sides != Sides::Bid, ask, -1.0);
-        self.work(t, 1, bid_want);
-        self.work(t, -1, ask_want);
+        let wants: [Vec<(f64, f64)>; 2] = match self.maker.take() {
+            Some(mut m) => {
+                let quotes = [0usize, 1].iter().flat_map(|&k| self.cur[k].iter().filter_map(|id| self.orders.get(id))).map(|o| Working { side: o.side, price: o.price, coins: o.left, resting: o.rested }).collect();
+                let seen = Seen { t, book: &self.book, tick: grid.tick, inv: self.q.inv, cash: self.q.cash, fees: self.q.fees, fills: self.q.fills_n, pnl: self.q.cash + self.q.inv * mid, quotes, trades: &self.heard, why };
+                let said = m.decide(&seen);
+                self.maker = Some(m);
+                self.q.looks += 1;
+                self.touch = Some((bb.to_bits(), ba.to_bits()));
+                self.heard.clear();
+                match said.and_then(|w| w.map(|w| wanted(&grid, w)).transpose()) {
+                    Ok(Some(w)) => w,
+                    Ok(None) => return true,
+                    Err(e) => { self.failed = Some(e); return true; }
+                }
+            }
+            None => {
+                self.q.looks += 1;
+                let r = self.cfg.rule;
+                let size = match r.size { Size::Coins(c) => c, Size::Usd(u) => u / mid };
+                let most = match r.size { Size::Coins(_) => r.max_inv, Size::Usd(_) => r.max_inv / mid };
+                let inv = self.q.inv;
+                let lean = if most > 0.0 { (inv / most).clamp(-1.0, 1.0) } else { 0.0 };
+                let centre = mid * (1.0 - r.skew_bps / 1e4 * lean);
+                let half = match r.spread { Spread::Bps(b) => centre * b.max(0.0) / 1e4, Spread::Ticks(n) => n.max(0.0) * grid.tick };
+                // away from the centre onto the grid, and never at or through the other side's best price
+                let bid = grid.down(centre - half).min(grid.below(ba));
+                let mut ask = grid.up(centre + half).max(grid.above(bb));
+                if ask <= bid { ask = grid.above(bid); }
+                let room = |side: f64| if most > 0.0 { (most - side * inv).max(0.0) } else { f64::INFINITY };
+                let want = |on: bool, price: f64, side: f64| if on && price > 0.0 { Some((price, size.min(room(side)))).filter(|x| x.1 > size * 0.01) } else { None };
+                [want(r.sides != Sides::Ask, bid, 1.0).into_iter().collect(), want(r.sides != Sides::Bid, ask, -1.0).into_iter().collect()]
+            }
+        };
+        self.work(t, 1, &wants[0]);
+        self.work(t, -1, &wants[1]);
         true
     }
 
-    /// One side's quote: kept when its price is right (it keeps its place in the queue), else cancelled, and the
-    /// quote wanted sent.
-    fn work(&mut self, t: i64, side: i8, want: Option<(f64, f64)>) {
+    /// One side's quotes: each one whose price is still wanted is kept (it keeps its place in the queue), every other
+    /// is cancelled, and a quote is sent for each price wanted that none rests at.
+    fn work(&mut self, t: i64, side: i8, wants: &[(f64, f64)]) {
         let k = if side > 0 { 0 } else { 1 };
-        let cur = self.cur[k].and_then(|id| self.orders.get(&id).map(|o| (id, o.price)));
-        if let (Some((_, p)), Some((w, _))) = (cur, want) { if p.to_bits() == w.to_bits() { return; } }
+        let cur: Vec<(u64, f64)> = self.cur[k].iter().filter_map(|id| self.orders.get(id).map(|o| (*id, o.price))).collect();
+        let mut matched = vec![false; wants.len()];
+        let keep: Vec<Option<usize>> = cur.iter().map(|(_, p)| {
+            let j = wants.iter().enumerate().position(|(j, w)| !matched[j] && w.0.to_bits() == p.to_bits());
+            if let Some(j) = j { matched[j] = true; }
+            j
+        }).collect();
+        if keep.iter().all(|j| j.is_some()) && matched.iter().all(|m| *m) { self.cur[k] = cur.iter().map(|x| x.0).collect(); return; }
         let Some(sim) = self.sim.as_mut() else { return };
-        if let Some((id, _)) = cur {
-            if sim.cancel(t, id, side).is_ok() { self.q.cancels += 1; }
+        let mut now = Vec::with_capacity(wants.len());
+        for ((id, _), j) in cur.iter().zip(&keep) {
+            if j.is_some() { now.push(*id); continue; }
+            if sim.cancel(t, *id, side).is_ok() { self.q.cancels += 1; }
         }
-        self.cur[k] = None;
-        if let Some((price, coins)) = want {
+        for (j, &(price, coins)) in wants.iter().enumerate() {
+            if matched[j] { continue; }
             if let Ok(id) = sim.post(t, side, price, coins) {
                 self.orders.insert(id, Order { side, price, left: coins, rested: false });
-                self.cur[k] = Some(id);
+                now.push(id);
                 self.q.orders += 1;
             }
         }
+        self.cur[k] = now;
     }
 
     fn point(&mut self, t: i64) {
@@ -566,6 +724,24 @@ impl Quoter {
     }
 }
 
+/// A maker bot's quotes, checked and put on the grid by side: a bid down, an ask up; one quote a price (two at a
+/// price are one of both sizes).
+fn wanted(grid: &Grid, list: Vec<Want>) -> Result<[Vec<(f64, f64)>; 2], String> {
+    let mut out: [Vec<(f64, f64)>; 2] = [Vec::new(), Vec::new()];
+    for w in list {
+        if !(w.price.is_finite() && w.price > 0.0) { return Err(format!("a quote's price must be a number above 0, not {}", w.price)); }
+        if !(w.coins.is_finite() && w.coins > 0.0) { return Err(format!("a quote's size must be a number of coins above 0, not {}", w.coins)); }
+        let (k, price) = match w.side { 1 => (0, grid.down(w.price)), -1 => (1, grid.up(w.price)), s => return Err(format!("a quote's side is 1 (a bid) or -1 (an ask), not {s}")) };
+        if !(price > 0.0) { continue; }
+        match out[k].iter_mut().find(|x| x.0.to_bits() == price.to_bits()) {
+            Some(x) => x.1 += w.coins,
+            None => out[k].push((price, w.coins)),
+        }
+        if out[k].len() > MOST_A_SIDE { return Err(format!("at most {MOST_A_SIDE} quotes a side")); }
+    }
+    Ok(out)
+}
+
 /// The rule over a stretch held in memory whole.
 pub fn quote(events: &[Event], cfg: &QuoteCfg) -> Quoted {
     let mut q = Quoter::new(*cfg);
@@ -579,7 +755,19 @@ pub fn quote(events: &[Event], cfg: &QuoteCfg) -> Quoted {
 /// The answer is [`quote`]'s on `load(from, to)`, bit for bit. `each` is called after every page; false stops the
 /// work (what was taken in is answered).
 pub fn quote_paged(load: &mut Load, from: i64, to: i64, cfg: &QuoteCfg, page_ms: i64, each: &mut dyn FnMut(&Quoter) -> bool) -> Quoted {
-    let mut q = Quoter::new(*cfg);
+    quote_paged_by(Quoter::new(*cfg), load, from, to, page_ms, each)
+}
+
+/// [`quote_paged`] with a quoter made beforehand (one with a maker bot).
+pub fn quote_paged_by(mut q: Quoter, load: &mut Load, from: i64, to: i64, page_ms: i64, each: &mut dyn FnMut(&Quoter) -> bool) -> Quoted {
+    pages(load, from, to, page_ms, &mut |ev| { q.push(ev); q.failed().is_none() && each(&q) });
+    q.finish();
+    q.answer()
+}
+
+/// A recording from `from` to `to` as a quoter takes it in, `page_ms` at a time: each event once, in order. `each` is
+/// handed every page (perhaps empty); false stops the reading. A quoter in another process is fed this way.
+pub fn pages(load: &mut Load, from: i64, to: i64, page_ms: i64, each: &mut dyn FnMut(&[Event]) -> bool) {
     let page = page_ms.max(1);
     let (mut lo, mut end): (i64, Option<i64>) = (from, None);
     loop {
@@ -588,13 +776,10 @@ pub fn quote_paged(load: &mut Load, from: i64, to: i64, cfg: &QuoteCfg, page_ms:
         // a reader that hands over more than it was asked is cut; what an earlier page had is not taken twice
         let n = ev.partition_point(|e| e.t() <= hi);
         let start = end.map_or(0, |e| ev[..n].partition_point(|x| x.t() <= e));
-        q.push(&ev[start..n]);
         end = Some(hi);
-        if !each(&q) || hi >= to { break; }
+        if !each(&ev[start..n]) || hi >= to { break; }
         lo = hi;
     }
-    q.finish();
-    q.answer()
 }
 
 #[cfg(test)]

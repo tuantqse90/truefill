@@ -9,7 +9,7 @@ import { clamp, dtime, short } from '../../fmt';
 import { A, go, Params } from '../../router';
 import { Market, useRpc } from '../../rpc';
 import { P } from '../../theme';
-import { B2, Icon, Note } from '../../ui';
+import { B2, Icon, Named, Note } from '../../ui';
 import { BookWall } from '../../chart/BookInd';
 import { Answer, IndBar, Info, marketName, px, Spec, useBars, useChartList, useIndList, VIEWS } from './shared';
 import { Sheet } from './Sheet';
@@ -94,7 +94,7 @@ export default function Wall({ params, query }: { params: Params; query: URLSear
   const i = d ? d.n - 1 - (back || 0) : -1;
   const now = d && i >= 0 ? (
     <span style={{ display: 'flex', alignItems: 'baseline', gap: 8, whiteSpace: 'nowrap', fontSize: 13, color: 'var(--mid)' }}>
-      <span>{back === null ? marketName(m) : dtime(d.t[i])}</span><span style={{ fontSize: 17, fontWeight: 650, color: 'var(--ink)' }}>{px(d.c[i])}</span>
+      <Named s={m.symbol}>{back === null ? marketName(m) : dtime(d.t[i])}</Named><span style={{ fontSize: 17, fontWeight: 650, color: 'var(--ink)' }}>{px(d.c[i])}</span>
     </span>
   ) : null;
   const missing = bars.error?.code === 'not_found';

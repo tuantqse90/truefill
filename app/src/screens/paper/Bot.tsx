@@ -10,7 +10,7 @@ import { dtime, fix, money, p2, pct, span, tone } from '../../fmt';
 import { A, go } from '../../router';
 import { rpc } from '../../rpc';
 import { FONT, P } from '../../theme';
-import { B2, baseOf, Card, Coin, Confirm, Icon, Note, Panel } from '../../ui';
+import { B2, baseOf, Card, Coin, Confirm, Icon, Named, Note, Panel } from '../../ui';
 import { BotRow, fillName, FillRow, HandOff, marketName, OfflineBar, Offline, px, stateName, TradeRow, usePaper } from './parts';
 
 type Spread = { rank: number; lo: number; hi: number; bins: number[]; me: number; n: number; bars: number; days: number };
@@ -32,13 +32,14 @@ function Holding({ b }: { b: BotRow }) {
   if (o && b.state === 'running') {
     return (
       <div style={{ ...box, background: o.profit >= 0 ? 'var(--up)' : 'var(--dn)', color: 'var(--inkon)' }}>
-        <div style={{ fontSize: 15, fontWeight: 600 }}>{o.side > 0 ? 'Long' : 'Short'} {size(o.q)} {baseOf(b.market.symbol)}</div>
+        <Named s={b.market.symbol} z={18} gap={8} style={{ fontSize: 15, fontWeight: 600 }}>{o.side > 0 ? 'Long' : 'Short'} {size(o.q)} {baseOf(b.market.symbol)}</Named>
         <div style={{ fontSize: 60, lineHeight: 1.08, fontWeight: 650, letterSpacing: '-.05em', margin: '6px 0 8px', whiteSpace: 'nowrap' }}>{money(o.profit, 2)}</div>
-        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13.5, fontWeight: 550, whiteSpace: 'nowrap' }}><span>Entry {px(o.entry)}</span><span title={o.live ? `The venue's price at ${dtime(o.price_t)} UTC` : 'The last close'}>Now {px(o.price)}</span></div>
+        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13.5, fontWeight: 550, whiteSpace: 'nowrap' }}><span>Entry {px(o.entry)}</span><span>{o.fund ? 'Fee and funding' : 'Fee'} {money(-(o.fee + o.fund), 2)}</span><span title={o.live ? `The venue's price at ${dtime(o.price_t)} UTC` : 'The last close'}>Now {px(o.price)}</span></div>
+        {b.closing || b.stopping ? <div style={{ fontSize: 13.5, marginTop: 8, lineHeight: 1.4 }}>It takes in the bars it missed, then {b.stopping ? 'stops' : 'closes this'}.</div> : null}
       </div>
     );
   }
-  const line = b.state === 'failed' ? (b.error?.line ? `Line ${b.error.line}: ` : '') + (b.error?.message || b.why) : b.state === 'waiting' ? b.why : b.state === 'stopped' ? b.why : b.paused ? 'Paused: it is shown no new bar.' + (o ? ' What it holds keeps its stop and take.' : '') : b.next_close ? `The bar that is forming closes at ${hhmm(b.next_close)} UTC` : '';
+  const line = b.stopping ? 'It takes in the bars it missed, then stops.' : b.closing ? 'It takes in the bars it missed, then closes what it holds.' : b.state === 'failed' ? (b.error?.line ? `Line ${b.error.line}: ` : '') + (b.error?.message || b.why) : b.state === 'waiting' ? b.why : b.state === 'stopped' ? b.why : b.paused ? 'Paused: it is shown no new bar.' + (o ? ' What it holds keeps its stop and take.' : '') : b.next_close ? `The bar that is forming closes at ${hhmm(b.next_close)} UTC` : '';
   return (
     <div style={{ ...box, background: 'var(--rai)', color: 'var(--ink)' }}>
       <div style={{ fontSize: 15, fontWeight: 600 }}>{b.state === 'running' ? 'No position' : stateName(b)}</div>
@@ -48,8 +49,9 @@ function Holding({ b }: { b: BotRow }) {
   );
 }
 
-/** A long position on Kuru, placed for real by the person: each row opens Chord in the browser with the order filled in.
- *  Nothing is sent from here. */
+/** A long position on Kuru or a position on Lighter, placed for real by the person: each row opens Chord in the browser with
+ *  the order filled in. Nothing is sent from here. Chord's perps are Lighter's market on Robinhood Chain and take no stop or
+ *  take: a perp has one row, and a line that says so. */
 function Handing({ b, h }: { b: BotRow; h: HandOff }) {
   const [fail, setFail] = useState<string | null>(null), coin = baseOf(b.market.symbol), o = b.position;
   const open = (url: string) => { setFail(null); rpc('app.open', { url }).catch((e) => setFail(e?.message || 'The browser could not be opened.')); };
@@ -66,9 +68,20 @@ function Handing({ b, h }: { b: BotRow; h: HandOff }) {
     <Card style={{ flex: 'none' }}>
       <div style={{ padding: '14px 20px 2px', fontSize: 14, fontWeight: 600 }}>Place it yourself in Chord</div>
       <div style={{ padding: '0 20px 8px', fontSize: 12.5, color: 'var(--mid)', lineHeight: 1.45 }}>Opens Chord with the order filled in. Nothing is placed until you place it there.</div>
-      {row(`Buy ${money(h.usd, 2, false)} of ${coin}`, 'Now, at the price Chord finds', h.buy, true)}
-      {h.stop && o?.stop ? row('Its stop', `Sell when ${coin} is below ${px(o.stop)}`, h.stop, false) : null}
-      {h.take && o?.take ? row('Its take', `Sell when ${coin} is above ${px(o.take)}`, h.take, false) : null}
+      {h.kind === 'perp' ? (
+        <>
+          {row(`Open ${h.side} ${money(h.usd, 2, false)} of ${coin}`, `Now, ${money(h.margin, 2, false)} put in at ${h.lev}x`, h.open, true)}
+          <div style={{ padding: '2px 20px 12px', fontSize: 12.5, color: 'var(--mid)', lineHeight: 1.45 }}>
+            On Lighter's Robinhood Chain market, a book apart from this one.{o?.stop || o?.take ? ' Its stop and take are not carried over.' : ''}
+          </div>
+        </>
+      ) : (
+        <>
+          {row(`Buy ${money(h.usd, 2, false)} of ${coin}`, 'Now, at the price Chord finds', h.open, true)}
+          {h.stop && o?.stop ? row('Its stop', `Sell when ${coin} is below ${px(o.stop)}`, h.stop, false) : null}
+          {h.take && o?.take ? row('Its take', `Sell when ${coin} is above ${px(o.take)}`, h.take, false) : null}
+        </>
+      )}
       {fail ? <div style={{ padding: '0 20px 12px', fontSize: 12.5, color: 'var(--dn)' }}>{fail}</div> : null}
     </Card>
   );
@@ -102,7 +115,7 @@ function Versus({ b, v }: { b: BotRow; v: Answer['versus'] }) {
       ) : null}
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16, padding: '12px 20px 16px', marginTop: s ? 10 : 0, borderTop: '1px solid var(--ln)' }}>
         {day('A day on paper', v.paper.per_day, !v.paper.bars ? 'No bar has closed' : v.paper.per_day === null ? 'Less than a day so far' : `${v.paper.bars.toLocaleString('en-US')} bars`)}
-        {day('A day in its test', v.test ? v.test.per_day : null, v.test ? `${Math.round(v.test.days)} days, ${v.test.n} trades` : 'Not tested here')}
+        {day('A day in its test', v.test ? v.test.per_day : null, v.test ? `${Math.round(v.test.days)} days, ${v.test.n.toLocaleString('en-US')} trades` : 'Not tested here')}
       </div>
     </Card>
   );
@@ -133,15 +146,15 @@ export default function Bot({ params }: { params: Record<string, string> }) {
       <span style={{ color: 'var(--mid)', fontSize: 14 }}>{marketName(b)}</span>
       <span title={b.why || undefined} style={{ display: 'flex', alignItems: 'center', gap: 8, height: 28, padding: '0 11px', borderRadius: 8, background: b.state === 'running' ? 'var(--sel)' : 'var(--rai)', fontSize: 13, fontWeight: 600, minWidth: 0 }}>
         <span style={{ width: 8, height: 8, borderRadius: '50%', flex: 'none', background: b.state === 'running' ? (b.paused ? 'var(--yel)' : 'var(--up)') : b.state === 'stopped' ? 'var(--low)' : 'var(--dn)' }} />
-        <span style={cut}>{b.state === 'running' && b.paused ? 'Paused' : b.state === 'running' ? (b.bars ? `Running, ${span(b.bars * b.step)}` : b.t0 ? `Running, first bar opens ${dtime(b.t0)} UTC` : 'Running') : stateName(b)}</span>
+        <span style={cut}>{b.stopping ? 'Stopping' : b.state === 'running' && b.paused ? 'Paused' : b.state === 'running' ? (b.bars ? `Running, ${span(b.bars * b.step)}` : b.t0 ? `Running, first bar opens ${dtime(b.t0)} UTC` : 'Running') : stateName(b)}</span>
       </span>
       <span style={{ flex: 1 }} />
       <B2 kind="ghost" icon="code" to={botPath(b.file, 'code')} title="The file as it is now. This paper bot runs the copy saved when it started.">Code</B2>
       {alive ? <>
-        {b.paused ? <B2 icon="play" disabled={!!busy} onClick={() => void act('resume', 'paper.resume')} title="It is shown bars again from the next one">Resume</B2>
-          : <B2 icon="pause" disabled={!!busy} onClick={() => void act('pause', 'paper.pause')} title="It is shown no new bar. What it holds keeps its stop and take.">Pause</B2>}
-        <B2 icon="x" disabled={!!busy || !o} onClick={() => setAsk('close')} title={o ? undefined : 'It holds nothing now'}>Close position</B2>
-        <B2 kind="bad" icon="stop" disabled={!!busy} onClick={() => setAsk('stop')}>Stop bot</B2>
+        {b.paused ? <B2 icon="play" disabled={!!busy || b.stopping} onClick={() => void act('resume', 'paper.resume')} title="It is shown bars again from the next one">Resume</B2>
+          : <B2 icon="pause" disabled={!!busy || b.stopping} onClick={() => void act('pause', 'paper.pause')} title="It is shown no new bar. What it holds keeps its stop and take.">Pause</B2>}
+        <B2 icon="x" disabled={!!busy || !o || b.closing || b.stopping} onClick={() => setAsk('close')} title={o ? undefined : 'It holds nothing now'}>{b.closing ? 'Closing' : 'Close position'}</B2>
+        <B2 kind="bad" icon="stop" disabled={!!busy} onClick={() => setAsk('stop')}>{b.stopping ? 'Stop now' : 'Stop bot'}</B2>
       </>
         : <><B2 kind="ghost" icon="trash" disabled={!!busy} onClick={() => setAsk('delete')}>Delete</B2><B2 icon="play" disabled={!!busy} onClick={() => void act('again', 'paper.again')}>Start again</B2></>}
     </div>
@@ -156,7 +169,10 @@ export default function Bot({ params }: { params: Record<string, string> }) {
     const xs = M.X(bars.start) - M.bw / 2;
     if (bars.start > 0 && xs > 0 && xs < W) {
       g.strokeStyle = p.low; g.lineWidth = 1; g.setLineDash([2, 4]); g.beginPath(); g.moveTo(Math.round(xs) + 0.5, M.y); g.lineTo(Math.round(xs) + 0.5, M.y + M.h); g.stroke(); g.setLineDash([]);
-      g.fillStyle = p.low; g.font = '600 11px ' + FONT; g.textAlign = 'left'; g.textBaseline = 'middle'; g.fillText('Started on paper', xs + 6, M.y + 12);
+      g.fillStyle = p.low; g.font = '600 11px ' + FONT; g.textBaseline = 'middle';
+      // a bot that just started has its line at the right edge: the words go on the other side of it
+      const said = 'Started on paper', fits = xs + 6 + g.measureText(said).width <= W;
+      g.textAlign = fits ? 'left' : 'right'; g.fillText(said, xs + (fits ? 6 : -6), M.y + 12);
     }
     if (o && alive) {
       g.font = '600 12px ' + FONT; g.textBaseline = 'middle'; g.lineWidth = 1;
@@ -216,9 +232,9 @@ export default function Bot({ params }: { params: Record<string, string> }) {
         </div>
       </main>
       {ask === 'stop' ? (
-        <Confirm title={`Stop ${b.name}?`} yes="Stop bot" onNo={() => setAsk(null)} onYes={async () => { setAsk(null); await act('stop', 'paper.stop'); }}>{o ? 'It closes its position at the last close and takes no more bars in.' : 'It takes no more bars in.'} You can start it again.</Confirm>
+        <Confirm title={b.stopping ? `Stop ${b.name} without the bars it missed?` : `Stop ${b.name}?`} yes={b.stopping ? 'Stop now' : 'Stop bot'} onNo={() => setAsk(null)} onYes={async () => { setAsk(null); await act('stop', 'paper.stop'); }}>{b.behind && !b.stopping ? `It takes in the bars it missed since ${b.last_bar ? dtime(b.last_bar + b.step) + ' UTC' : 'it started'} first.` : o ? 'It closes its position at the last close and takes no more bars in.' : 'It takes no more bars in.'} You can start it again.</Confirm>
       ) : ask === 'close' ? (
-        <Confirm bad={false} title={`Close what ${b.name} holds?`} yes="Close position" onNo={() => setAsk(null)} onYes={async () => { setAsk(null); await act('close', 'paper.close'); }}>It is closed at the last close{o ? `, ${px(o.last)}` : ''}. The bot keeps running{b.paused ? '' : ' and may open again'}.</Confirm>
+        <Confirm bad={false} title={`Close what ${b.name} holds?`} yes="Close position" onNo={() => setAsk(null)} onYes={async () => { setAsk(null); await act('close', 'paper.close'); }}>{b.behind ? 'It takes in the bars it missed first. What it holds then is closed at the last close.' : `It is closed at the last close${o ? `, ${px(o.last)}` : ''}.`} The bot keeps running{b.paused ? '' : ' and may open again'}.</Confirm>
       ) : ask === 'delete' ? (
         <Confirm title={`Delete ${b.name}?`} yes="Delete" onNo={() => setAsk(null)} onYes={async () => { setAsk(null); await act('delete', 'paper.delete', () => go('paper')); }}>Its trades and its history leave the paper account. This can not be undone.</Confirm>
       ) : null}

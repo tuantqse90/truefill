@@ -2,7 +2,7 @@
 // the host sends plots (lines, histograms, areas, fills, dots, markers, boxes, segments, levels, candles, a volume
 // profile) and this file is the only place that knows how each is drawn.
 import { alpha, FONT, P } from '../theme';
-import { clamp, dday, dtime, p2, short } from '../fmt';
+import { clamp, dday, dtime, fix, p2, short } from '../fmt';
 
 export type Num = number[] | Float64Array;
 
@@ -61,6 +61,14 @@ export function ticks(lo: number, hi: number, n: number): number[] {
   const m = 10 ** Math.floor(Math.log10(r)), s = [1, 2, 2.5, 5, 10].map((k) => k * m).reduce((a, b) => (abs(b - r) < abs(a - r) ? b : a)), o: number[] = [];
   for (let v = Math.ceil(lo / s) * s; v <= hi; v += s) o.push(v);
   return o;
+}
+
+/** The decimals the labels of `ticks` need to be true: a step of 2.5 needs one (142.5 is not "143"). */
+export function tickDp(at: number[], least = 0): number {
+  const s = at.length > 1 ? at[1] - at[0] : 1;
+  let d = least;
+  for (; d < 9; d++) { const q = s * 10 ** d; if (q > 0.5 && abs(q - Math.round(q)) < 1e-6) break; }
+  return d;
 }
 
 /** The colour at bar `i` of a plot. */
@@ -204,7 +212,8 @@ export function pane(g: CanvasRenderingContext2D, b: [number, number, number, nu
   return { X, Y, lo, hi, bw, inv: (y) => hi - (y - y0) / h * (hi - lo), at: (x) => Math.round((x - x0) / bw + v[0] - 0.5) };
 }
 
-export type StackOpts = { ax?: number; ph?: number; fade?: number; head?: number; hov?: [number, number] | null; dec?: number };
+export type StackOpts = { ax?: number; ph?: number; fade?: number; head?: number; hov?: [number, number] | null; dec?: number;
+  /** Pixels at the top that belong to the words over the chart: no candle is drawn behind them (at most 45 % of the pane). */ top?: number };
 export type StackPane = PaneOut & { y: number; h: number; items: Item[]; b?: [number, number, number, number] };
 export type StackOut = StackPane[] & { W: number; i?: number };
 
@@ -222,7 +231,9 @@ export function stack(g: CanvasRenderingContext2D, w: number, h: number, d: Bars
     for (let i = max(0, Math.floor(v[0])); i <= v[1]; i++) { const t = d.t[0] + i * ms; if (t % (st2 * 36e5) === 0) { const q = new Date(t); tick.push([X(i), q.getUTCHours() || q.getUTCMinutes() ? p2(q.getUTCHours()) + ':' + p2(q.getUTCMinutes()) : dday(t)]); } }
   }
   const vert = tick.map((q) => Math.round(q[0]) + 0.5);
-  const M = pane(g, [0, 0, W1, H1], d, over.flatMap((q) => q.e), v, { grid: 1, vert, fade: o.fade ?? (over.length ? 0.72 : undefined), keep: 0.35, head: o.head || 1.8 });
+  // `head` counts in the pane's own padding (8 % of its range): turn the pixels into it
+  const T = min(o.top || 0, H1 * 0.45), head = max(o.head || 1.8, (T / (H1 - T)) * (1.08 / 0.08));
+  const M = pane(g, [0, 0, W1, H1], d, over.flatMap((q) => q.e), v, { grid: 1, vert, fade: o.fade ?? (over.length ? 0.72 : undefined), keep: 0.35, head });
   const out = [{ y: 0, h: H1, ...M, items: over }] as StackOut;
   const axis = (R: PaneOut, y: number, hgt: number, f: (q: number) => string, n: number[]) => {
     g.font = '11px ' + FONT; g.textAlign = 'left'; g.textBaseline = 'middle'; g.fillStyle = p.low;
@@ -236,7 +247,10 @@ export function stack(g: CanvasRenderingContext2D, w: number, h: number, d: Bars
     const R = pane(g, [0, y + 18, W1, ph - 22], d, q.e, v, { own: true, rg: q.rg, lv, pad: 0.06, vert, grid: 0 });
     g.strokeStyle = p.grid; g.lineWidth = 1; g.beginPath(); for (const x of vert) { g.moveTo(x, y); g.lineTo(x, y + 18); } g.stroke();
     g.strokeStyle = p.ln; g.beginPath(); g.moveTo(0, Math.round(y) + 0.5); g.lineTo(w, Math.round(y) + 0.5); g.stroke();
-    axis(R, y + 10, ph - 10, (z) => short(z).replace(/\.0+$/, ''), lv && lv.length ? lv : ticks(R.lo, R.hi, 2));
+    // short figures ("10.0k") unless two levels would read the same (a paper bot's money before its first trade)
+    const at = lv && lv.length ? lv : ticks(R.lo, R.hi, 2), brief = (z: number) => short(z).replace(/\.0+$/, '');
+    const same = new Set(at.map(brief)).size < at.length, gap = Math.min(...at.slice(1).map((z, i) => Math.abs(z - at[i])));
+    axis(R, y + 10, ph - 10, same && gap > 0 ? (z) => fix(z, Math.max(0, Math.min(6, Math.ceil(-Math.log10(gap))))) : brief, at);
     out.push({ y, h: ph, ...R, items: [q], b }); y += ph;
   });
   const lc = d.c[d.n - 1] >= d.o[d.n - 1] ? p.up : p.dn, ly = M.Y(last);

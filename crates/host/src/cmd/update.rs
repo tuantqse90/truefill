@@ -89,12 +89,12 @@ fn state(h: &Host, start: bool) -> Value {
     let news: Vec<&Entry> = if newer.is_some() { k.news.iter().filter(|e| release::later(&e.version, VERSION)).collect() } else { vec![] };
     json!({
         "version": VERSION,
-        "chip": if std::env::consts::ARCH == "x86_64" { "Intel" } else { "Apple silicon" },
+        "chip": if cfg!(windows) { "Windows" } else if std::env::consts::ARCH == "x86_64" { "Intel" } else { "Apple silicon" },
         "on": on(h),
         "checked": if k.checked > 0 { json!(k.checked) } else { Value::Null },
         "error": k.error,
         "latest": k.latest.as_ref().map(|r| r.version.clone()),
-        "newer": newer.map(|r| json!({ "version": r.version, "date": r.date, "page": r.page, "image": release::image_for(r, std::env::consts::ARCH) })),
+        "newer": newer.map(|r| json!({ "version": r.version, "date": r.date, "page": r.page, "image": release::image_for(r, std::env::consts::OS, std::env::consts::ARCH) })),
         "news": news,
         "whats_new": k.seen.as_deref() != Some(VERSION),
         "changes": entries(CHANGES),
@@ -229,8 +229,8 @@ mod tests {
     }
 
     fn rel(v: &str) -> Release {
-        let img = |arch: &str| Image { name: format!("Truefill_{v}_{arch}.dmg"), url: format!("https://github.com/tuantqse90/truefill/releases/download/v{v}/Truefill_{v}_{arch}.dmg"), bytes: 46_000_000 };
-        Release { version: v.into(), date: "2027-01-05".into(), page: format!("https://github.com/tuantqse90/truefill/releases/tag/v{v}"), images: vec![img("aarch64"), img("x64")] }
+        let img = |end: &str| Image { name: format!("Truefill_{v}{end}"), url: format!("https://github.com/tuantqse90/truefill/releases/download/v{v}/Truefill_{v}{end}"), bytes: 46_000_000 };
+        Release { version: v.into(), date: "2027-01-05".into(), page: format!("https://github.com/tuantqse90/truefill/releases/tag/v{v}"), images: vec![img("_aarch64.dmg"), img("_x64.dmg"), img("_x64-setup.exe")] }
     }
 
     fn bell(h: &Host) -> Vec<Value> {
@@ -250,7 +250,7 @@ mod tests {
         take(&h, Ok(vec![rel(next), rel("0.0.9")]), || Some(md.clone()));
         let s = state(&h, false);
         assert_eq!(s["newer"]["version"], next);
-        assert!(s["newer"]["image"]["url"].as_str().unwrap().ends_with(if std::env::consts::ARCH == "x86_64" { "_x64.dmg" } else { "_aarch64.dmg" }));
+        assert!(s["newer"]["image"]["url"].as_str().unwrap().ends_with(release::download_end(std::env::consts::OS, std::env::consts::ARCH)));
         assert_eq!(s["news"].as_array().unwrap().len(), 1, "only what is later than this build");
         let b = bell(&h);
         assert_eq!(b.len(), 1);

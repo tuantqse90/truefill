@@ -6,7 +6,8 @@ import { GRID, R, useApp } from '../../app';
 import { Bars, fixPlots, Item, nums } from '../../chart/draw';
 import { StackChart, View } from '../../chart/StackChart';
 import { barAt, drawTrades, Trade } from '../../chart/trades';
-import { pct, price, short, tfName } from '../../fmt';
+import { dfull, pct, toneMove, price, short, tfName } from '../../fmt';
+import { go, Params } from '../../router';
 import { Market, rpc, useEvents, useRpc } from '../../rpc';
 import { Btn, Coin, Grow, Icon, Note, Panel, Seg, tidy } from '../../ui';
 import { Depth } from './Depth';
@@ -17,7 +18,7 @@ import { closeTab, openMarket, tabsOf } from './open';
 import { BotRun, Terminal } from './Terminal';
 
 type Row = { venue: string; symbol: string; name: string; price: number | null; change_24h: number | null; volume_24h: number | null; funding: number | null; open_interest: number | null; price_decimals: number | null; size_decimals: number | null; held: string[] };
-type List = { markets: Row[]; why: string | null };
+type List = { venue: string; markets: Row[]; why: string | null };
 type BarsAnswer = { n: number; total: number; step: number; t: number[]; o: number[]; h: number[]; l: number[]; c: number[]; v: number[] };
 type IndAnswer = { id: string; label: string; own: boolean; range: [number, number] | null; levels: number[]; unit: string; plots: any[]; value: (number | null)[]; error?: { message: string } };
 type Spec = { id: string; p?: Record<string, number | string>; hide?: boolean };
@@ -29,16 +30,35 @@ const caughtUp = new Map<string, number>();
 /** The indicators panel stays open across a visit to an indicator's sheet and back. */
 let panelOpen = false;
 
-export default function Main() {
+/** The big price: the middle of the live book beside it, so the two never say different things; without a book, the
+ *  venue's list. It alone is drawn again when the book moves. */
+function Big({ listed, book }: { listed: number; book: { current: (x: number | null) => void } }) {
+  const [mid, setMid] = useState<number | null>(null), x = mid ?? listed;
+  useEffect(() => { book.current = setMid; return () => { book.current = () => {}; }; }, [book]);
+  return <div style={{ fontSize: 60, lineHeight: 0.98, fontWeight: 650, letterSpacing: '-.04em' }}>{x === x ? price(x) : ''}</div>;
+}
+
+export default function Main({ query }: { params: Params; query: URLSearchParams }) {
   const { state, set, venues, open } = useApp();
   const m: Market = state.settings.market, chart = state.settings.chart as any;
+  // a line of the bell names its market: open it here, then drop the names from the address
+  const qv = query.get('venue'), qs = query.get('symbol'), qt = query.get('tf');
+  useEffect(() => {
+    if (!qv || !qs) return;
+    const there = () => go('chart', true), tf = qt && TFS.includes(qt) ? qt : m.tf;
+    if (qv === m.venue && qs === m.symbol && tf === m.tf) there();
+    else void set(openMarket(chart, m, { venue: qv, symbol: qs, tf }, 'tab')).then(there, there);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [qv, qs, qt]);
   // the three starters show until the person changes the list once (`chosen`); after that an empty list is empty
   const full: Spec[] = chart.chosen || chart.indicators.length ? chart.indicators : START;
   const vis = full.map((s, k) => ({ s, k })).filter((x) => !x.s.hide), specs: Spec[] = vis.map((x) => x.s);
   const [panel, setPanelState] = useState(panelOpen), setPanel = (v: boolean) => { panelOpen = v; setPanelState(v); };
   const bot: string | null = chart.bot || null;
   const [venue, setVenue] = useState(m.venue), [jump, setJump] = useState<{ view?: View; key: number }>({ key: 0 });
-  const list = useRpc<List>('market.list', { venue, max_age: 15 }, [venue]);
+  const asked = useRpc<List>('market.list', { venue, max_age: 15 }, [venue]);
+  // until the venue just picked has answered, the list on hand is still the other one's
+  const list = { ...asked, data: asked.data?.venue === venue ? asked.data : null };
   const mine = useRpc<List>(venue === m.venue ? null : 'market.list', { venue: m.venue, max_age: 15 }, [m.venue, venue]);
   const bars = useRpc<BarsAnswer>('market.bars', { market: m }, [m.venue, m.symbol, m.tf]);
   const inds = useRpc<IndAnswer[]>(bars.data ? 'ind.many' : null, { market: m, list: specs }, [m.venue, m.symbol, m.tf, JSON.stringify(specs), bars.data?.total]);
@@ -69,7 +89,10 @@ export default function Main() {
   const run: BotRun = { loading: test.loading, file: bot, name: test.data?.bot?.name || (bot ? bot.replace(/\.py$/, '') : null), trades, error: test.data?.error || (test.error ? { type: 'Error', message: test.error.message, line: null } : null), net: test.data?.all?.net ?? null };
   const legend = useRef<HTMLDivElement>(null);
   const row = (venue === m.venue ? list.data : mine.data)?.markets.find((r) => r.symbol === m.symbol);
-  const last = row?.price ?? (d && d.n ? d.c[d.n - 1] : NaN);
+  // the last stored close stands in only when the venue's list has answered, or can not: it may be hours old
+  const listed = venue === m.venue ? list : mine, away = venues.find((x) => x.id === m.venue)?.state === 'offline';
+  const last = row?.price ?? (d && d.n && (listed.data || listed.error || away) ? d.c[d.n - 1] : NaN);
+  const mid = useRef<(x: number | null) => void>(() => {});
   const tfs = venues.find((x) => x.id === m.venue)?.timeframes || TFS, tabs = tabsOf(chart, m);
   const pick = (symbol: string) => { const t = venues.find((x) => x.id === venue)?.timeframes || TFS; void set(openMarket(chart, m, { venue, symbol, tf: t.includes(m.tf) ? m.tf : '1h' }, 'replace')); };
 
@@ -82,7 +105,7 @@ export default function Main() {
             <Coin s={r.symbol} z={14} />
             <span title={r.symbol} style={{ fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{tidy(r.symbol)}</span>
             <span>{r.price === null ? '' : price(r.price)}</span>
-            <span style={{ textAlign: 'right', color: (r.change_24h || 0) >= 0 ? 'var(--up)' : 'var(--dn)' }}>{r.change_24h === null ? '' : pct(r.change_24h)}</span>
+            <span style={{ textAlign: 'right', color: toneMove(r.change_24h || 0) }}>{r.change_24h === null ? '' : pct(r.change_24h)}</span>
           </button>
         ))}
       </div>
@@ -101,7 +124,7 @@ export default function Main() {
   };
 
   return (
-    <main style={{ ...GRID, gridTemplateColumns: `248px minmax(0,1fr) ${panel ? 372 : 196}px`, gridTemplateRows: 'minmax(0,1fr) 204px' }}>
+    <main style={{ ...GRID, gridTemplateColumns: `264px minmax(0,1fr) ${panel ? 372 : 196}px`, gridTemplateRows: 'minmax(0,1fr) 204px' }}>
       <div style={{ gridColumn: 1, gridRow: '1 / span 2', display: 'grid', gridTemplateRows: 'minmax(0,1fr) 286px', gap: 8, minHeight: 0 }}>
         {watch}
         <Navigator labels={(inds.data || []).map((x, i) => ({ id: x.id, label: x.label, at: vis[i]?.k ?? i }))} onIndicators={() => setPanel(!panel)} />
@@ -120,8 +143,8 @@ export default function Main() {
           <Btn kind="main" icon="flask" href="#/bots/new" style={{ height: 30 }}>Test a bot here</Btn>
         </div>
         <div style={{ height: 84, flex: 'none', display: 'flex', alignItems: 'center', gap: 16, padding: '0 18px', borderBottom: '1px solid var(--ln)' }}>
-          <div style={{ fontSize: 60, lineHeight: 0.98, fontWeight: 650, letterSpacing: '-.04em' }}>{last === last ? price(last) : ''}</div>
-          {row && row.change_24h !== null ? <span style={{ height: 28, display: 'flex', alignItems: 'center', padding: '0 10px', borderRadius: 7, background: row.change_24h >= 0 ? 'var(--up)' : 'var(--dn)', color: 'var(--inkon)', fontWeight: 650, fontSize: 14 }}>{pct(row.change_24h)}</span> : null}
+          <Big key={m.venue + '/' + m.symbol} listed={last} book={mid} />
+          {row && row.change_24h !== null ? <span style={{ height: 28, display: 'flex', alignItems: 'center', padding: '0 10px', borderRadius: 7, background: toneMove(row.change_24h), color: 'var(--inkon)', fontWeight: 650, fontSize: 14 }}>{pct(row.change_24h)}</span> : null}
           <Grow />
           {row ? (
             <div style={{ display: 'flex', gap: 26 }}>
@@ -136,15 +159,16 @@ export default function Main() {
         ) : d ? (
           <StackChart bars={d} items={items} start={jump.view || { n: Math.min(250, Math.max(30, d.n)), to: d.n + 9 }} resetKey={m.venue + m.symbol + m.tf + jump.key}
             over={(g, out, v) => { if (trades.length && out[0]) drawTrades(g, out[0], [0, out[0].y, out.W, out[0].h], d, trades, [v.to - v.n, v.to]); }}
+            words={() => (legend.current ? legend.current.offsetTop + legend.current.offsetHeight + 6 : 0)}
             onPaint={(_, i) => {
               const el = legend.current;
               if (!el) return;
               const spans = el.querySelectorAll<HTMLElement>('[data-v]');
               items.forEach((q, k) => { const v = q.value[i]; if (spans[k]) spans[k].textContent = v === null || v === undefined ? '' : short(v, q.unit); });
               const o = el.querySelector<HTMLElement>('[data-ohlc]');
-              if (o) o.textContent = `O ${price(d.o[i])}  H ${price(d.h[i])}  L ${price(d.l[i])}  C ${price(d.c[i])}`;
+              if (o) o.textContent = `${Date.now() - d.t[i] > 36 * 36e5 ? dfull(d.t[i]) + '  ' : ''}O ${price(d.o[i])}  H ${price(d.h[i])}  L ${price(d.l[i])}  C ${price(d.c[i])}`;
             }}>
-            <div ref={legend} style={{ position: 'absolute', left: 16, top: 12, pointerEvents: 'none', display: 'flex', gap: 14, fontSize: 12, whiteSpace: 'nowrap', maxWidth: 'calc(100% - 96px)', overflow: 'hidden' }}>
+            <div ref={legend} style={{ position: 'absolute', left: 16, top: 12, pointerEvents: 'none', display: 'flex', flexWrap: 'wrap', gap: '3px 14px', fontSize: 12, whiteSpace: 'nowrap', maxWidth: 'calc(100% - 96px)', overflow: 'hidden' }}>
               {items.map((q, k) => <span key={k} style={{ color: k === 0 ? 'var(--tr)' : 'var(--mid)', fontWeight: k === 0 ? 600 : 500 }}>{q.label} <span data-v="" style={{ color: 'var(--ink)' }} /></span>)}
               <span data-ohlc="" style={{ color: 'var(--ink)', whiteSpace: 'pre' }} />
             </div>
@@ -153,7 +177,7 @@ export default function Main() {
       </section>
       {panel
         ? <div style={{ gridColumn: 3, gridRow: '1 / span 2', minWidth: 0, minHeight: 0, display: 'flex' }}><IndicatorsPanel onClose={() => setPanel(false)} /></div>
-        : <Depth m={m} pd={row?.price_decimals ?? (last >= 1000 ? 1 : last >= 100 ? 2 : last >= 1 ? 3 : 5)} sd={row?.size_decimals ?? 2} />}
+        : <Depth m={m} pd={row?.price_decimals ?? null} sd={row?.size_decimals ?? 2} onMid={(x) => mid.current(x)} />}
       <Terminal narrow={panel} run={run} symbol={m.symbol} onPick={(t) => { if (d) setJump((j) => ({ view: { n: 160, to: barAt(d.t, t.t_out) + 60 }, key: j.key + 1 })); }} />
     </main>
   );

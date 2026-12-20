@@ -52,12 +52,13 @@ struct Ctx {
 
 impl Ctx {
     fn of(h: &Host, key: Key, d: Arc<Data>) -> Result<Ctx, Fail> {
-        if d.n < 60 { return Err(failed(format!("{} {} has too few bars to test rules on. Download more history.", key.symbol, key.tf))); }
+        let step = super::test::step_of(&key, &d);
+        // the bar still running is left out, as in a bot's test: the vote reads it, no result here does
+        let i1 = super::test::closed(&d, step);
+        if i1 < 60 { return Err(failed(format!("{} {} has too few bars to test rules on. Download more history.", key.symbol, key.tf))); }
         let set = super::app::settings(h);
-        let step = d.step_ms().max(1);
         // the same range, deposit, fee and unseen days as a bot's test, so a rule bot tests to the figure shown here
-        let i0 = WARM.min(d.n.saturating_sub(2)).max(2);
-        let i1 = d.n;
+        let i0 = WARM.min(i1 - 2);
         let days = set["unseen_days"].as_f64().unwrap_or(100.0).max(0.0);
         let unseen = ((days * 86_400_000.0) / step as f64).round() as usize;
         let split = if unseen == 0 || i1 - i0 < 40 { i1 } else { i1 - unseen.min((i1 - i0) / 2) };
@@ -82,7 +83,7 @@ impl Ctx {
     fn days(&self, bars: usize) -> f64 { bars as f64 * self.step as f64 / 86_400_000.0 }
     /// What decides every figure here: the bars, the money rules, the split.
     fn stamp(&self) -> String {
-        format!("{}:{}:{}:{}:{}:{}:{}", self.key.id(), self.d.n, self.d.t.last().copied().unwrap_or(0), self.d.c.last().copied().unwrap_or(0.0), self.cfg.cap, self.cfg.fee, self.split)
+        format!("{}:{}:{}:{}:{}:{}:{}:{}", self.key.id(), self.d.n, self.i1, self.d.t.last().copied().unwrap_or(0), self.d.c.last().copied().unwrap_or(0.0), self.cfg.cap, self.cfg.fee, self.split)
     }
     fn frame(&self) -> Value {
         json!({ "market": self.key, "n": self.d.n, "i0": self.i0, "i1": self.i1, "split": self.split, "cap": self.cfg.cap, "step": self.step,
@@ -104,9 +105,10 @@ fn kept(h: &Host, name: String, stamp: String, make: impl FnOnce() -> Res) -> Re
 
 fn brief(r: &Report) -> Value { json!({ "net": r.net, "n": r.n, "win": r.win, "dd": r.dd }) }
 
-/// An equity line thinned to every `k`-th bar (the last value is kept apart so the line ends where the test did).
-fn thin(eq: &[f64], k: usize) -> Value {
-    json!({ "step": k, "n": eq.len(), "y": eq.iter().step_by(k.max(1)).collect::<Vec<_>>(), "last": eq.last() })
+/// An equity line thinned to every `k`-th bar. Its last value is kept apart and is the account after the closing fee:
+/// the bar's own value is before it, and the page said +$1,712 beside an account of $11,716.
+fn thin(r: &Report, k: usize) -> Value {
+    json!({ "step": k, "n": r.eq.len(), "y": r.eq.iter().step_by(k.max(1)).collect::<Vec<_>>(), "last": if r.eq.is_empty() { None } else { Some(r.cap + r.net) } })
 }
 
 /// `x` rounded to `digits` significant digits.
@@ -318,7 +320,7 @@ fn run(h: &Host, a: &Value) -> Res {
 
 /// "Trend with money behind it" -> `TrendWithMoneyBehindIt`.
 fn class_name(name: &str) -> String {
-    let w: String = name.chars().filter(|c| c.is_ascii_alphanumeric() || *c == ' ').collect::<String>().split(' ').filter(|s| !s.is_empty())
+    let w: String = name.chars().filter_map(|c| if c.is_ascii_alphanumeric() { Some(c) } else if matches!(c, ' ' | '_' | '-') { Some(' ') } else { None }).collect::<String>().split(' ').filter(|s| !s.is_empty())
         .map(|s| { let mut c = s.chars(); c.next().map(|f| f.to_ascii_uppercase().to_string() + c.as_str()).unwrap_or_default() }).collect();
     if w.is_empty() { "MyBot".into() } else if w.starts_with(|c: char| c.is_ascii_digit()) { format!("Bot{w}") } else { w }
 }
@@ -363,7 +365,7 @@ fn sets(h: &Host, a: &Value) -> Res {
     kept(h, format!("sets:{}", c.key.id()), c.stamp(), || {
         let d = &c.d;
         let unseen = c.split < c.i1 && c.split > c.i0;
-        let res = |sig: &[i8], i0: usize, k: usize| -> Value { let r = c.trade(sig, i0, c.i1); let mut o = brief(&r); o["eq"] = thin(&r.eq, k); o };
+        let res = |sig: &[i8], i0: usize, k: usize| -> Value { let r = c.trade(sig, i0, c.i1); let mut o = brief(&r); o["eq"] = thin(&r, k); o };
         let (mut made, mut made_u) = (0, 0);
         let list: Vec<Value> = rules::ready_made().iter().map(|(name, rs, why)| {
             let vs: Vec<Vec<i8>> = rs.iter().map(|r| r.read(d)).collect();
@@ -448,7 +450,7 @@ fn pair(h: &Host, a: &Value) -> Res {
         let d = &c.d;
         let (k, v) = pair_votes(d);
         if i >= k.len() || j >= k.len() { return Err(bad("there is no such pair")); }
-        let eq = |x: usize, y: usize| thin(&c.trade(&pair_sig(&v, x, y, d.n), c.i0, c.i1).eq, 4);
+        let eq = |x: usize, y: usize| thin(&c.trade(&pair_sig(&v, x, y, d.n), c.i0, c.i1), 4);
         let mut o = c.frame();
         o["a"] = json!(i);
         o["b"] = json!(j);

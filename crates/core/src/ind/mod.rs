@@ -76,6 +76,7 @@ impl Params {
 
 pub type RunFn = Arc<dyn Fn(&Data, &Params) -> Vec<Plot> + Send + Sync>;
 pub type AtFn = Arc<dyn Fn(&Data, &[Plot], usize) -> f64 + Send + Sync>;
+pub type EdgeFn = Arc<dyn Fn(&Data, &[Plot], usize) -> (f64, f64) + Send + Sync>;
 pub type AllFn = Arc<dyn Fn(&Data, &[Plot]) -> Vec<f64> + Send + Sync>;
 
 /// Which way an indicator points on a bar.
@@ -89,6 +90,18 @@ pub enum Vote {
     At(AtFn),
     /// A rule for all bars at once (when it needs a series of its own).
     All(AllFn),
+}
+
+/// Where price crosses an indicator drawn on it ("Tell me when").
+#[derive(Clone)]
+pub enum By {
+    /// The close crosses the line it shows.
+    Line,
+    /// It has a top and a bottom (bands, a channel, a cloud, yesterday's range): the two lines at bar `i`, in either
+    /// order. The close crosses above it at the higher one and below it at the lower one.
+    Edge(EdgeFn),
+    /// A stop that jumps to the other side of price once price is through it: the bar that turns it.
+    Turn,
 }
 
 /// Options of an entry (the last argument of `A(...)` in the reference).
@@ -111,11 +124,13 @@ pub struct Opts {
     pub vt: Vote,
     /// The figure shown for bar `i`; default: the first plot with a series.
     pub val: Option<AtFn>,
+    /// What price crosses, for one drawn on price.
+    pub by: By,
 }
 
 impl Default for Opts {
     fn default() -> Self {
-        Opts { own: false, rg: None, lv: vec![], mid: None, u: "", fut: 0, src: "", vt: Vote::Default, val: None }
+        Opts { own: false, rg: None, lv: vec![], mid: None, u: "", fut: 0, src: "", vt: Vote::Default, val: None, by: By::Line }
     }
 }
 
@@ -132,6 +147,8 @@ impl Opts {
     pub fn no_vote(mut self) -> Self { self.vt = Vote::Never; self }
     pub fn vt(mut self, f: impl Fn(&Data, &[Plot], usize) -> f64 + Send + Sync + 'static) -> Self { self.vt = Vote::At(Arc::new(f)); self }
     pub fn vt_all(mut self, f: impl Fn(&Data, &[Plot]) -> Vec<f64> + Send + Sync + 'static) -> Self { self.vt = Vote::All(Arc::new(f)); self }
+    pub fn edge(mut self, f: impl Fn(&Data, &[Plot], usize) -> (f64, f64) + Send + Sync + 'static) -> Self { self.by = By::Edge(Arc::new(f)); self }
+    pub fn turns(mut self) -> Self { self.by = By::Turn; self }
     pub fn val(mut self, f: impl Fn(&Data, &[Plot], usize) -> f64 + Send + Sync + 'static) -> Self { self.val = Some(Arc::new(f)); self }
 }
 
@@ -252,6 +269,16 @@ impl Run<'_> {
         match &self.x.o.val {
             Some(f) => f(d, &self.e, i),
             None => self.e.iter().find(|e| e.y.is_some()).map(|e| e.at(i)).unwrap_or(f64::NAN),
+        }
+    }
+    /// For one drawn on price: how far the close is past it on every bar, on the way up (`dir` 1) or down (-1). Over zero
+    /// is above it, under zero below it, NaN where it has no line yet.
+    pub fn past(&self, d: &Data, dir: i64) -> Vec<f64> {
+        let all = 0..d.n;
+        match &self.x.o.by {
+            By::Line => all.map(|i| d.c[i] - self.val(d, i)).collect(),
+            By::Edge(f) => all.map(|i| { let (a, b) = f(d, &self.e, i); if a.is_nan() || b.is_nan() { f64::NAN } else { d.c[i] - if dir > 0 { a.max(b) } else { a.min(b) } } }).collect(),
+            By::Turn => self.vote(d).unwrap_or_default().iter().enumerate().map(|(i, v)| if self.val(d, i).is_nan() { f64::NAN } else { *v as f64 }).collect(),
         }
     }
     /// Which way it points on every bar: 1 up, -1 down, 0 nothing. `None` when it has no direction.

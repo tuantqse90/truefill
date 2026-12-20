@@ -4,8 +4,8 @@ import { botPath } from '../../bot';
 import { money, pct, tone } from '../../fmt';
 import { A } from '../../router';
 import { rpc, RpcError, useRpc } from '../../rpc';
-import { B2, Coin, Confirm, Grow, Icon, Note } from '../../ui';
-import { BotRow, marketName, sameMarket, Spark, troubleLine } from './parts';
+import { B2, Coin, Confirm, Grow, Icon, Named, Note } from '../../ui';
+import { BotRow, makerOnly, marketName, sameMarket, Spark, troubleLine } from './parts';
 
 type PaperBot = { id: string; file: string; state: string };
 type Filter = 'All' | 'On paper' | 'Tested' | 'Not tested';
@@ -16,6 +16,7 @@ const NONE: Record<Filter, string> = { All: 'No bots yet', 'On paper': 'No bot r
 /** How far a bot is: Code, Report, Replay, Optimise, True fill, each lit when it is done, and what comes next. */
 function steps(b: BotRow): [boolean[], string] {
   const d = b.done, lit = [d.code, d.report, d.report, d.optimise, d.fill];
+  if (makerOnly(b) && !b.error) return [[true, false, false, false, false], 'Next: Market making'];
   return [lit, b.error || !d.code ? 'Not tested' : !d.report ? 'Next: test' : !d.optimise ? 'Next: optimise' : !d.fill ? 'Next: true fill' : 'Checked at true fill'];
 }
 
@@ -31,7 +32,8 @@ export default function Bots() {
   const runs = new Map<string, PaperBot>();
   for (const p of Array.isArray(paper.data) ? paper.data : paper.data?.bots || []) if (p && p.file && (p.state === 'running' || p.state === 'waiting' || !runs.has(p.file))) runs.set(p.file, p);
   const onPaper = (f: string) => { const p = runs.get(f); return p && (p.state === 'running' || p.state === 'waiting') ? p : null; };
-  const all = list.data || [];
+  // a file without a bot in it is no bot: it stands under them, and only where every file is asked for
+  const files = list.data || [], all = files.filter((b) => !b.helper), helpers = filter === 'All' ? files.filter((b) => b.helper) : [];
   const rows = all.filter((b) => (filter === 'All' ? true : filter === 'On paper' ? !!onPaper(b.file) : filter === 'Tested' ? !!b.last : !b.last));
 
   const rename = async () => {
@@ -47,12 +49,12 @@ export default function Bots() {
   };
 
   const row = (b: BotRow) => {
-    const name = b.name || b.file.replace(/\.py$/, ''), [lit, next] = steps(b), run = onPaper(b.file), last = b.error ? null : b.last, edit = naming && naming.file === b.file ? naming : null;
+    const helper = !!b.helper, name = helper ? b.file : b.name || b.file.replace(/\.py$/, ''), [lit, next] = steps(b), run = onPaper(b.file), last = b.error ? null : b.last, edit = naming && naming.file === b.file ? naming : null;
     return (
-      <div key={b.file} style={{ position: 'relative', flex: 'none', height: 115, display: 'grid', gridTemplateColumns: COLS, gap: 22, alignItems: 'center', borderRadius: 10, background: 'var(--pan)', padding: '0 20px', boxSizing: 'border-box' }}>
+      <div key={b.file} style={{ position: 'relative', flex: 'none', minHeight: helper ? 68 : 115, display: 'grid', gridTemplateColumns: COLS, gap: 22, alignItems: 'center', borderRadius: 10, background: 'var(--pan)', padding: '0 20px', boxSizing: 'border-box' }}>
         <A to={botPath(b.file, last ? 'report' : 'code')} label={`Open ${name}`} style={{ position: 'absolute', inset: 0, borderRadius: 10 }} />
         <span style={{ display: 'flex', alignItems: 'center', gap: 14, minWidth: 0 }}>
-          {b.error ? <span style={{ width: 38, height: 38, borderRadius: '50%', background: 'var(--dn)', color: 'var(--inkon)', display: 'grid', placeItems: 'center', flex: 'none' }}><Icon n="warn" s={19} w={2} /></span> : <Coin s={b.market.symbol} z={38} />}
+          {b.error ? <span style={{ width: 38, height: 38, borderRadius: '50%', background: 'var(--dn)', color: 'var(--inkon)', display: 'grid', placeItems: 'center', flex: 'none' }}><Icon n="warn" s={19} w={2} /></span> : helper || makerOnly(b) ? <span style={{ width: 38, height: 38, borderRadius: '50%', background: 'var(--ln)', color: 'var(--mid)', display: 'grid', placeItems: 'center', flex: 'none' }}><Icon n={helper ? 'file' : 'layers'} s={18} /></span> : <Coin s={b.market.symbol} z={38} />}
           {edit ? (
             <span style={{ position: 'relative', zIndex: 1, minWidth: 0, flex: 1 }}>
               <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -63,19 +65,19 @@ export default function Bots() {
                 <button type="button" aria-label="Save the name" onClick={() => void rename()} style={{ ...iconBtn, color: 'var(--ink)', background: 'var(--rai)' }}><Icon n="check" s={15} w={2} /></button>
                 <button type="button" aria-label="Keep the old name" onClick={() => setNaming(null)} style={iconBtn}><Icon n="x" s={14} /></button>
               </span>
-              {edit.why ? <span style={{ display: 'block', marginTop: 4, fontSize: 12.5, color: 'var(--dn)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{edit.why}</span> : null}
+              {edit.why ? <span role="alert" style={{ display: 'block', marginTop: 4, fontSize: 12.5, lineHeight: 1.3, color: 'var(--dn)', overflowWrap: 'anywhere' }}>{edit.why}</span> : null}
             </span>
           ) : (
             <span style={{ minWidth: 0 }}>
-              <span style={{ display: 'block', fontSize: 21, fontWeight: 650, letterSpacing: '-.025em', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{name}</span>
-              <span style={{ display: 'block', fontSize: 13, color: 'var(--mid)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{b.file}, {marketName(b.market)}</span>
+              <span style={{ display: 'block', fontSize: helper ? 16 : 21, fontWeight: 650, letterSpacing: '-.025em', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{name}</span>
+              <span style={{ display: 'block', fontSize: 13, color: 'var(--mid)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{helper ? (b.used_by?.length ? `Used by ${b.used_by.join(', ')}` : 'No bot in it') : <>{b.file}, {makerOnly(b) ? 'a maker bot' : marketName(b.market)}</>}</span>
             </span>
           )}
         </span>
-        <span style={{ display: 'flex', flexDirection: 'column', gap: 8, fontSize: 12.5, color: 'var(--mid)' }}>
+        {helper ? <span /> : <span style={{ display: 'flex', flexDirection: 'column', gap: 8, fontSize: 12.5, color: 'var(--mid)' }}>
           <span style={{ display: 'flex', gap: 4 }}>{lit.map((y, i) => <span key={i} style={{ width: 26, height: 6, borderRadius: 3, background: y && !b.error ? 'var(--ink)' : 'var(--ln)' }} />)}</span>
           {next}
-        </span>
+        </span>}
         {b.error ? (
           <span style={{ font: '500 13px/1.4 var(--mono)', color: 'var(--dn)', gridColumn: '3 / span 3', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{troubleLine(b.error)}</span>
         ) : last ? (
@@ -83,7 +85,7 @@ export default function Bots() {
             <span>{b.spark ? <Spark v={b.spark} w={260} h={58} c={tone(last.net)} /> : null}</span>
             <span style={{ textAlign: 'right' }}>
               <span style={{ display: 'block', fontSize: 36, lineHeight: 1.05, fontWeight: 650, letterSpacing: '-.036em', color: tone(last.net) }}>{money(last.net, 0)}</span>
-              <span style={{ fontSize: 12.5, color: 'var(--low)' }}>{Math.round(last.days)} days{sameMarket(last.market, b.market) ? '' : ', ' + marketName(last.market)}</span>
+              <span style={{ fontSize: 12.5, color: 'var(--low)' }}>{Math.round(last.days)} days{sameMarket(last.market, b.market) ? null : <>, <Named s={last.market.symbol}>{marketName(last.market)}</Named></>}</span>
             </span>
             <span style={{ textAlign: 'right', fontSize: 13, color: 'var(--mid)' }}>Drop<span style={{ display: 'block', fontSize: 17, fontWeight: 650, color: 'var(--ink)' }}>{pct(last.dd, 1, false)}</span></span>
           </>
@@ -121,9 +123,9 @@ export default function Bots() {
       {fail ? <div role="alert" style={{ flex: 'none', margin: '0 0 8px', padding: '10px 14px', borderRadius: 10, background: 'var(--dn)', color: 'var(--inkon)', fontSize: 13, fontWeight: 600 }}>{fail}</div> : null}
       {list.error ? <Note title="The bots could not be read" tone="dn" action={<B2 onClick={list.reload}>Try again</B2>}>{list.error.message}</Note>
         : !list.data ? <div style={{ flex: 1 }} />
-        : !rows.length ? <Note title={NONE[filter]} action={filter === 'All' ? <B2 kind="main" to="bots/new" icon="plus">New bot</B2> : <B2 onClick={() => setFilter('All')}>Show all</B2>} />
-        : <div className="scroll" style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', gap: 8 }}>{rows.map(row)}</div>}
-      {gone ? <Confirm title={`Delete ${gone.file}?`} yes="Delete" onYes={remove} onNo={() => setGone(null)}>The file is removed from this Mac. This can not be undone.</Confirm> : null}
+        : !rows.length && !helpers.length ? <Note title={NONE[filter]} action={filter === 'All' ? <B2 kind="main" to="bots/new" icon="plus">New bot</B2> : <B2 onClick={() => setFilter('All')}>Show all</B2>} />
+        : <div className="scroll" style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', gap: 8 }}>{[...rows, ...helpers].map(row)}</div>}
+      {gone ? <Confirm title={`Delete ${gone.file}?`} yes="Delete" onYes={remove} onNo={() => setGone(null)}>{gone.used_by?.length ? `${gone.used_by.join(', ')} ${gone.used_by.length === 1 ? 'imports' : 'import'} it. ` : ''}The file is removed from this Mac. This can not be undone.</Confirm> : null}
     </main>
   );
 }

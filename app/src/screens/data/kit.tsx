@@ -42,13 +42,14 @@ export const plural = (n: number, one: string, many = one + 's') => `${num(n)} $
 /** "about 40 s", "about 3 min": how long something still takes. */
 export function about(s: number) { return 'about ' + (s < 55 ? `${Math.max(5, Math.ceil(s / 5) * 5)} s` : span(Math.max(60, s) * 1000)); }
 /** What to say when a venue did not do what was asked: a short title, by the host's code. */
-export function trouble(venue: string, p: { code: string; detail?: unknown }) {
+export function trouble(venue: string, p: { code: string; message?: string; detail?: unknown }) {
   const until = (p.detail as { until_ms?: number } | null | undefined)?.until_ms;
   if (p.code === 'offline') return `${venue} can not be reached`;
   if (p.code === 'banned') return `${venue} blocked this computer${until ? ` until ${dtime(until)} UTC` : ''}`;
   if (p.code === 'limited') return `${venue} asks to slow down`;
   if (p.code === 'venue') return `${venue} refused the request`;
-  if (p.code === 'io') return 'The data folder could not be written';
+  // 28 and 112: no room left, on a Mac or Linux and on Windows
+  if (p.code === 'io') return /os error (28|112)\b/.test(p.message || '') ? 'The disk is full' : 'The data folder could not be written';
   return 'That did not work';
 }
 

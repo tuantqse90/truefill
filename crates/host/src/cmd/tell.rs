@@ -1,5 +1,5 @@
-//! What the bell says on its own: a long test that is done, a recording that lost its venue for a while, and the
-//! Vote screen's "Tell me at 80%". One thread looks while the app is open; nothing here reaches outside the Mac
+//! What the bell says on its own: a long test that is done, a recording that lost its venue for a while, the Vote
+//! screen's "Tell me at 80%" and an indicator's "Tell me when" (it crosses a level). One thread looks while the app is open; nothing here reaches outside the Mac
 //! but the update of a market an alert is about.
 
 use std::collections::HashMap;
@@ -26,6 +26,32 @@ const UPDATE_MS: i64 = 300_000;
 pub fn wants(h: &Host, what: &str, or: bool) -> bool { super::app::settings(h)["notify"][what].as_bool().unwrap_or(or) }
 
 fn hm(t: i64) -> String { let c = super::test::civil(t); format!("{:02}:{:02}", c.3, c.4) }
+/// "19 Dec 15:41": a time of the last days, the way the screens write it.
+fn day_hm(t: i64) -> String { let c = super::test::civil(t); format!("{:02} {} {}", c.2, super::market::MON[(c.1 - 1) as usize], hm(t)) }
+
+/// The coin of a venue's symbol, for a sentence: SOLUSDT, SOL-USDT-SWAP, SOLUSD and kPEPE, 1000PEPEUSDT are SOL and PEPE
+/// (the screens' own rule, `baseOf` in app/src/ui/index.tsx).
+pub fn coin(symbol: &str) -> &str {
+    let up = symbol.to_ascii_uppercase();
+    let mut s = if up.ends_with("-SWAP") { &symbol[..symbol.len() - 5] } else { symbol };
+    let u = s.to_ascii_uppercase();
+    if let Some(q) = ["USDT", "USDC", "USD", "PERP"].iter().find(|q| u.ends_with(**q)) {
+        s = &s[..s.len() - q.len()];
+        s = s.strip_suffix(|c| matches!(c, '-' | '_' | '/' | ':')).unwrap_or(s);
+    }
+    for p in ["1000000", "1000", "k"] {
+        if let Some(r) = s.strip_prefix(p) { if r.starts_with(|c: char| c.is_ascii_uppercase()) { s = r; } break; }
+    }
+    if s.is_empty() { symbol } else { s }
+}
+
+/// A price as the venue gave it, with its thousands apart: 47,347.5.
+fn exact(x: f64) -> String {
+    let s = x.to_string();
+    let (i, f) = s.split_once('.').map(|(i, f)| (i, Some(f))).unwrap_or((&s, None));
+    let Ok(n) = i.parse::<u64>() else { return s };
+    format!("{}{}", super::paper::run::group(n), f.map(|f| format!(".{f}")).unwrap_or_default())
+}
 
 /// "4 min", "1 h 20 min", "2 days".
 pub fn span(ms: i64) -> String {
@@ -119,7 +145,7 @@ fn votes(h: &Arc<Host>, asked: &mut HashMap<String, i64>) {
             let up = v.share >= LEVEL;
             let n = if up { v.up } else { v.down };
             h.emit("notify", json!({ "kind": "vote", "tone": if up { "up" } else { "dn" }, "icon": a.symbol,
-                "title": format!("{}: {n} of {} indicators say {}", a.symbol, v.voters, if up { "up" } else { "down" }),
+                "title": format!("{}: {n} of {} indicators say {}", coin(&a.symbol), v.voters, if up { "up" } else { "down" }),
                 "text": format!("{:.0}% of the ones that vote, on {} bars", if up { v.share } else { 100.0 - v.share }, a.tf),
                 "link": format!("combine/vote?venue={}&symbol={}&tf={}", a.venue, enc(&a.symbol), a.tf) }));
         }
@@ -136,6 +162,135 @@ fn votes(h: &Arc<Host>, asked: &mut HashMap<String, i64>) {
 /// A symbol as part of a link (`xyz:XYZ100`, `BTC-USDT`).
 fn enc(s: &str) -> String {
     s.bytes().map(|b| if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.') { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
+// ---- "Tell me when" of an indicator: it crosses a level
+
+/// One alert of an indicator's settings sheet: one per market, timeframe and indicator.
+#[derive(Clone, Serialize, Deserialize)]
+struct Crossing {
+    market: Key,
+    /// The indicator and its numbers.
+    id: String,
+    #[serde(default)]
+    p: Value,
+    /// What its name was with those numbers ("RSI 14").
+    label: String,
+    /// The level its line crosses; nothing for one drawn on the price, whose line the close crosses.
+    #[serde(default)]
+    level: Option<f64>,
+    /// 1 up, -1 down.
+    dir: i64,
+    /// Open time of the newest bar that was looked at: every bar is looked at once, after it is over.
+    seen: i64,
+}
+
+const CROSSINGS: &str = "crossings.json";
+fn crossings(h: &Host) -> Vec<Crossing> { h.read::<Vec<Crossing>>(CROSSINGS).unwrap_or_default() }
+
+impl Crossing {
+    fn same(&self, k: &Key, id: &str) -> bool { self.market == *k && self.id == id }
+    fn number(v: f64) -> String { format!("{}", (v * 1e6).round() / 1e6) }
+    /// "RSI 14 crosses below 30", "the price crosses above Exponential average 15".
+    fn words(&self, verb: &str) -> String {
+        let way = if self.dir > 0 { "above" } else { "below" };
+        match self.level { Some(l) => format!("{} {verb} {way} {}", self.label, Self::number(l)), None => format!("the price {verb} {way} {}", self.label) }
+    }
+    fn show(&self) -> Value { json!({ "market": self.market, "id": self.id, "label": self.label, "level": self.level, "dir": self.dir, "p": self.p, "text": self.words("crosses") }) }
+}
+
+/// The alert an indicator has on this market and timeframe, for its settings sheet.
+pub fn crossing(h: &Host, k: &Key, id: &str) -> Option<Value> { crossings(h).iter().find(|c| c.same(k, id)).map(|c| c.show()) }
+
+/// `ind.alerts`: every one that is on, for Settings.
+pub fn crossing_list(h: &Host) -> Value { json!({ "alerts": crossings(h).iter().map(|c| c.show()).collect::<Vec<_>>() }) }
+
+/// `ind.alert {market, id, p, level, dir, on}`: keep "Tell me when" for this indicator on this market's bars, or
+/// take it off. The bell rings for bars that end after this.
+pub fn cross_alert(h: &Arc<Host>, a: &Value) -> Res {
+    let k = h.key(a)?;
+    let id = a["id"].as_str().ok_or_else(|| bad("id is missing"))?;
+    let on = a["on"].as_bool().ok_or_else(|| bad("say on: true or false"))?;
+    let mut list = crossings(h);
+    list.retain(|c| !c.same(&k, id));
+    if on {
+        if list.len() >= 50 { return Err(bad("There are 50 of these already. Turn one off first.")); }
+        if super::ind::redraws(id)? { return Err(bad("This indicator draws its past again as bars come in, so a crossing may be taken back. It has no alert.")); }
+        let d = h.data(&k)?;
+        let r = super::ind::compute(&d, &json!({ "id": id, "p": a["p"], "cross": { "level": a["level"], "dir": a["dir"] } }), 1)?;
+        let c = &r["cross"];
+        if c.is_null() { return Err(bad("This indicator has no line that crosses a level.")); }
+        list.push(Crossing { market: k.clone(), id: id.into(), p: r["p"].clone(), label: r["label"].as_str().unwrap_or(id).into(),
+            level: if c["own"] == true { c["level"].as_f64() } else { None }, dir: c["dir"].as_i64().unwrap_or(1),
+            seen: over(h, &k, &d).map(|i| d.t[i]).unwrap_or(0) });
+    }
+    h.write(CROSSINGS, &list)?;
+    Ok(json!({ "alert": crossing(h, &k, id) }))
+}
+
+/// The bars file a market's candles come from: its own timeframe, or the longest shorter one it is built from.
+fn file_of(h: &Host, k: &Key) -> Option<truefill_data::Held> {
+    let step = truefill_data::step_ms(&k.tf)?;
+    truefill_data::TIMEFRAMES.iter().rev().filter(|t| truefill_data::step_ms(t).is_some_and(|s| s <= step && step % s == 0)).find_map(|t| h.store.info(&k.venue, &k.symbol, t))
+}
+
+/// The newest bar that is over. The last one on disk may have been saved while it was still forming: it counts once
+/// the file was written after its end.
+fn over(h: &Host, k: &Key, d: &truefill_core::Data) -> Option<usize> {
+    let (step, written) = (truefill_data::step_ms(&k.tf)?, file_of(h, k)?.updated_ms);
+    (0..d.n).rev().find(|i| d.t[*i] + step <= written)
+}
+
+/// Bring the market of every crossing up to now when a bar of it ended since.
+fn catch_up(h: &Arc<Host>, asked: &mut HashMap<String, i64>) {
+    let now = now_ms();
+    for c in crossings(h) {
+        let Some(f) = file_of(h, &c.market) else { continue };
+        let step = truefill_data::step_ms(&f.tf).unwrap_or(3_600_000);
+        let id = format!("{}/{}/{}", f.venue, f.symbol, f.tf);
+        // the bar after the last one held has ended, or the last one was saved before its end
+        let due = now >= f.last + 2 * step + 5_000 || (f.updated_ms < f.last + step && now >= f.last + step + 5_000);
+        if due && now - asked.get(&id).copied().unwrap_or(0) >= step.clamp(VOTE_MS, UPDATE_MS) {
+            asked.insert(id, now);
+            let _ = super::market::call(h, "update", &json!({ "market": { "venue": f.venue, "symbol": f.symbol, "tf": f.tf } }));
+        }
+    }
+}
+
+/// One look at every crossing: ring for a bar that is over, was not looked at before and is one where the line crossed.
+fn ring(h: &Arc<Host>) {
+    let mut seen: Vec<(Key, String, i64)> = Vec::new();
+    for c in &crossings(h) {
+        let Some((bar, rings)) = news(h, c) else { continue };
+        if let Some(d) = rings {
+            let up = c.dir > 0;
+            h.emit("notify", json!({ "kind": "cross", "tone": if up { "up" } else { "dn" }, "icon": c.market.symbol,
+                "title": format!("{}: {}", coin(&c.market.symbol), c.words("crossed")),
+                "text": format!("The {} bar of {} UTC closed at {}", super::paper::tf_name(&c.market.tf), day_hm(d.t), exact(d.c)),
+                "link": format!("chart?venue={}&symbol={}&tf={}", c.market.venue, enc(&c.market.symbol), c.market.tf) }));
+        }
+        seen.push((c.market.clone(), c.id.clone(), bar));
+    }
+    if seen.is_empty() { return; }
+    // the sheet may have changed the list meanwhile: only the marks of the ones still there are written
+    let mut fresh = crossings(h);
+    for (k, id, bar) in &seen { if let Some(c) = fresh.iter_mut().find(|c| c.same(k, id)) { c.seen = c.seen.max(*bar); } }
+    let _ = h.write(CROSSINGS, &fresh);
+}
+
+/// A bar that rang: when it opened and what it closed at.
+struct Rang { t: i64, c: f64 }
+
+/// The bars that ended since the last look: the newest of them, and the newest one where the line crossed. Nothing when
+/// no bar ended (or the market is not on this Mac any more: the alert waits).
+fn news(h: &Arc<Host>, c: &Crossing) -> Option<(i64, Option<Rang>)> {
+    let d = h.data(&c.market).ok()?;
+    let end = over(h, &c.market, &d)?;
+    if d.t[end] <= c.seen { return None; }
+    let from = (0..=end).rev().take_while(|i| d.t[*i] > c.seen).last()?;
+    let r = super::ind::compute(&d, &json!({ "id": c.id, "p": c.p, "cross": { "level": c.level, "dir": c.dir } }), d.n - from).ok()?;
+    let i = r["cross"]["events"].as_array()?.iter().filter_map(|x| x.as_u64()).map(|x| x as usize + from).filter(|i| *i <= end).max();
+    Some((d.t[end], i.map(|i| Rang { t: d.t[i], c: d.c[i] })))
 }
 
 // ---- a recording that lost its venue
@@ -161,21 +316,22 @@ fn recordings(h: &Arc<Host>, away: &mut HashMap<String, i64>) {
     for (venue, symbol, since) in back(now, &super::live::lines(h), away) {
         if !wants(h, "recording_gap", true) { continue; }
         let name = truefill_data::venue(&venue).map(|v| v.name().to_string()).unwrap_or(venue);
-        h.emit("notify", json!({ "kind": "recording", "tone": "yel", "icon": "warn", "link": "data",
-            "title": format!("{symbol}: {} were not recorded", span(now - since)),
+        h.emit("notify", json!({ "kind": "recording", "tone": "yel", "icon": symbol, "link": "data",
+            "title": format!("{}: {} were not recorded", coin(&symbol), span(now - since)),
             "text": format!("{name} was out of reach from {} to {} UTC. Trades in between can not be checked at true fill.", hm(since), hm(now)) }));
     }
 }
 
 /// Start looking. Called once when the host starts.
 pub fn resume(h: &Arc<Host>) {
+    if cfg!(test) { return; } // the unit tests look themselves, and never ask a venue
     let h = h.clone();
     let _ = std::thread::Builder::new().name("truefill-tell".into()).spawn(move || {
         let (mut away, mut asked, mut voted) = (HashMap::new(), HashMap::new(), 0i64);
         loop {
             std::thread::sleep(Duration::from_millis(LOOK_MS));
             recordings(&h, &mut away);
-            if now_ms() - voted >= VOTE_MS { voted = now_ms(); votes(&h, &mut asked); }
+            if now_ms() - voted >= VOTE_MS { voted = now_ms(); votes(&h, &mut asked); ring(&h); catch_up(&h, &mut asked); }
         }
     });
 }
@@ -183,6 +339,15 @@ pub fn resume(h: &Arc<Host>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_bell_names_a_market_the_way_the_screens_do() {
+        for (s, want) in [("SOL", "SOL"), ("BTC-USDT-SWAP", "BTC"), ("1000PEPEUSDT", "PEPE"), ("kBONK", "BONK"), ("EURUSD", "EUR"), ("USDC", "USDC"), ("USDCUSDT", "USDC"), ("WETH", "WETH"), ("BTCUSD_H1", "BTCUSD_H1"), ("4USDT", "4"), ("币安人生USDT", "币安人生")] {
+            assert_eq!(coin(s), want, "{s}");
+        }
+        assert_eq!((exact(47_347.5), exact(0.0000123), exact(60.0), exact(1_234_567.0)), ("47,347.5".into(), "0.0000123".into(), "60".into(), "1,234,567".into()));
+        assert_eq!(day_hm(1_797_694_860_000), "19 Dec 15:41");
+    }
 
     #[test]
     fn a_line_that_was_down_for_a_minute_is_a_gap_once_it_is_back() {
@@ -200,6 +365,101 @@ mod tests {
         assert!(back(400_000, &line(false), &mut away).is_empty());
         assert!(back(402_000, &[], &mut away).is_empty() && away.is_empty());
         assert!(back(900_000, &line(true), &mut away).is_empty());
+    }
+
+    fn host(name: &str) -> (Arc<Host>, std::path::PathBuf) {
+        let root = std::env::temp_dir().join(format!("truefill-tell-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        (Host::open(crate::ctx::Config { root: root.clone(), python: "python3".into(), pythonpath: None }).unwrap(), root)
+    }
+    fn sol() -> Value { json!({ "venue": "lighter", "symbol": "SOL", "tf": "1h" }) }
+    fn bell(h: &Host) -> Vec<Value> { h.notes(None)["list"].as_array().unwrap().iter().filter(|n| n["kind"] == "cross").cloned().collect() }
+
+    #[test]
+    fn an_indicators_alert_is_kept_and_rings_once_for_a_bar_that_crossed() {
+        let (h, root) = host("cross");
+        let ask = |level: Value, on: bool| cross_alert(&h, &json!({ "market": sol(), "id": "rsi", "p": { "n": 14 }, "level": level, "dir": -1, "on": on })).unwrap();
+        let a = ask(json!(30), true);
+        assert_eq!((a["alert"]["text"].as_str(), a["alert"]["dir"].as_i64()), (Some("RSI 14 crosses below 30"), Some(-1)));
+        // the sheet opens on it, also when it asks for nothing in particular, and the usual level is back once it is off
+        let sheet = |q: Value| super::super::ind::call(&h, "run", &json!({ "market": sol(), "id": "rsi", "last": 50, "cross": q })).unwrap()["cross"].clone();
+        ask(json!(25), true);
+        let s = sheet(json!({}));
+        assert_eq!((s["level"].as_f64(), s["can_tell"].as_bool(), s["alert"]["level"].as_f64()), (Some(25.0), Some(true), Some(25.0)));
+        assert_eq!(crossing_list(&h)["alerts"].as_array().unwrap().len(), 1, "one per market, timeframe and indicator");
+        // set now, it does not ring for what is already past
+        ring(&h);
+        assert!(bell(&h).is_empty());
+        // ten days ago it was looked at last: the newest crossing since then rings, once
+        ask(json!(30), true);
+        let d = h.data(&serde_json::from_value(sol()).unwrap()).unwrap();
+        let mut list = crossings(&h);
+        list[0].seen = d.t[d.n - 1 - 40 * 24];
+        h.write(CROSSINGS, &list).unwrap();
+        let r = super::super::ind::compute(&d, &json!({ "id": "rsi", "p": { "n": 14 }, "cross": { "level": 30, "dir": -1 } }), 40 * 24).unwrap();
+        let i = r["cross"]["events"].as_array().unwrap().last().expect("the sample falls below 30 within its last 40 days").as_u64().unwrap() as usize + d.n - 40 * 24;
+        ring(&h);
+        ring(&h);
+        let b = bell(&h);
+        assert_eq!(b.len(), 1, "{b:?}");
+        assert_eq!(b[0]["title"], "SOL: RSI 14 crossed below 30");
+        assert!(b[0]["text"].as_str().unwrap().ends_with(&format!("closed at {}", d.c[i])), "{} {}", b[0]["text"], d.c[i]);
+        assert_eq!(b[0]["link"], "chart?venue=lighter&symbol=SOL&tf=1h");
+        assert_eq!(crossings(&h)[0].seen, d.t[d.n - 1]);
+        // taken off: nothing is left, and the sheet shows the usual level again
+        assert!(ask(Value::Null, false)["alert"].is_null() && crossings(&h).is_empty());
+        assert_eq!(sheet(json!({}))["level"].as_f64(), Some(30.0));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn one_drawn_on_the_price_has_no_level_and_one_that_redraws_has_no_alert() {
+        let (h, root) = host("price");
+        let a = cross_alert(&h, &json!({ "market": sol(), "id": "ema", "p": { "n": 15 }, "dir": 1, "on": true })).unwrap();
+        assert_eq!((a["alert"]["text"].as_str(), a["alert"]["level"].is_null()), (Some("the price crosses above Exponential average 15"), true));
+        // a timeframe without a file of its own is built from the hours, and its alert looks at those
+        let day = json!({ "venue": "lighter", "symbol": "SOL", "tf": "4h" });
+        assert!(cross_alert(&h, &json!({ "market": day, "id": "ema", "p": { "n": 15 }, "dir": 1, "on": true })).unwrap()["alert"]["text"].is_string());
+        assert_eq!(file_of(&h, &serde_json::from_value(day).unwrap()).unwrap().tf, "1h");
+        assert_eq!(cross_alert(&h, &json!({ "market": sol(), "id": "avwap", "on": true })).err().unwrap().code, "bad_request");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_bar_counts_once_it_is_over() {
+        let (h, root) = host("over");
+        let k: Key = serde_json::from_value(sol()).unwrap();
+        let d = h.data(&k).unwrap();
+        // the sample was written long after its last bar ended
+        assert_eq!(over(&h, &k, &d), Some(d.n - 1));
+        // the same file written in the middle of the last bar: that bar is not over
+        let path = walk(&root.join("data")).into_iter().find(|p| p.to_string_lossy().contains("1h")).expect("the bars file");
+        std::fs::File::options().write(true).open(&path).unwrap().set_modified(std::time::UNIX_EPOCH + Duration::from_millis(d.t[d.n - 1] as u64 + 1_800_000)).unwrap();
+        assert_eq!(over(&h, &k, &d), Some(d.n - 2));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    fn walk(p: &std::path::Path) -> Vec<std::path::PathBuf> {
+        std::fs::read_dir(p).into_iter().flatten().flatten().flat_map(|e| if e.path().is_dir() { walk(&e.path()) } else { vec![e.path()] }).collect()
+    }
+
+    #[test]
+    fn a_file_that_can_not_be_read_is_kept_and_said_once() {
+        let (h, root) = host("damaged");
+        std::fs::write(root.join("alerts.json"), b"[{\"venue\": \"ligh").unwrap();
+        assert!(alerts(&h).is_empty() && alerts(&h).is_empty());
+        let said: Vec<Value> = h.notes(None)["list"].as_array().unwrap().iter().filter(|n| n["kind"] == "file").cloned().collect();
+        assert_eq!(said.len(), 1);
+        assert_eq!(said[0]["title"], "Your alerts could not be read");
+        assert!(std::fs::read_dir(&root).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with("alerts.damaged-")));
+        // a file this version reads differently is left where it is: an older or newer Truefill may still want it
+        std::fs::write(root.join("alerts.json"), b"{\"later\": true}").unwrap();
+        assert!(alerts(&h).is_empty() && root.join("alerts.json").exists());
+        // the bell's own list: no line about itself, and no waiting for itself
+        std::fs::write(root.join("notifications.json"), b"not a list").unwrap();
+        h.emit("notify", json!({ "kind": "test", "title": "still rings" }));
+        assert_eq!(h.notes(None)["list"].as_array().unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

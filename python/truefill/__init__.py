@@ -2,6 +2,9 @@
 
 A bot decides when a bar has closed; its orders fill at the next open. Everything an indicator returns is "as of
 the last closed bar": ``ema(15).last``, ``rsi(14)[-2]``, ``macd(12, 26, 9).signal``.
+
+A maker bot (``Maker``) decides the quotes of paper market making instead: it is shown the order book when it may
+act, and answers the bid and ask quotes it wants resting.
 """
 
 from __future__ import annotations
@@ -10,7 +13,7 @@ import inspect as _inspect
 import re as _re
 
 from . import _core
-from ._core import Bar, Lines, Series, Session
+from ._core import Bar, Book, Lines, Quote, Series, Session
 
 __version__ = _core.__version__
 
@@ -230,6 +233,61 @@ class Bot(_WithParams):
             (self.buy if s > 0 else self.sell)(self.cash, stop=self.stop, take=self.take)
 
 
+class Maker(_WithParams):
+    """A maker bot: it decides the quotes of paper market making. Subclass it and write ``on_book``."""
+
+    market: str | None = None
+    #: How often the bot is asked, in milliseconds of the stream's time.
+    refresh_ms = 1000
+    #: Also ask the bot at a moment one of its quotes filled.
+    look_on_fill = True
+    #: Also ask the bot at a moment the best bid or ask price moved.
+    look_on_touch = True
+    _book = None
+
+    def on_book(self, book: Book):
+        """Write this: it is called when the bot may act, with the book as it is now. Return the quotes it wants resting, or None to leave them as they are.
+
+        A list of ``self.bid(price, coins)`` and ``self.ask(price, coins)``, any number a side up to 20. A quote
+        already resting at a price in the list keeps its place in the queue; every other quote is cancelled, and a
+        quote is sent for each new price. ``[]`` takes every quote off.
+        """
+        return None
+
+    def bid(self, price, coins) -> Quote:
+        """A quote that buys ``coins`` at ``price``, to put in the list ``on_book`` returns. Its price is rounded down onto the book's step."""
+        return Quote(1, float(price), float(coins))
+
+    def ask(self, price, coins) -> Quote:
+        """A quote that sells ``coins`` at ``price``. Its price is rounded up onto the book's step."""
+        return Quote(-1, float(price), float(coins))
+
+    @property
+    def held(self) -> float:
+        """Coins held now: above zero long, below zero short. It starts at 0."""
+        return self._book._held if self._book is not None else 0.0
+
+    @property
+    def cash(self) -> float:
+        """USD from every fill so far, after fees: it starts at 0, a buy takes from it and a sale adds to it."""
+        return self._book._cash if self._book is not None else 0.0
+
+    @property
+    def pnl(self) -> float:
+        """The profit so far in USD, what is held valued at the mid: ``self.cash + self.held * book.mid``."""
+        return self._book._pnl if self._book is not None else 0.0
+
+    @property
+    def fills(self) -> int:
+        """How many fills the bot's quotes have had."""
+        return self._book._fills if self._book is not None else 0
+
+    @property
+    def quotes(self) -> list:
+        """The bot's quotes working now, bids first: a list of ``Quote`` the venue may still fill."""
+        return self._book._quotes if self._book is not None else []
+
+
 class Indicator(_WithParams):
     """An indicator of your own: write ``compute(self, price)`` and return a series (or several)."""
 
@@ -415,6 +473,6 @@ def most(*votes) -> int:
 from ._run import describe, draw, load, optimise, test  # noqa: E402
 from ._api import api, docs  # noqa: E402
 
-__all__ = ["Bot", "Param", "Indicator", "Series", "Lines", "Bar", "Session", "Cash", "Vote", "price", "cross_up", "cross_down",
+__all__ = ["Bot", "Param", "Indicator", "Maker", "Series", "Lines", "Bar", "Book", "Quote", "Session", "Cash", "Vote", "price", "cross_up", "cross_down",
            "direction", "above", "below", "at_least", "at_most", "busy", "agree", "most", "test", "optimise", "describe", "draw", "load",
            "api", "docs", "INDICATORS"] + [x["py"] for x in INDICATORS]

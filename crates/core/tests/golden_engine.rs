@@ -72,3 +72,22 @@ fn the_optimise_grid_matches() {
         assert!(close(u.net, row[4].as_f64().unwrap()) && u.n as u64 == row[5].as_u64().unwrap(), "{f}/{s} unseen: {} / {}", u.net, u.n);
     }
 }
+
+/// #733: MaCross on the sample, ended at each hour of three days. The figure used to leave out what came after the last whole
+/// day, so the same trades gave another Sharpe by the hour the test ended, and a trade of the last hours was not in it.
+#[test]
+fn the_last_part_of_a_day_counts_in_the_sharpe_ratio() {
+    let (d, fund) = sol();
+    let runs: Vec<Report> = (d.n - 240..=d.n).map(|e| macross(&d, &fund, 15, 140, None, 300, e)).collect();
+    let mut still = 0;
+    for w in runs.windows(2) {
+        let (a, b) = (&w[0], &w[1]);
+        let moved = (b.eq[b.eq.len() - 1] / a.eq[a.eq.len() - 1] - 1.0).abs();
+        // one more hour moves it by what the account did in that hour, whatever the hour of the day
+        assert!((b.sharpe - a.sharpe).abs() < 0.004 + 30.0 * moved, "{} to {}: {:.4} to {:.4}, the account moved {:.4}", a.i1, b.i1, a.sharpe, b.sharpe, moved);
+        if moved == 0.0 { still += 1; assert!((b.sharpe - a.sharpe).abs() < 0.004); }
+        // what is written beside the curve is where it ends
+        assert!(close(a.eq[a.eq.len() - 1], a.cap + a.net), "the account ends at start + net: {} want {}", a.eq[a.eq.len() - 1], a.cap + a.net);
+    }
+    println!("{still} hours without a move; {:.4} .. {:.4}", runs[0].sharpe, runs[240].sharpe);
+}

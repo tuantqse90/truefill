@@ -5,6 +5,7 @@ is held to the library here. Run: .venv/bin/python python/tests/test_api.py
 """
 
 import inspect
+import json
 import os
 import re
 import sys
@@ -38,19 +39,19 @@ a, s = tf.api(), sol()
 names = {e["name"]: e for e in a["names"]}
 
 # 1. nothing a bot may import is left out, and everything said has a description
-outside = {"Series", "Lines", "Bar", "Session", "Cash", "Vote", "test", "optimise", "describe", "draw", "load", "api", "docs", "INDICATORS"}
+outside = {"Series", "Lines", "Bar", "Book", "Quote", "Session", "Cash", "Vote", "test", "optimise", "describe", "draw", "load", "api", "docs", "INDICATORS"}
 missing = [n for n in tf.__all__ if n not in names and n not in outside]
 check("every name a bot may import is described", not missing and len(names) == len(a["names"]), str(missing))
 bare = [e["name"] for e in a["names"] if not e["doc"] or not e["sig"]]
 check("every name has a description and says how it is called", not bare, str(bare))
-kinds = {"Bot": tf.Bot, "Bar": tf.Bar, "Series": tf.Series, "Lines": tf.Lines, "Cash": tf.Cash, "Indicator": tf.Indicator}
+kinds = {"Bot": tf.Bot, "Bar": tf.Bar, "Series": tf.Series, "Lines": tf.Lines, "Cash": tf.Cash, "Indicator": tf.Indicator, "Maker": tf.Maker, "Book": tf.Book, "Quote": tf.Quote}
 gaps = []
 for t, cls in kinds.items():
     told = {m["name"] for m in a["types"][t]["members"]}
     real = {n for n in dir(cls) if not n.startswith("_") and (t != "Cash" or n not in dir(float))}
     gaps += [f"{t}.{n} is not described" for n in sorted(real - told)] + [f"{t}.{n} does not exist" for n in sorted(told - real)]
     gaps += [f"{t}.{m['name']} has no description" for m in a["types"][t]["members"] if not m["doc"]]
-check("every member of a bot, a bar, a series and lines is described", not gaps, "; ".join(gaps))
+check("every member of a bot, a bar, a series, lines and a maker bot is described", not gaps, "; ".join(gaps))
 
 # 2. what an indicator is said to give back is what it gives on real bars
 s.seek(s.bars)
@@ -211,7 +212,7 @@ finally:
 
 # 5. every whole bot in the guide runs and trades; the snippets run inside a bot
 bots = [b["code"] for sec in a["guide"] for b in sec["blocks"] if b.get("run")]
-snips = [b["code"] for sec in a["guide"] for b in sec["blocks"] if "code" in b and not b.get("run")]
+snips = [b["code"] for sec in a["guide"] for b in sec["blocks"] if "code" in b and not b.get("run") and not b.get("maker")]
 check("the guide has whole bots and snippets", len(bots) >= 3 and len(snips) >= 2)
 with tempfile.TemporaryDirectory() as d:
     for k, code in enumerate(bots):
@@ -298,6 +299,112 @@ class Facts(Bot):
     said = [x for sec in tf.api()["guide"] for b in sec["blocks"] for x in b.get("list", []) if "can not take the name" in x][0]
     refused = [n for n in ("cash", "equity", "position", "entry", "bars_held", "bar_minutes", "funding", "buy", "sell", "close", "log", "signal", "on_bar") if no(n)]
     check("the names a Param may not take are the ones the guide lists", len(refused) == 13 and all(f"`{n}`" in said for n in refused) and made("stop", tf.Param("2%")) and made("take", tf.Param("4%")), str(refused))
+
+# 5b. every maker bot of the guide quotes and fills on a made-up book, the same whether the events come whole or in pieces
+
+
+def made_up_book(moments=6000, seed=3):
+    """A book a tick apart around a walking mid, with trades that take the touch and now and then a few levels: events as
+    `_core.Quoting.push_events` takes them."""
+    import random
+    rnd, t0, mid, ev, book = random.Random(seed), 1_800_000_000_000, 10_000, [], {}
+    for n in range(moments):
+        t = t0 + n * 100 + rnd.randrange(40)
+        mid += rnd.choice((1, -1, 0, 0, 1, -1, 3 if n % 2 else 0))
+        now = {}
+        for k in range(1, 21):
+            now[(1, mid - k)] = 5.0 + (mid - k) % 13
+            now[(-1, mid + k)] = 4.0 + (mid + k) % 11
+        if n and rnd.randrange(3) == 0:
+            side = rnd.choice((1, -1))
+            prices = sorted((p for (sd, p) in book if sd == -side), reverse=side < 0)
+            deep = 1 + (rnd.randrange(8) == 0) * rnd.randrange(1, 5)
+            for p in prices[:deep]:
+                ev.append(("trade", t, p / 100, book[(-side, p)] if p != prices[deep - 1] else 1.0 + rnd.randrange(6), side))
+        if n == 0:
+            ev.append(("book", t, [(p / 100, q) for (sd, p), q in sorted(now.items(), reverse=True) if sd == 1], [(p / 100, q) for (sd, p), q in sorted(now.items()) if sd == -1]))
+        else:
+            ev += [("level", t, sd, p / 100, 0.0) for (sd, p) in book if (sd, p) not in now]
+            ev += [("level", t, sd, p / 100, q) for (sd, p), q in now.items() if book.get((sd, p)) != q]
+        book = now
+    return ev
+
+
+def quoted(bot, ev, chunk=None):
+    cfg = {"rule": {"spread": {"ticks": 1}, "size": {"coins": 1}, "refresh_ms": 1000, "max_inv": 0, "skew_bps": 0, "sides": "both"},
+           "submit_ms": 50, "cancel_ms": 50, "maker_fee": 0.0, "taker_fee": 0.0002, "gap_ms": 5000, "tick": None}
+    q = tf._core.Quoting(json.dumps(cfg), None, bot)
+    step = chunk or len(ev)
+    for i in range(0, len(ev), step):
+        q.push_events(ev[i:i + step])
+    q.finish()
+    return q.answer()
+
+
+makers = [b["code"] for sec in a["guide"] for b in sec["blocks"] if b.get("maker")]
+check("the guide has whole maker bots", len(makers) >= 2)
+ev = made_up_book()
+with tempfile.TemporaryDirectory() as d:
+    for k, code in enumerate(makers):
+        p = os.path.join(d, f"maker{k}.py")
+        open(p, "w").write(code)
+        try:
+            cls = next(c for c in vars(tf.load(p)).values() if isinstance(c, type) and issubclass(c, tf.Maker) and c is not tf.Maker)
+            whole = quoted(cls(), ev)
+            r = json.loads(whole)
+            same = all(quoted(cls(), ev, chunk) == whole for chunk in (1, 77, 1000))
+            check(f"guide maker bot {cls.__name__} quotes and fills, the same however the events come", r["fills_n"] >= 20 and r["looks"] >= 100 and same,
+                  f'{r["looks"]} looks, {r["fills_n"]} fills, {r["orders"]} quotes sent, pnl {r["pnl"]:.2f}, same: {same}')
+        except Exception as e:  # noqa: BLE001
+            check(f"guide maker bot {k} runs", False, f"{type(e).__name__}: {e}")
+    # what the guide says a maker bot is shown and may answer, measured
+    seen = {"why": set(), "held": [], "quotes": [], "kept": 0, "after": []}
+
+    class Watch(tf.Maker):
+        refresh_ms = 300
+
+        def on_book(self, book):
+            seen["why"].add(book.why)
+            seen["held"].append((self.held, self.cash, self.fills))
+            seen["quotes"].append([(q.side, q.price, q.resting) for q in self.quotes])
+            if seen.get("left") is not None and book.why != "fill":
+                seen["after"].append(seen["left"] == seen["quotes"][-1])
+            seen["left"] = None
+            if book.bids(3) != book.bids(50)[:3] or book.bid != book.bids(1)[0][0] or abs(book.mid - (book.bid + book.ask) / 2) > 1e-12:
+                raise AssertionError("the book's levels disagree")
+            want = [self.bid(book.bid, 1), self.ask(book.ask + 0.004, 2)]
+            if len(self.quotes) == 2 and all(q.resting for q in self.quotes) and abs(self.quotes[0].price - book.bid) < 0.005 and abs(self.quotes[1].price - book.ask - 0.01) < 0.005:
+                seen["kept"] += 1
+                seen["left"] = seen["quotes"][-1]
+                return None
+            return want
+
+    r = json.loads(quoted(Watch(), ev))
+    check("a maker bot is asked for fills, touch moves and time", seen["why"] == {"fill", "touch", "time"}, str(seen["why"]))
+    q1 = [x for x in seen["quotes"] if len(x) == 2]
+    check("an ask's price is rounded up onto the step and a bid sits at the price asked", q1 and all(x[0][0] == 1 and x[1][0] == -1 and round(x[1][1] * 100, 6) == int(round(x[1][1] * 100, 6)) for x in q1), str(q1[:2]))
+    h = seen["held"]
+    moved = all((a2 != a1 or c2 != c1) == (f2 > f1) for (a1, c1, f1), (a2, c2, f2) in zip(h, h[1:]))
+    check("held, cash and fills move with the fills", moved and r["fills_n"] >= 10 and h[-1][2] <= r["fills_n"] and any(x[0] != 0 for x in h), f'{r["fills_n"]} fills, last seen {h[-1]}')
+    check("None leaves resting quotes where they are", seen["kept"] > 20 and len(seen["after"]) > 20 and all(seen["after"]), f'{seen["kept"]} left, {sum(seen["after"])} of {len(seen["after"])} found as they were')
+
+    class Wrong(tf.Maker):
+        def on_book(self, book):
+            return [self.bid(book.bid, -1)]
+    ok, said = raises(lambda: quoted(Wrong(), ev), ValueError, "size must be a number of coins above 0")
+    check("a quote of a wrong size is refused in words", ok, said)
+
+    class Many(tf.Maker):
+        def on_book(self, book):
+            return [self.bid(book.bid - i * book.tick, 1) for i in range(21)]
+    ok, said = raises(lambda: quoted(Many(), ev), ValueError, "at most 20 quotes a side")
+    check("more than 20 quotes a side is refused in words", ok, said)
+
+    class Broken(tf.Maker):
+        def on_book(self, book):
+            return 1 / 0
+    ok, said = raises(lambda: quoted(Broken(), ev), ZeroDivisionError, "division by zero")
+    check("a mistake in on_book comes back as itself", ok, said)
 
 # 6. names in `code` marks of the guide exist
 words = set()

@@ -15,22 +15,30 @@ type Props = {
   /** Draw more on top (trades, levels). Gets the layout of the panes. */
   over?: (g: CanvasRenderingContext2D, out: StackOut, view: View) => void;
   onPick?: (i: number, price: number) => void;
+  /** How many pixels at the top the words over the chart take. Asked after every paint, since their rows depend on what they say. */
+  words?: () => number;
   children?: ReactNode;
 };
 
-export function StackChart({ bars, items, start, resetKey, opts, style, onPaint, over, onPick, children }: Props) {
+export function StackChart({ bars, items, start, resetKey, opts, style, onPaint, over, onPick, words, children }: Props) {
   const view = useRef<View>(start || { n: Math.min(190, Math.max(30, bars.n)), to: bars.n + 8 });
-  const s = useRef<SurfaceHandle>(null), hov = useRef<[number, number] | null>(null), drag = useRef<[number, number, boolean] | null>(null), G = useRef<StackOut | null>(null);
+  const s = useRef<SurfaceHandle>(null), hov = useRef<[number, number] | null>(null), drag = useRef<[number, number, boolean] | null>(null), G = useRef<StackOut | null>(null), top = useRef(0);
   const [, bump] = useState(0);
   useEffect(() => { view.current = start || { n: Math.min(190, Math.max(30, bars.n)), to: bars.n + 8 }; s.current?.paint();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [resetKey, bars.n]);
   const paint = (g: CanvasRenderingContext2D, w: number, h: number) => {
     if (!bars.n) return;
-    const v = view.current, out = stack(g, w, h, bars, items, [v.to - v.n, v.to], { ...opts, hov: hov.current });
-    G.current = out;
-    over?.(g, out, v);
-    onPaint?.(out, out.i ?? bars.n - 1);
+    const v = view.current;
+    const draw = () => {
+      const out = stack(g, w, h, bars, items, [v.to - v.n, v.to], { ...opts, top: top.current, hov: hov.current });
+      G.current = out;
+      over?.(g, out, v);
+      onPaint?.(out, out.i ?? bars.n - 1);
+    };
+    draw();
+    const t = words?.() ?? 0;
+    if (t !== top.current) { top.current = t; draw(); }
   };
   const again = () => s.current?.paint();
   return (

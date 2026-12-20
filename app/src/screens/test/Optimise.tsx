@@ -9,7 +9,7 @@ import { clamp, dtime, money } from '../../fmt';
 import { Screen } from '../../router';
 import { follow, Job, rpc, RpcError } from '../../rpc';
 import { alpha, FONT, P } from '../../theme';
-import { B2, Card, Grow, Icon, Panel, Pills } from '../../ui';
+import { B2, Card, Grow, Icon, Named, Panel, Pills } from '../../ui';
 import { BotError, BotTrouble, Brief, calm, daysText, marketName, Num, numText, pairText, paramName, Problem, Say, writeNumbers } from './common';
 
 type Row = { params: Record<string, number>; search: Brief; unseen: Brief | null };
@@ -294,7 +294,7 @@ const Optimise: Screen = ({ params }) => {
             </div>
             <div style={{ position: 'absolute', left: 18, right: 14, bottom: 12, display: 'flex', alignItems: 'center', gap: 12, fontSize: 12.5, color: 'var(--mid)', pointerEvents: 'none' }}>
               <span>Height is profit per day. Drag to turn, click to pick.</span><Grow />
-              <span style={{ whiteSpace: 'nowrap' }}>{marketName(res.market)}, {dtime(res.t)}</span>
+              <Named s={res.market.symbol}>{marketName(res.market)}, {dtime(res.t)}</Named>
               <span style={{ pointerEvents: 'auto' }}><B2 icon="search" onClick={() => { setForm(true); setNote(null); }}>Search again</B2></span>
             </div>
           </div>

@@ -8,7 +8,7 @@ import { dtime } from '../../fmt';
 import { go, Params } from '../../router';
 import { Market, rpc, useRpc } from '../../rpc';
 import { FONT, P } from '../../theme';
-import { B2, Card, Pills } from '../../ui';
+import { B2, Card, Named, Pills, tidy } from '../../ui';
 import { openMarket } from '../chart/open';
 import { marks, px, Screen, Trouble } from './parts';
 
@@ -104,7 +104,7 @@ export default function Vote({ query }: { params: Params; query: URLSearchParams
     <Screen on="vote" right={tabs}>
       <div style={{ flex: 1, minHeight: 0, display: 'grid', gridTemplateColumns: '372px minmax(0,1fr) 396px', gridTemplateRows: 'minmax(0,1fr) 380px', gap: 8 }}>
         <div style={{ borderRadius: 12, background: u === w ? 'var(--ln)' : dn ? 'var(--dn)' : 'var(--up)', color: u === w ? 'var(--ink)' : 'var(--inkon)', padding: '16px 20px', display: 'flex', flexDirection: 'column', justifyContent: 'space-between', minHeight: 0, overflow: 'hidden' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 15, fontWeight: 600 }}><span>{hov === null ? 'Now' : dtime(a.t[i])}</span><span>{m.symbol} {px(a.c[i])}</span></div>
+          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 15, fontWeight: 600 }}><span>{hov === null ? 'Now' : dtime(a.t[i])}</span><Named s={m.symbol} z={16}>{tidy(m.symbol)} {px(a.c[i])}</Named></div>
           <div>
             <div style={{ display: 'flex', alignItems: 'baseline', gap: 12 }}>
               <span style={{ fontSize: 104, lineHeight: 0.86, fontWeight: 650, letterSpacing: '-.065em' }}>{Math.max(u, w)}</span>
@@ -142,7 +142,7 @@ export default function Vote({ query }: { params: Params; query: URLSearchParams
         <Card>
           <div style={{ padding: '14px 18px 4px' }}>
             <div style={{ fontSize: 19, lineHeight: 1.2, fontWeight: 650, letterSpacing: '-.025em' }}>Agreement is not a forecast</div>
-            <div style={{ fontSize: 13.5, lineHeight: 1.4, color: 'var(--mid)', marginTop: 5 }}>How often {m.symbol} was higher {later}, by how many said up. {Math.round(a.days)} days.</div>
+            <div style={{ fontSize: 13.5, lineHeight: 1.4, color: 'var(--mid)', marginTop: 5 }}>How often {tidy(m.symbol)} was higher {later}, by how many said up on H1 bars. {Math.round(a.days)} days.</div>
           </div>
           <div style={{ flex: 1, minHeight: 0, padding: '0 14px 8px' }}><Surface paint={follow} label={`Share of hours with a higher price ${later}, for each tenth of the vote`} /></div>
           <div style={{ padding: '0 18px 12px', fontSize: 12, color: 'var(--mid)' }}>Percent of indicators saying up</div>

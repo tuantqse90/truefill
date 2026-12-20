@@ -4,7 +4,7 @@ import { useApp } from '../../app';
 import { ago, money, price } from '../../fmt';
 import { go } from '../../router';
 import { Market, rpc, useRpc } from '../../rpc';
-import { Coin, Icon, IconName, useDebounced } from '../../ui';
+import { Coin, Icon, IconName, tidy, useDebounced } from '../../ui';
 import { IC } from '../../ui/icons';
 import { openMarket } from './open';
 
@@ -56,7 +56,7 @@ function Search({ onClose }: { onClose: () => void }) {
                 return (
                   <button key={g.group + me} type="button" onClick={() => void act(h)} onPointerMove={() => { if (at !== me) setAt(me); }} style={{ display: 'flex', alignItems: 'center', gap: 12, height: 46, width: 'calc(100% - 16px)', padding: '0 14px', margin: '0 8px', border: 0, borderRadius: 9, background: on ? 'var(--sel)' : 'transparent', color: 'var(--ink)', fontSize: 15, textAlign: 'left', boxSizing: 'border-box' }}>
                     {h.kind === 'market' ? <Coin s={h.symbol || h.title} z={26} /> : tile((h.kind === 'bot' ? 'bot' : h.kind === 'ind' ? 'ind' : h.icon && h.icon in IC ? h.icon : 'fwd') as IconName)}
-                    <span style={{ fontWeight: 600, whiteSpace: 'nowrap' }}>{h.title}</span>
+                    <span style={{ fontWeight: 600, whiteSpace: 'nowrap' }}>{h.kind === 'market' ? tidy(h.title) : h.title}</span>
                     <span style={{ color: h.error ? 'var(--dn)' : 'var(--mid)', fontSize: 13.5, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{h.sub}{h.kind === 'market' && h.held ? ', on this Mac' : ''}</span>
                     <span style={{ flex: 1 }} />
                     {h.value === null || h.value === undefined ? null : h.kind === 'bot' ? <span style={{ fontSize: 14, fontWeight: 650, color: h.value >= 0 ? 'var(--up)' : 'var(--dn)' }}>{money(h.value, 0)}</span> : <span style={{ fontSize: 14 }}>{price(h.value)}</span>}
@@ -95,7 +95,7 @@ function Notifications({ onClose }: { onClose: () => void }) {
           {list.map((n) => (
             <button key={n.id} type="button" onClick={() => { void read(n.id); if (n.link) { onClose(); go(n.link); } }} style={{ display: 'grid', gridTemplateColumns: '34px minmax(0,1fr) 10px', gap: 12, alignItems: 'center', minHeight: 62, width: '100%', padding: '6px 16px', border: 0, borderTop: '1px solid var(--grid)', background: 'transparent', color: 'var(--ink)', textAlign: 'left', boxSizing: 'border-box' }}>
               {icon(n)}
-              <span style={{ minWidth: 0 }}><span style={{ display: 'block', fontSize: 14, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{n.title}</span><span style={{ fontSize: 12.5, color: 'var(--low)' }}>{n.text ? `${n.text}, ` : ''}{ago(n.t)}</span></span>
+              <span style={{ minWidth: 0 }}><span title={n.title} style={{ display: '-webkit-box', WebkitBoxOrient: 'vertical', WebkitLineClamp: 2, fontSize: 14, lineHeight: 1.3, fontWeight: 600, overflow: 'hidden' }}>{n.title}</span><span style={{ fontSize: 12.5, color: 'var(--low)' }}>{n.text ? `${n.text}, ` : ''}{ago(n.t)}</span></span>
               {n.read ? <span /> : <span aria-label="Not read" style={{ width: 9, height: 9, borderRadius: '50%', background: 'var(--yel)' }} />}
             </button>
           ))}

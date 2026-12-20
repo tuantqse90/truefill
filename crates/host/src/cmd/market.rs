@@ -71,6 +71,11 @@ const SAMPLE_VERSION: &str = "2";
 pub fn seed(h: &Arc<Host>) {
     // a folder written before the funding rule changed: its Lighter payments move to the bar that paid them
     let _ = h.store.refile_hour_stamps();
+    for d in h.store.mend() {
+        let name = format!("{} {}, {}", d.symbol, d.tf, venue_name(&d.venue));
+        let text = if d.kept == 0 { "Download it again on Data.".to_string() } else { format!("The first {} candles are still here. Update it on Data to get the other {} again.", d.kept, d.lost) };
+        h.emit("notify", json!({ "kind": "file", "tone": "dn", "icon": "warn", "title": format!("A candle file could not be read: {name}"), "text": text, "link": "data" }));
+    }
     let mark = h.path("data/.seeded");
     let had = std::fs::read_to_string(&mark).ok();
     let held = h.store.held();
@@ -206,11 +211,19 @@ fn list(h: &Host, a: &Value) -> Res {
     list_from(h, a, v.as_ref())
 }
 
+/// How long a venue that did not answer is taken as away when its market list is asked for.
+const AWAY_MS: i64 = 60_000;
+
 fn list_from(h: &Host, a: &Value, v: &dyn data::Venue) -> Res {
     let id = v.id();
     let kept = h.store.markets(id);
     let stale = kept.as_ref().map(|(t, _)| now_ms() - t > (num_or(a, "max_age", 300.0) * 1000.0) as i64).unwrap_or(true);
-    let (t, list, fresh, problem) = if flag(a, "refresh") || stale {
+    // a venue that did not answer a moment ago is not waited for again (a dead line takes half a minute to say so):
+    // the list kept here is the answer, with the reason, or the reason alone. "Try again" (`refresh`) asks
+    let away = lock(&h.state::<Health>().0).iter().find(|x| x.0 == id && x.1 == "offline" && now_ms() - x.2 < AWAY_MS).map(|x| x.3.clone());
+    let (t, list, fresh, problem) = if let (Some(why), false) = (away, flag(a, "refresh")) {
+        match kept { Some((t, m)) => (t, m, false, Some(Fail::new("offline", why))), None => return Err(Fail::new("offline", why)) }
+    } else if flag(a, "refresh") || stale {
         let asked = match data::banned_until(id) { Some(until_ms) => Err(data::Error::Banned { venue: id.into(), until_ms }), None => v.markets() };
         match heard(h, id, asked) {
             Ok(m) => { h.store.save_markets(id, &m); (now_ms(), m, true, None) }
@@ -397,6 +410,12 @@ fn asked(h: &Host, a: &Value) -> Result<(String, Vec<Item>, i64), Fail> {
     Ok((venue, keys.into_iter().map(|key| Item { key, span: Some((from, to)) }).collect(), now))
 }
 
+/// Bytes free on the disk of the data folder. None where `df` is not there to ask (Windows).
+fn room(root: &std::path::Path) -> Option<u64> {
+    let o = std::process::Command::new("df").arg("-Pk").arg(root).output().ok().filter(|o| o.status.success())?;
+    String::from_utf8_lossy(&o.stdout).lines().nth(1)?.split_whitespace().nth(3)?.parse::<u64>().ok().map(|kb| kb * 1024)
+}
+
 /// What a download would fetch, before it is started: per market and timeframe the stretch, the bars (and how many
 /// are on this Mac already), and in total the calls, the seconds and the bytes. `cut` lists the timeframes the venue
 /// serves less of than was asked for, with how far back it does go. `open_ended` says the figures are the most there
@@ -419,7 +438,7 @@ fn plan(h: &Host, a: &Value) -> Res {
     Ok(json!({ "venue": venue, "venue_name": v.name(), "items": rows, "markets": symbols.len(),
         "bars": ests.iter().map(|e| e.bars).sum::<usize>(), "held": ests.iter().map(|e| e.held).sum::<usize>(), "bars_new": ests.iter().map(|e| e.new).sum::<usize>(),
         "requests": ests.iter().map(|e| e.req_c + e.req_f).sum::<f64>(), "seconds": seconds(&venue, &ests), "bytes": ests.iter().map(|e| e.bytes).sum::<u64>(),
-        "cut": cut, "open_ended": flag(a, "all"), "banned_until": data::banned_until(&venue) }))
+        "cut": cut, "open_ended": flag(a, "all"), "banned_until": data::banned_until(&venue), "free": room(&h.cfg.root) }))
 }
 
 // ---- one download at a time on a venue ----------------------------------------------------------------------------
@@ -593,6 +612,7 @@ fn work(h: &Arc<Host>, run: &Run, turn: Turn, items: Vec<Item>, mut board: Board
             board.at = i;
             board.rows[i].state = "running";
             run.progress(board.json());
+            let had = h.store.info(&it.key.venue, &it.key.symbol, &it.key.tf).map(|x| x.bars).unwrap_or(0);
             let r = {
                 let mut say = |p: data::Progress| { board.tick(i, p); run.progress(board.json()); };
                 match it.span {
@@ -613,6 +633,9 @@ fn work(h: &Arc<Host>, run: &Run, turn: Turn, items: Vec<Item>, mut board: Board
                     let f = fail_of(e);
                     lock(&trouble.0).insert(it.key.id(), (f.clone(), now_ms()));
                     (board.rows[i].state, board.rows[i].error) = ("failed", Some(f.clone()));
+                    // its first pages are on this Mac: a full disk once said 0 over 3,000 bars
+                    let now_here = h.store.info(&it.key.venue, &it.key.symbol, &it.key.tf).map(|x| x.bars).unwrap_or(0);
+                    board.rows[i].bars_new = now_here.saturating_sub(had);
                     if stops_all(&f) { fatal = Some(f); }
                 }
             }
@@ -728,7 +751,10 @@ fn job_of(jobs: &[Value], k: &Key) -> Option<Value> {
 
 fn busy(h: &Host, k: &Key) -> bool { job_of(&live_jobs(h), k).is_some() }
 
-fn not_here(k: &Key) -> Fail { missing(format!("{} {} on {} is not on this Mac yet", k.symbol, k.tf, venue_name(&k.venue))) }
+/// How much of a market a running download has brought in (0 to 1), when one holds it.
+pub(super) fn arriving(h: &Host, k: &Key) -> Option<f64> { job_of(&live_jobs(h), k).map(|j| j["share"].as_f64().unwrap_or(0.0)) }
+
+pub fn not_here(k: &Key) -> Fail { missing(format!("{} {} on {} is not on this Mac yet", k.symbol, k.tf, venue_name(&k.venue))) }
 
 // ---- gaps -----------------------------------------------------------------------------------------------------
 
@@ -786,7 +812,7 @@ fn names(h: &Host, venue: &str) -> HashMap<String, String> {
     h.store.markets(venue).map(|(_, l)| l.into_iter().map(|m| (m.symbol, m.name)).collect()).unwrap_or_default()
 }
 
-const MON: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+pub const MON: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 /// The month a time is in, counted from year 0: `year * 12 + month - 1`.
 fn month_of(ms: i64) -> i64 {
@@ -950,6 +976,37 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         Host::open(Config { root, python: PathBuf::from("python3"), pythonpath: None }).unwrap()
     }
+    #[test]
+    fn a_damaged_candle_file_is_kept_aside_and_said_once() {
+        let h = host("mend");
+        let file = h.store.root().join("markets/lighter/SOL/1h.bars");
+        let whole = std::fs::read(&file).unwrap();
+        let n = whole.len() / 48;
+        let files = |x: &str| h.notes(None)["list"].as_array().unwrap().iter().filter(|v| v["kind"] == "file").map(|v| v[x].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        seed(&h);
+        assert!(files("title").is_empty(), "a good file is left alone");
+        // a fault in the middle: the candles before it stay, the rest comes again with the next update
+        let mut bad = whole.clone();
+        bad[100 * 48..100 * 48 + 4096].fill(0);
+        std::fs::write(&file, &bad).unwrap();
+        seed(&h);
+        seed(&h);
+        assert_eq!(files("title"), ["A candle file could not be read: SOL 1h, Lighter"]);
+        assert_eq!(files("text"), [format!("The first 100 candles are still here. Update it on Data to get the other {} again.", n - 100)]);
+        assert_eq!((h.data(&sol_key()).unwrap().n, std::fs::read(&file).unwrap().len()), (100, 100 * 48));
+        let aside = std::fs::read_dir(file.parent().unwrap()).unwrap().flatten().find(|e| e.file_name().to_string_lossy().starts_with("1h.bars.damaged-")).expect("the file as it was");
+        assert_eq!(std::fs::read(aside.path()).unwrap(), bad);
+        // nothing of it can be read: the market is gone from the list, and the bell says what to do
+        std::fs::write(&file, vec![0xffu8; 4800]).unwrap();
+        seed(&h);
+        assert!(!file.exists() && files("text").iter().any(|t| t == "Download it again on Data."));
+        // a write that stopped inside one candle loses nothing a person would miss
+        std::fs::write(&file, &whole[..whole.len() - 7]).unwrap();
+        seed(&h);
+        assert_eq!((files("title").len(), h.data(&sol_key()).unwrap().n), (2, n - 1));
+        done(&h);
+    }
+
     fn done(h: &Arc<Host>) { let _ = std::fs::remove_dir_all(&h.cfg.root); }
     fn sol() -> Value { json!({ "market": { "venue": "lighter", "symbol": "SOL", "tf": "1h" } }) }
     fn sol_key() -> Key { Key { venue: "lighter".into(), symbol: "SOL".into(), tf: "1h".into() } }
@@ -991,6 +1048,24 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         panic!("the job did not end");
+    }
+
+    /// A dead line takes half a minute to say so: the page that asks next is not made to wait for it again.
+    #[test]
+    fn a_venue_found_away_a_moment_ago_is_answered_from_the_list_kept_here() {
+        let h = host("away");
+        let sol = data::Market { venue: "lighter".into(), symbol: "SOL".into(), name: "SOL".into(), price: 57.0, change_24h: 0.0, volume_24h: 1e6, funding: 0.0, open_interest: 1e6, taker_fee: 0.0003, price_decimals: 3, size_decimals: 2 };
+        note(&h, "lighter", "offline", "No answer from the network".into());
+        // nothing kept yet: the reason at once
+        let e = list_from(&h, &json!({ "venue": "lighter" }), &Fake::new()).unwrap_err();
+        assert_eq!((e.code, e.message.as_str()), ("offline", "No answer from the network"));
+        h.store.save_markets("lighter", &[sol]);
+        // this venue would answer (with no market at all), and is not asked
+        let l = list_from(&h, &json!({ "venue": "lighter", "max_age": 0 }), &Fake::new()).unwrap();
+        assert_eq!((l["fresh"].as_bool(), l["problem"]["code"].as_str(), l["why"].as_str(), l["markets"][0]["symbol"].as_str()), (Some(false), Some("offline"), Some("No answer from the network"), Some("SOL")));
+        // "Try again" asks, and from then on it is there
+        let l = list_from(&h, &json!({ "venue": "lighter", "refresh": true }), &Fake::new()).unwrap();
+        assert_eq!((l["fresh"].as_bool(), l["problem"].is_null(), venues(&h)[0]["state"].as_str()), (Some(true), true, Some("ok")));
     }
 
     #[test]
@@ -1191,6 +1266,8 @@ mod tests {
         assert!((2184..=2185).contains(&bars) && new == bars - held && (new as i64 - since).abs() <= 1, "{p} ({since} h since the sample)");
         assert_eq!(p["cut"], json!([]));
         let p = plan(&h, &json!({ "venue": "lighter", "symbols": ["ETH"], "tfs": ["1h", "1m"], "all": true })).unwrap();
+        assert!(p["free"].as_u64().is_none_or(|b| b > 1 << 20), "{p}");
+        assert!(room(std::path::Path::new("/")).is_some() || cfg!(windows));
         assert_eq!((p["open_ended"].as_bool(), p["items"][0]["tf"].as_str(), p["items"][0]["from"].as_i64()), (Some(true), Some("1m"), Some(1_737_072_000_000)));
         let minutes = p["items"][0]["bars_new"].as_u64().unwrap();
         assert_eq!(p["items"][0]["bytes"].as_u64(), Some(minutes * 48 + minutes / 60 * 16), "48 bytes a bar, 16 an hour of funding");

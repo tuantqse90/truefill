@@ -23,6 +23,12 @@ export async function rpc<T = any>(cmd: string, args: Record<string, unknown> = 
   return a.result as T;
 }
 
+/** The app only: another Truefill at work on the same data, which this copy waits for (owner.rs). Null = none, or not yet told. */
+export async function otherOpen(): Promise<{ version: string | null } | null> {
+  const inv = tauri();
+  return inv ? await inv('other_open', {}) : null;
+}
+
 export type Market = { venue: string; symbol: string; tf: string };
 
 export type Loaded<T> = { data: T | null; error: RpcError | null; loading: boolean; reload: () => void };

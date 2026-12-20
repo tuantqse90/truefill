@@ -70,6 +70,15 @@ impl Key {
     pub fn file(&self) -> String { self.id().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect() }
 }
 
+/// One writer of the bars files in `cache/` at a time: the file, its mark and a second name for it belong together.
+#[derive(Default)]
+struct Sets(Mutex<()>);
+
+/// Bars written for one run ([`Host::pin`]): the file goes when this does.
+pub struct Pinned(PathBuf);
+impl Pinned { pub fn path(&self) -> String { self.0.display().to_string() } }
+impl Drop for Pinned { fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); } }
+
 pub struct Host {
     pub cfg: Config,
     pub store: Store,
@@ -105,8 +114,17 @@ impl Host {
             store: Store::open(cfg.root.join("data")), jobs: Jobs::default(), workers: Workers::new(&cfg), cfg,
             open: Mutex::new(HashMap::new()), events: Mutex::new((0, VecDeque::new())), states: Mutex::new(HashMap::new()), seq: AtomicU64::new(1), notes: Mutex::new(()),
         });
+        h.sweep();
         crate::cmd::seed(&h);
         Ok(h)
+    }
+
+    /// The files of a run the app was closed in: nothing else in `cache/` begins with `run-`, and none runs for a day.
+    fn sweep(&self) {
+        for e in std::fs::read_dir(self.path("cache")).into_iter().flatten().filter_map(|e| e.ok()).filter(|e| e.file_name().to_string_lossy().starts_with("run-")) {
+            let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|t| t.as_secs() > 86_400);
+            if old { let _ = if e.path().is_dir() { std::fs::remove_dir_all(e.path()) } else { std::fs::remove_file(e.path()) }; }
+        }
     }
 
     /// A folder or file under the app's own folder.
@@ -138,8 +156,8 @@ impl Host {
         // a longer timeframe built from a shorter one has no file of its own: its stamp is 0 and it is built again each time
         let stamp = self.store.stamp(&k.venue, &k.symbol, &k.tf);
         if let Some((s, sum, d)) = self.open.lock().unwrap().get(&k.id()) { if *s == stamp && stamp != 0 { return Ok((*sum, d.clone())); } }
-        let d = Arc::new(self.store.data(&k.venue, &k.symbol, &k.tf).map_err(|e| match e { truefill_data::Error::Io(_) => missing(format!("{} {} {} is not on this Mac yet", k.venue, k.symbol, k.tf)), e => e.into() })?);
-        if d.n == 0 { return Err(missing(format!("{} {} {} is not on this Mac yet", k.venue, k.symbol, k.tf))); }
+        let d = Arc::new(self.store.data(&k.venue, &k.symbol, &k.tf).map_err(|e| match e { truefill_data::Error::Io(_) => crate::cmd::market::not_here(k), e => e.into() })?);
+        if d.n == 0 { return Err(crate::cmd::market::not_here(k)); }
         let sum = sum_of(&d);
         self.open.lock().unwrap().insert(k.id(), (stamp, sum, d.clone()));
         Ok((sum, d))
@@ -152,19 +170,55 @@ impl Host {
     /// The market as a dataset file a bot's process can open. Written again when anything in it changed: a bar, a
     /// funding payment, a point of an extra series.
     pub fn dataset(&self, k: &Key) -> Result<PathBuf, Fail> {
+        let sets = self.state::<Sets>();
+        let _one = sets.0.lock().unwrap_or_else(|e| e.into_inner());
         let (sum, d) = self.loaded(k)?;
+        self.set_file(k, sum, &d)
+    }
+    /// The bars `d` as a file of its own for one run, whatever happens to the market while it runs: a run asks for bars
+    /// by number, and a page of older candles that arrives gives every bar another number. Gone with the answer.
+    pub fn pin(&self, k: &Key, d: &Arc<Data>) -> Result<Pinned, Fail> {
+        let p = self.path("cache").join(format!("run-{}.tfd", self.id()));
+        let sets = self.state::<Sets>();
+        let _one = sets.0.lock().unwrap_or_else(|e| e.into_inner());
+        // the market's file holds these very bars: a second name for it costs nothing, and a newer file takes the first name only
+        if let Some((sum, _)) = self.loaded(k).ok().filter(|(_, now)| Arc::ptr_eq(now, d)) {
+            if std::fs::hard_link(self.set_file(k, sum, d)?, &p).is_ok() { return Ok(Pinned(p)); }
+        }
+        let p = Pinned(p);
+        std::fs::write(&p.0, dataset::to_bytes(d, &json!({ "venue": k.venue, "symbol": k.symbol, "tf": k.tf })))?;
+        Ok(p)
+    }
+    fn set_file(&self, k: &Key, sum: u64, d: &Data) -> Result<PathBuf, Fail> {
         let p = self.path("cache").join(format!("{}.tfd", k.file()));
         let mark = format!("{}:{}:{}:{sum:x}", d.n, d.t.first().copied().unwrap_or(0), d.t.last().copied().unwrap_or(0));
         let side = p.with_extension("mark");
         if p.exists() && std::fs::read_to_string(&side).ok().as_deref() == Some(mark.as_str()) { return Ok(p); }
-        write_atomic(&p, &dataset::to_bytes(&d, &json!({ "venue": k.venue, "symbol": k.symbol, "tf": k.tf })))?;
+        write_atomic(&p, &dataset::to_bytes(d, &json!({ "venue": k.venue, "symbol": k.symbol, "tf": k.tf })))?;
         std::fs::write(&side, mark)?;
         Ok(p)
     }
 
     // ---- small files of the app's own
+    /// A file that is there and can not be read (a disk fault, a hand that edited it) is put aside under a name of its
+    /// own and the bell says so: the app goes on without it, and what was in it is still there to look at.
     pub fn read<T: DeserializeOwned>(&self, rel: &str) -> Option<T> {
-        serde_json::from_slice(&std::fs::read(self.path(rel)).ok()?).ok()
+        let p = self.path(rel);
+        let bytes = std::fs::read(&p).ok()?;
+        match serde_json::from_slice(&bytes) {
+            Ok(v) => Some(v),
+            // whole, but not what this version expects: another version's file stays where it is
+            Err(_) if serde_json::from_slice::<serde::de::IgnoredAny>(&bytes).is_ok() => None,
+            Err(_) => {
+                let kept = p.with_extension(format!("damaged-{}", now_ms()));
+                if std::fs::rename(&p, &kept).is_ok() && rel != NOTES {
+                    let name = kept.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    self.emit("notify", json!({ "kind": "file", "tone": "dn", "icon": "warn", "title": format!("{} could not be read", what_is(rel)),
+                        "text": format!("Truefill goes on without it. The file is kept as {name}"), "link": "settings" }));
+                }
+                None
+            }
+        }
     }
     pub fn write<T: Serialize>(&self, rel: &str, v: &T) -> Result<(), Fail> {
         let p = self.path(rel);
@@ -186,7 +240,7 @@ impl Host {
     }
     fn remember(&self, body: &Value) {
         let _g = self.notes.lock().unwrap();
-        let mut list = self.read::<Vec<Value>>("notifications.json").unwrap_or_default();
+        let mut list = self.read::<Vec<Value>>(NOTES).unwrap_or_default();
         let mut n = body.clone();
         if !n.is_object() { n = json!({ "title": body.as_str().unwrap_or("") }); }
         n["id"] = json!(self.id());
@@ -194,15 +248,15 @@ impl Host {
         n["read"] = json!(false);
         list.insert(0, n);
         list.truncate(200);
-        let _ = self.write("notifications.json", &list);
+        let _ = self.write(NOTES, &list);
     }
     /// The bell's list, newest first; `read` marks one (`id`) or all of them as read.
     pub fn notes(&self, read: Option<&Value>) -> Value {
         let _g = self.notes.lock().unwrap();
-        let mut list = self.read::<Vec<Value>>("notifications.json").unwrap_or_default();
+        let mut list = self.read::<Vec<Value>>(NOTES).unwrap_or_default();
         if let Some(r) = read {
             for n in list.iter_mut() { if r.is_null() || r == &Value::Bool(true) || n["id"] == *r { n["read"] = json!(true); } }
-            let _ = self.write("notifications.json", &list);
+            let _ = self.write(NOTES, &list);
         }
         let unread = list.iter().filter(|n| n["read"] == false).count();
         json!({ "list": list, "unread": unread })
@@ -222,6 +276,27 @@ fn b36(mut n: u64) -> String {
 
 /// Write to a temporary file beside the target, then rename: a crash never leaves half a file.
 /// The temporary name is this call's own, so two writers of one file never share it (the later rename wins).
+/// The bell's own list: nothing can ring for it while it is being read.
+const NOTES: &str = "notifications.json";
+
+/// A file of the app in a person's words.
+fn what_is(rel: &str) -> String {
+    match rel {
+        "settings.json" => "Your settings".into(),
+        "recording.json" => "The list of recordings".into(),
+        "alerts.json" | "crossings.json" => "Your alerts".into(),
+        "tests/index.json" => "The list of saved tests".into(),
+        "bots/.meta.json" => "The notes on your bots".into(),
+        "account.json" | "account.known.json" => "Your account on this Mac".into(),
+        r if r.starts_with("tests/") => "A saved test".into(),
+        r if r.starts_with("paper/") => "A paper bot".into(),
+        r if r.starts_with("quotes/") => "A market making run".into(),
+        r if r.starts_with("optimise/") => "An optimise run".into(),
+        r if r.starts_with("fills/") => "A true fill result".into(),
+        r => r.to_string(),
+    }
+}
+
 pub fn write_atomic(p: &Path, bytes: &[u8]) -> std::io::Result<()> {
     static CALL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let n = CALL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

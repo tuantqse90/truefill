@@ -21,7 +21,7 @@ fn call(h: &Arc<Host>, cmd: &str, args: Value) -> Value {
 fn the_library_describes_itself_to_the_screens() {
     let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("library-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
-    let python = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.venv/bin/python");
+    let python = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(if cfg!(windows) { "../../.venv/Scripts/python.exe" } else { "../../.venv/bin/python" });
     assert!(python.exists(), "the test asks the library: make the Python environment first (README.md, Build and run)");
     let h = Host::open(Config { root: root.clone(), python, pythonpath: None }).expect("the data folder can be made");
 

@@ -1,0 +1,111 @@
+# The Windows app, unsigned: Truefill_<version>_x64-setup.exe (NSIS), Python inside like the Mac app.
+#
+# Run it by hand (Actions, Windows, Run workflow) or push a tag v<x.y.z>. Every run installs what it built on the
+# runner and runs the app's --self-check (the starter bot with the app's own Python must give the golden figure),
+# then keeps the installer as the run's artifact. On a tag it also goes onto that tag's release: next to the Mac
+# images when the release is there, or in a new DRAFT release (installed apps never read a draft), so a release is
+# only seen once its Mac images are on it too.
+#
+# There is no signing certificate: Windows SmartScreen warns before the first start (More info, Run anyway).
+name: Windows
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Line endings as committed
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+
+      - uses: astral-sh/setup-uv@v7
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Python inside the app
+        run: ./scripts/bundle_python.ps1
+
+      - name: The window's packages
+        working-directory: app
+        run: bun install --frozen-lockfile
+
+      - name: The installer
+        working-directory: app
+        run: bunx tauri build --bundles nsis --config src-tauri/tauri.bundle.conf.json
+
+      - name: Install it and run the starter bot with the app's own Python
+        id: check
+        run: |
+          $setup = Get-ChildItem target/release/bundle/nsis -Filter '*_x64-setup.exe' | Select-Object -First 1
+          if (-not $setup) { throw 'no installer was built' }
+          '{0}  {1:N1} MB' -f $setup.Name, ($setup.Length / 1MB)
+          if ('${{ github.ref_type }}' -eq 'tag' -and $setup.Name -ne "Truefill_$('${{ github.ref_name }}'.TrimStart('v'))_x64-setup.exe") {
+            throw "the tag ${{ github.ref_name }} is not the version that was built ($($setup.Name))"
+          }
+          $dir = Join-Path $env:RUNNER_TEMP 'Truefill'
+          $p = Start-Process -FilePath $setup.FullName -ArgumentList '/S', "/D=$dir" -Wait -PassThru
+          if ($p.ExitCode) { throw "the installer answered $($p.ExitCode)" }
+          $exe = Get-ChildItem $dir -Filter '*.exe' | Where-Object { $_.Name -notlike 'uninstall*' } | Select-Object -First 1
+          if (-not (Test-Path (Join-Path $dir 'python/python.exe'))) { throw 'the installed app has no Python inside' }
+          $out = Join-Path $env:RUNNER_TEMP 'check.out'
+          $err = Join-Path $env:RUNNER_TEMP 'check.err'
+          $run = Start-Process -FilePath $exe.FullName -ArgumentList '--self-check' -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+          $null = $run.Handle
+          if (-not $run.WaitForExit(600000)) { $run.Kill(); throw 'the self-check did not end in 10 minutes' }
+          Get-Content $err -ErrorAction SilentlyContinue | Write-Host
+          $line = Get-Content $out -ErrorAction SilentlyContinue | Where-Object { $_ -like '{*' } | Select-Object -Last 1
+          "self-check ($($exe.Name), exit $($run.ExitCode)): $line"
+          if (-not $line) { throw 'the self-check said nothing' }
+          $r = $line | ConvertFrom-Json
+          if ($run.ExitCode -or -not $r.ok -or $r.trades -ne 118 -or [math]::Round([double]$r.net, 2) -ne 5066.73) {
+            throw 'not the golden figure (MaCross on the sample: +5066.73 in 118 trades)'
+          }
+          "setup=$($setup.FullName)" >> $env:GITHUB_OUTPUT
+          "name=$($setup.BaseName)" >> $env:GITHUB_OUTPUT
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.check.outputs.name }}
+          path: ${{ steps.check.outputs.setup }}
+          if-no-files-found: error
+          compression-level: 0
+
+      - name: Onto the tag's release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          SETUP: ${{ steps.check.outputs.setup }}
+        run: |
+          gh release view $env:TAG --repo $env:GITHUB_REPOSITORY *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $env:TAG $env:SETUP --clobber --repo $env:GITHUB_REPOSITORY
+          } else {
+            gh release create $env:TAG $env:SETUP --draft --verify-tag --title $env:TAG --repo $env:GITHUB_REPOSITORY `
+              --notes 'Windows installer built from this tag. Add the Mac images, then publish.'
+          }
+          if ($LASTEXITCODE) { throw 'the installer could not be put on the release' }

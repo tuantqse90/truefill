@@ -73,27 +73,14 @@ struct MarketList {
     markets: Vec<Market>,
 }
 
-/// Venues whose candles changed source, and the mark of the new one. Kuru's were Truefill's archive's (the token's
-/// price over every exchange of Monad) until 18 Dec 2026 and are Kuru's own since: a folder without the mark has its
-/// candles dropped once (they download again), its other files kept, then the mark is written.
-const RENEWED: [(&str, &str); 1] = [("kuru", "kuru-own-candles")];
-
-fn renew(root: &Path) {
-    for (venue, mark) in RENEWED {
-        let dir = root.join("markets").join(venue);
-        let file = dir.join(".source");
-        if !dir.is_dir() || fs::read_to_string(&file).is_ok_and(|s| s.trim() == mark) {
-            continue;
-        }
-        for market in fs::read_dir(&dir).into_iter().flatten().flatten() {
-            for f in fs::read_dir(market.path()).into_iter().flatten().flatten() {
-                if f.path().extension().is_some_and(|e| e == "bars") {
-                    let _ = fs::remove_file(f.path());
-                }
-            }
-        }
-        let _ = fs::write(&file, mark);
-    }
+/// A candle file [`Store::mend`] found damaged: how many bars are still there and how many could not be read.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Damaged {
+    pub venue: String,
+    pub symbol: String,
+    pub tf: String,
+    pub kept: usize,
+    pub lost: usize,
 }
 
 /// The data folder.
@@ -110,7 +97,6 @@ impl Store {
         let root = root.into();
         let _ = fs::create_dir_all(root.join("markets"));
         set_state_dir(&root);
-        renew(&root);
         Store { root }
     }
 
@@ -198,6 +184,32 @@ impl Store {
             for folder in names(&markets.join(&venue)) {
                 let Some(symbol) = dec_symbol(&folder) else { continue };
                 out.extend(TIMEFRAMES.iter().filter_map(|tf| self.info(&venue, &symbol, tf)));
+            }
+        }
+        out
+    }
+
+    /// Candle files of which a part can not be read (a disk fault, a copy that stopped halfway): the file as it was is
+    /// put aside as `<tf>.bars.damaged-<ms>`, the bars before the fault stay, and the next update brings the rest
+    /// again. Reads every file once, so it is for the start of the app. Answers what each one lost.
+    pub fn mend(&self) -> Vec<Damaged> {
+        let mut out = Vec::new();
+        let dirs = |p: &Path| -> Vec<PathBuf> { fs::read_dir(p).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect() };
+        for venue in dirs(&self.root.join("markets")) {
+            for market in dirs(&venue) {
+                let name = |p: &Path| p.file_name().and_then(|n| n.to_str()).map(String::from);
+                let (Some(v), Some(symbol)) = (name(&venue), name(&market).and_then(|n| dec_symbol(&n))) else { continue };
+                for tf in TIMEFRAMES {
+                    let path = market.join(format!("{tf}.bars"));
+                    let _w = lock(&WRITE);
+                    let (Ok(meta), Ok(bars)) = (fs::metadata(&path), self.read_bars(&path)) else { continue };
+                    let held = meta.len() as usize / BAR_BYTES;
+                    if bars.len() >= held { continue; }
+                    let ms = std::time::SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+                    if fs::rename(&path, market.join(format!("{tf}.bars.damaged-{ms}"))).is_err() { continue; }
+                    if !bars.is_empty() && write_atomic(&path, &bar_bytes(&bars)).is_err() { continue; }
+                    out.push(Damaged { venue: v.clone(), symbol: symbol.clone(), tf: tf.to_string(), kept: bars.len(), lost: held - bars.len() });
+                }
             }
         }
         out
@@ -713,23 +725,21 @@ mod tests {
         assert_ne!(enc_symbol("kPEPE").to_lowercase(), enc_symbol("KPEPE").to_lowercase());
     }
 
+    /// #655: 0.1.1 dropped every candle of Kuru at the second start of a new install, taking them for the ones a build of
+    /// 17 Dec 2026 made in the hour before Kuru's own were read. No release ever wrote those: opening a folder drops nothing.
     #[test]
-    fn kurus_old_candles_go_once_and_the_rest_stays() {
-        let root = std::env::temp_dir().join(format!("truefill-renew-{}", std::process::id()));
+    fn opening_the_folder_again_keeps_every_candle() {
+        let root = std::env::temp_dir().join(format!("truefill-open-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
-        let mon = root.join("markets/kuru/MON");
-        fs::create_dir_all(&mon).unwrap();
-        fs::write(mon.join("1m.bars"), b"old").unwrap();
-        fs::write(mon.join("notes.json"), b"{}").unwrap();
-        fs::create_dir_all(root.join("markets/lighter/SOL")).unwrap();
-        fs::write(root.join("markets/lighter/SOL/1h.bars"), b"keep").unwrap();
-        Store::open(&root);
-        assert!(!mon.join("1m.bars").exists() && mon.join("notes.json").exists());
-        assert!(root.join("markets/lighter/SOL/1h.bars").exists(), "other venues are left alone");
-        // candles fetched after that are Kuru's own: a second opening keeps them
-        fs::write(mon.join("1m.bars"), b"new").unwrap();
-        Store::open(&root);
-        assert!(mon.join("1m.bars").exists());
+        let bars: Vec<Bar> = (0..5).map(|k| Bar { t: k * MINUTE, o: 1.0, h: 2.0, l: 0.5, c: 1.5, v: 10.0 }).collect();
+        for venue in ["kuru", "lighter"] {
+            Store::open(&root).merge(venue, "MON", "1m", &bars).unwrap();
+        }
+        for _ in 0..3 {
+            let mut held = Store::open(&root).held();
+            held.sort_by(|a, b| a.venue.cmp(&b.venue));
+            assert_eq!(held.iter().map(|h| (h.venue.as_str(), h.bars)).collect::<Vec<_>>(), [("kuru", 5), ("lighter", 5)]);
+        }
         let _ = fs::remove_dir_all(&root);
     }
 

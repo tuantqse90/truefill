@@ -6,8 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
 use serde_json::{json, Value};
-use truefill_core::ind::{registry, Ind, PVal, Params, MT5};
-use truefill_core::plot::Plot;
+use truefill_core::ind::{registry, By, Ind, PVal, Params, Run, MT5};
 use truefill_core::Data;
 
 use crate::ctx::{bad, int_or, missing, safe_name, str_of, write_atomic, Fail, Host, Res};
@@ -17,6 +16,8 @@ pub fn call(h: &Arc<Host>, verb: &str, a: &Value) -> Res {
         "list" => Ok(list()),
         "run" => run(h, a),
         "many" => many(h, a),
+        "alert" => super::tell::cross_alert(h, a),
+        "alerts" => Ok(super::tell::crossing_list(h)),
         "own_list" => own_list(h),
         "own_read" => own_read(h, a),
         "own_write" => own_write(h, a),
@@ -57,6 +58,9 @@ fn book_list() -> Vec<Value> {
 
 const GROUPS: [(&str, &str); 9] = [("mt5", "MT5"), ("avg", "Averages"), ("trend", "Trend"), ("mom", "Momentum"), ("vol", "Volatility"), ("flow", "Volume"), ("lev", "Levels"), ("perp", "Perps"), ("book", "Order book")];
 
+/// How many there are, for every place that says a number: each once, with the nine of the order book.
+pub fn total() -> usize { registry().list.iter().filter(|x| x.cat != "mt5").count() + truefill_core::book::LIST.len() }
+
 /// Every indicator, the groups with how many each holds, MetaTrader 5's set in its own order (`mt5`), and the
 /// nine of the order book. `total` counts an indicator once (the MT5 wall shows ones that also sit in their own
 /// group) and includes the nine.
@@ -68,7 +72,7 @@ fn list() -> Value {
         "groups": GROUPS.iter().map(|(g, t)| json!([g, t])).collect::<Vec<_>>(),
         "counts": counts,
         "mt5": MT5,
-        "total": r.list.iter().filter(|x| x.cat != "mt5").count() + truefill_core::book::LIST.len(),
+        "total": total(),
         "book": book_list() })
 }
 
@@ -128,7 +132,7 @@ pub fn compute(d: &Data, spec: &Value, last: usize) -> Res {
     let from = d.n.saturating_sub(last);
     let value: Vec<f64> = (from..d.n).map(|i| r.val(d, i)).collect();
     let vote = r.vote(d).map(|v| v[from..].to_vec());
-    let study = if spec["cross"].is_null() { Value::Null } else { cross(x, d, &r.e, &spec["cross"], from) };
+    let study = if spec["cross"].is_null() { Value::Null } else { cross(&r, d, &spec["cross"], from) };
     let mut plots = serde_json::to_value(&r.e)?;
     if from > 0 { if let Some(a) = plots.as_array_mut() { for e in a { trim(e, from); } } }
     Ok(json!({ "id": x.id, "name": x.name, "p": show(&p), "label": x.label(&p), "code": x.code(&p), "own": x.o.own || d.line, "range": x.o.rg, "levels": levels, "mid": x.o.mid, "unit": x.o.u,
@@ -184,15 +188,17 @@ fn after(d: &Data, events: &[usize]) -> Value {
     json!({ "times": seen.len(), "measured": done.len(), "higher": higher, "move": mv, "days": ((d.n - first) / day).max(1), "ahead": day })
 }
 
-/// The bars where an indicator crossed a level. In its own pane: its first line crosses `level` going `dir`
-/// (1 up, -1 down). Drawn on price: the close crosses its first line. With no `level` or `dir` the usual ones are
+/// The bars where an indicator crossed a level. In its own pane: the figure it shows crosses `level` going `dir`
+/// (1 up, -1 down). Drawn on price: the close crosses it, where its entry says (`By`: the line it shows, the top or the
+/// bottom of a band, the turn of a stop). With no `level` or `dir` the usual ones are
 /// taken (the lower of two levels going down, else its line or middle going up, else a level it is rarely above).
 /// `min`, `max`, `step` are the range of the level's slider; `events` are bars counted from `from`; the rest is
 /// [`after`]. Null when the indicator has no line to cross.
-fn cross(x: &Ind, d: &Data, e: &[Plot], ask: &Value, from: usize) -> Value {
-    let Some(y) = e.iter().find_map(|p| p.y.as_deref()) else { return Value::Null };
-    let own = x.o.own;
-    let recent: Vec<f64> = { let mut q: Vec<f64> = y.iter().take(d.n).rev().filter(|v| v.is_finite()).take(400).copied().collect(); q.sort_by(|a, b| a.total_cmp(b)); q };
+fn cross(r: &Run, d: &Data, ask: &Value, from: usize) -> Value {
+    if !r.e.iter().any(|p| p.y.is_some()) { return Value::Null }
+    let (x, own) = (r.x, r.x.o.own);
+    let figure: Vec<f64> = (0..d.n).map(|i| r.val(d, i)).collect();
+    let recent: Vec<f64> = { let mut q: Vec<f64> = figure.iter().rev().filter(|v| v.is_finite()).take(400).copied().collect(); q.sort_by(|a, b| a.total_cmp(b)); q };
     let usual = if !own { 1.0 }
         else if let Some(l) = x.o.lv.first().copied().or(x.o.mid) { l }
         else if recent.is_empty() { 1.0 } else { recent[(recent.len() as f64 * 0.85) as usize] };
@@ -204,10 +210,13 @@ fn cross(x: &Ind, d: &Data, e: &[Plot], ask: &Value, from: usize) -> Value {
         let tidy = |v: f64| (v * 1e6).round() / 1e6;
         json!({ "min": tidy((lo / step).floor() * step), "max": tidy((hi / step).ceil() * step), "step": step })
     };
-    let side = |i: usize| if own { y.get(i).copied().unwrap_or(f64::NAN) - level } else { d.c[i] - y.get(i).copied().unwrap_or(f64::NAN) };
-    let events: Vec<usize> = (1..d.n).filter(|&i| { let (a, b) = (side(i - 1), side(i)); !a.is_nan() && !b.is_nan() && if dir > 0 { a <= 0.0 && b > 0.0 } else { a >= 0.0 && b < 0.0 } }).collect();
+    let side: Vec<f64> = if own { figure.iter().map(|y| y - level).collect() } else { r.past(d, dir) };
+    let events: Vec<usize> = (1..d.n).filter(|&i| { let (a, b) = (side[i - 1], side[i]); !a.is_nan() && !b.is_nan() && if dir > 0 { a <= 0.0 && b > 0.0 } else { a >= 0.0 && b < 0.0 } }).collect();
     let mut out = after(d, &events);
     out["own"] = json!(own);
+    out["edge"] = json!(matches!(x.o.by, By::Edge(_)));
+    // one with several lines (Alligator, a ribbon) is watched at its first, and the sheet says so
+    out["first"] = json!(!own && matches!(x.o.by, By::Line) && x.o.val.is_none() && r.e.iter().filter(|p| p.y.is_some()).count() > 1);
     out["level"] = json!(level);
     out["dir"] = json!(dir);
     out["slider"] = slider;
@@ -217,10 +226,22 @@ fn cross(x: &Ind, d: &Data, e: &[Plot], ask: &Value, from: usize) -> Value {
 }
 
 fn run(h: &Arc<Host>, a: &Value) -> Res {
-    let (_, d) = h.market(a)?;
+    let (k, d) = h.market(a)?;
     if let Some(file) = own_of(a) { return own_spec(h, a, file, int_or(a, "last", d.n)); }
-    compute(&d, a, int_or(a, "last", d.n))
+    let last = int_or(a, "last", d.n);
+    if !a["cross"].is_object() { return compute(&d, a, last); }
+    // the sheet asks what a crossing did: it opens on the alert this indicator has here, and says whether it has one
+    let id = a["id"].as_str().unwrap_or("");
+    let alert = super::tell::crossing(h, &k, id);
+    let mut a = a.clone();
+    if let Some(x) = &alert { for q in ["level", "dir"] { if a["cross"][q].is_null() { a["cross"][q] = x[q].clone(); } } }
+    let mut r = compute(&d, &a, last)?;
+    if !r["cross"].is_null() { r["cross"]["can_tell"] = json!(!redraws(id)?); r["cross"]["alert"] = json!(alert); }
+    Ok(r)
 }
+
+/// Whether an indicator draws its past again as bars come in: a crossing it shows now may be gone later.
+pub fn redraws(id: &str) -> Result<bool, Fail> { Ok(find(id)?.lookahead()) }
 
 /// The file of a chart item that is one of the person's own indicators: its id is `own:<file>`.
 fn own_of(spec: &Value) -> Option<&str> { spec["id"].as_str().and_then(|id| id.strip_prefix(OWN)) }
@@ -450,4 +471,69 @@ fn own_run(h: &Arc<Host>, a: &Value) -> Res {
         "plots": plots, "value": lines.first().map(|l| cut(&l["y"])).unwrap_or_default(), "lines": lines.iter().map(|l| l["name"].clone()).collect::<Vec<_>>(),
         "marks": marks.iter().filter(|i| **i >= from).map(|i| i - from).collect::<Vec<_>>(), "marked": out["marks"].as_array().map(|m| !m.is_empty()).unwrap_or(false),
         "after": after(&d, &marks), "from": from, "n": d.n - from, "params": cls["params"], "values": out["params"], "doc": cls["doc"] }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample() -> Data { truefill_core::dataset::from_bytes(include_bytes!("../../assets/sample_sol_lighter_1h.tfd")).unwrap().0 }
+    fn events(d: &Data, id: &str, ask: Value) -> Vec<usize> {
+        let v = compute(d, &json!({ "id": id, "cross": ask }), d.n).unwrap();
+        v["cross"]["events"].as_array().map(|a| a.iter().map(|x| x.as_u64().unwrap() as usize).collect()).unwrap_or_default()
+    }
+
+    /// An alert that can be turned on must be able to ring: Supertrend's and, going up, Donchian's never did.
+    #[test]
+    fn every_indicator_with_an_alert_rings_both_ways() {
+        let d = sample();
+        let mut silent = Vec::new();
+        for x in registry().list.iter().filter(|x| !x.lookahead()) {
+            let v = compute(&d, &json!({ "id": x.id, "cross": {} }), d.n).unwrap();
+            if v["cross"].is_null() { assert!(v["plots"].as_array().unwrap().iter().all(|p| p["y"].is_null()), "{} has a line and no alert", x.id); continue; }
+            // in its own pane the level is the person's: the middle of what it did on this market
+            let mut q: Vec<f64> = v["value"].as_array().unwrap().iter().filter_map(|y| y.as_f64()).collect();
+            q.sort_by(|a, b| a.total_cmp(b));
+            let level = if x.o.own { json!(q[q.len() / 2]) } else { Value::Null };
+            for dir in [1, -1] {
+                let n = events(&d, x.id, json!({ "dir": dir, "level": level })).len();
+                if n < 3 { silent.push(format!("{} {}: {n} times in {} bars", x.id, if dir > 0 { "up" } else { "down" }, d.n)); }
+            }
+        }
+        assert!(silent.is_empty(), "alerts that do not ring:\n{}", silent.join("\n"));
+    }
+
+    /// The bell says "the price crossed above X": what it rang for has to be that.
+    #[test]
+    fn a_crossing_is_what_the_words_say() {
+        let d = sample();
+        // a stop that changes sides is crossed by the bar that turns it, and at no other time
+        for id in ["super", "chand", "psar"] {
+            let r = find(id).unwrap().run(&d, None);
+            let side = r.vote(&d).unwrap();
+            for dir in [1i8, -1] {
+                let turns: Vec<usize> = (1..d.n).filter(|&i| r.val(&d, i - 1).is_finite() && side[i] == dir && side[i - 1] == -dir).collect();
+                assert_eq!(events(&d, id, json!({ "dir": dir })), turns, "{id} {dir}");
+            }
+        }
+        // one with a top and a bottom: over the top going up, under the bottom going down
+        for (id, top, bottom) in [("bb", 1, 2), ("env", 1, 2), ("kelt", 1, 2), ("starc", 1, 2), ("vwapb", 1, 2), ("pday", 1, 2), ("pweek", 1, 2), ("orng", 1, 2)] {
+            let r = find(id).unwrap().run(&d, None);
+            let (up, down) = (events(&d, id, json!({ "dir": 1 })), events(&d, id, json!({ "dir": -1 })));
+            assert!(up.iter().all(|&i| d.c[i] > r.e[top].at(i) && d.c[i - 1] <= r.e[top].at(i - 1)), "{id} up");
+            assert!(down.iter().all(|&i| d.c[i] < r.e[bottom].at(i) && d.c[i - 1] >= r.e[bottom].at(i - 1)), "{id} down");
+        }
+        // Donchian's is a close over every high of the 20 bars before it
+        for i in events(&d, "donch", json!({ "dir": 1 })) { assert!(d.h[i - 20..i].iter().all(|h| d.c[i] > *h), "bar {i}"); }
+        for i in events(&d, "donch", json!({ "dir": -1 })) { assert!(d.l[i - 20..i].iter().all(|l| d.c[i] < *l), "bar {i}"); }
+        // one with several lines is watched at its first, and the sheet says that it is
+        let r = find("alli").unwrap().run(&d, None);
+        for i in events(&d, "alli", json!({ "dir": 1 })) { assert!(d.c[i] > r.e[0].at(i) && d.c[i - 1] <= r.e[0].at(i - 1), "bar {i}"); }
+        let first = |id: &str| compute(&d, &json!({ "id": id, "cross": { "dir": 1 } }), d.n).unwrap()["cross"]["first"] == true;
+        assert!(first("alli") && !first("sma") && !first("bb") && !first("rsi"));
+        // in its own pane it is the figure the sheet shows that crosses (PPO draws its bars first)
+        let v = compute(&d, &json!({ "id": "ppo", "cross": { "dir": 1, "level": 0.0 } }), d.n).unwrap();
+        let y = v["value"].as_array().unwrap();
+        for i in v["cross"]["events"].as_array().unwrap().iter().map(|i| i.as_u64().unwrap() as usize) { assert!(y[i].as_f64().unwrap() > 0.0 && y[i - 1].as_f64().unwrap() <= 0.0); }
+    }
 }

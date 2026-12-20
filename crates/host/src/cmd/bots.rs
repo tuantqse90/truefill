@@ -13,6 +13,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use serde_json::{json, Map, Value};
 use truefill_core::Data;
 
+use super::helpers::Code;
 use super::test::Setup;
 use crate::ctx::{bad, failed, missing, safe_name, str_of, write_atomic, Fail, Host, Res};
 
@@ -75,7 +76,7 @@ const LIMIT: Duration = Duration::from_secs(30);
 
 /// What a file defines, kept until the file changes (asking Python costs a few milliseconds a file).
 #[derive(Default)]
-struct Seen(Mutex<HashMap<String, (u128, Value)>>);
+struct Seen(Mutex<HashMap<String, (u64, Value)>>);
 
 /// The saved version of a file while it is edited: its code when the Code screen opened (or at the last Keep) and
 /// what that code makes on the setup named by `sig`. No figures with a `sig` means it was tried there and failed.
@@ -165,25 +166,39 @@ fn stamp(p: &PathBuf) -> u128 {
     std::fs::metadata(p).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_millis()).unwrap_or(0)
 }
 
-/// What a file defines: `{bots: [{name, params, market, timeframe, rules, line, doc}], indicators: […]}`, or
-/// `{error: {type, message, line, …}}` when Python can not even load it.
+/// When a bot's code last changed, its helper files counted: a mistake found in a file it imports is gone once that
+/// file is mended. A bot that imports none has its own file's time.
+fn stamp_all(p: &PathBuf) -> u64 {
+    let dir = p.parent().map(PathBuf::from).unwrap_or_default();
+    Code::read(p).beside.iter().fold(stamp(p) as u64, |t, b| t.wrapping_add(stamp(&dir.join(&b.0)) as u64))
+}
+
+/// What a file defines: `{bots: [{name, params, market, timeframe, rules, line, doc}], indicators: […], makers:
+/// [{name, params, market, refresh_ms, look_on_fill, look_on_touch, line, doc}]}`, or `{error: {type, message, line,
+/// …}}` when Python can not even load it.
 pub fn describe(h: &Arc<Host>, file: &str) -> Res {
     let p = path(h, file)?;
     if !p.exists() { return Err(missing(format!("there is no bot file {file}"))); }
-    let (key, st) = (p.display().to_string(), stamp(&p));
+    let (key, st) = (p.display().to_string(), stamp_all(&p));
     if let Some((s, v)) = h.state::<Seen>().0.lock().unwrap().get(&key) { if *s == st { return Ok(v.clone()); } }
-    let ans = h.workers.call(&json!({ "cmd": "describe", "file": key }), Duration::from_secs(10), None, &mut |_| {});
-    let name = p.file_name().and_then(|n| n.to_str()).unwrap_or(file).to_string();
-    let v = match ans {
-        Ok(a) if a["ok"] == true => a["result"].clone(),
-        Ok(a) => json!({ "bots": [], "indicators": [], "error": explain(&a["error"], &name, false), "printed": a["printed"] }),
-        Err(e) => json!({ "bots": [], "indicators": [], "error": explain(&json!({ "type": if e.code == "timeout" { "Timeout" } else { "Error" }, "message": e.message, "line": null }), &name, false) }),
-    };
+    let v = describe_at(h, &key);
     h.state::<Seen>().0.lock().unwrap().insert(key, (st, v.clone()));
     Ok(v)
 }
 
-fn files(h: &Host) -> Vec<String> {
+/// The same for a file anywhere, asked each time.
+pub fn describe_at(h: &Arc<Host>, path: &str) -> Value {
+    let (p, file) = (PathBuf::from(path), path);
+    let ans = h.workers.call(&json!({ "cmd": "describe", "file": path }), Duration::from_secs(10), None, &mut |_| {});
+    let name = p.file_name().and_then(|n| n.to_str()).unwrap_or(file).to_string();
+    match ans {
+        Ok(a) if a["ok"] == true => a["result"].clone(),
+        Ok(a) => json!({ "bots": [], "indicators": [], "error": explain(&a["error"], &name, false), "printed": a["printed"] }),
+        Err(e) => json!({ "bots": [], "indicators": [], "error": explain(&json!({ "type": if e.code == "timeout" { "Timeout" } else { "Error" }, "message": e.message, "line": null }), &name, false) }),
+    }
+}
+
+pub fn files(h: &Host) -> Vec<String> {
     let mut v: Vec<String> = std::fs::read_dir(h.path("bots")).map(|d| d.filter_map(|e| e.ok()).filter_map(|e| e.file_name().into_string().ok()).filter(|n| n.ends_with(".py") && !n.starts_with('.') && !n.starts_with('_')).collect()).unwrap_or_default();
     v.sort();
     v
@@ -223,28 +238,38 @@ pub fn market_of(h: &Arc<Host>, file: &str) -> Value { market_in(&meta_all(h), h
 
 /// What is wrong with a file, if anything is known: Python can not load it, or its last live test stopped on an
 /// error and the file has not changed since.
-fn error_of(about: &Value, all: &Map<String, Value>, file: &str, st: u128) -> Value {
+fn error_of(about: &Value, all: &Map<String, Value>, file: &str, st: u64) -> Value {
     if !about["error"].is_null() { return about["error"].clone(); }
-    match all.get(file).map(|m| &m["trouble"]) { Some(t) if t["stamp"].as_u64() == Some(st as u64) => t["error"].clone(), _ => Value::Null }
+    match all.get(file).map(|m| &m["trouble"]) { Some(t) if t["stamp"].as_u64() == Some(st) => t["error"].clone(), _ => Value::Null }
 }
 
 fn done_of(h: &Host, file: &str, about: &Value, error: &Value, tested: bool) -> Value {
     let stem = file.trim_end_matches(".py");
-    json!({ "code": about["bots"].as_array().map(|b| !b.is_empty()).unwrap_or(false) && error.is_null(), "report": tested,
+    let some = |k: &str| about[k].as_array().map(|b| !b.is_empty()).unwrap_or(false);
+    json!({ "code": (some("bots") || some("makers")) && error.is_null(), "report": tested,
         "optimise": h.path(&format!("optimise/{stem}.json")).exists(), "fill": h.path(&format!("fills/{stem}.json")).exists() })
 }
 
-/// Every bot file: `{file, modified, name, bots, error, market, done, last, spark}`. `last` is the newest saved test
-/// (its line of the index), `spark` that test's equity in about 110 points.
+/// Every file of the bots folder: `{file, modified, name, bots, error, market, done, last, spark, helper, used_by}`.
+/// `last` is the newest saved test (its line of the index), `spark` that test's equity in about 110 points. `helper` is
+/// true for a file that loads and has no bot in it: it is no bot of the person's, and no count of them holds it.
+/// `used_by` names the files that import it.
 fn list(h: &Arc<Host>) -> Res {
     let tests = super::test::latest(h);
     let all = meta_all(h);
-    Ok(Value::Array(files(h).iter().map(|f| {
+    let files = files(h);
+    let code: Vec<(&String, Code)> = files.iter().map(|f| (f, Code::read(&h.path("bots").join(f)))).collect();
+    Ok(Value::Array(files.iter().map(|f| {
         let d = describe(h, f).unwrap_or(Value::Null);
         let st = stamp(&h.path("bots").join(f));
         let last = tests.get(f.as_str());
-        let error = error_of(&d, &all, f, st);
-        json!({ "file": f, "modified": st as u64, "name": d["bots"][0]["name"], "bots": d["bots"], "error": error, "market": market_in(&all, h, f),
+        let error = error_of(&d, &all, f, stamp_all(&h.path("bots").join(f)));
+        // a file of maker bots only goes by its first one's name
+        let name = if d["bots"][0]["name"].is_null() { d["makers"][0]["name"].clone() } else { d["bots"][0]["name"].clone() };
+        let none = |k: &str| d[k].as_array().is_none_or(|b| b.is_empty());
+        let helper = error.is_null() && none("bots") && none("makers");
+        let used_by: Vec<&String> = if helper { code.iter().filter(|(_, c)| c.beside.iter().any(|b| b.0 == *f)).map(|(n, _)| *n).collect() } else { vec![] };
+        json!({ "file": f, "modified": st as u64, "name": name, "helper": helper, "used_by": used_by, "bots": d["bots"], "makers": d["makers"], "error": error, "market": market_in(&all, h, f),
             "done": done_of(h, f, &d, &error, last.is_some()), "last": last, "spark": last.and_then(|t| t["id"].as_str()).map(|id| spark(h, id)) })
     }).collect()))
 }
@@ -358,9 +383,12 @@ fn meta(h: &Arc<Host>, a: &Value) -> Res {
     let all = meta_all(h);
     let p = path(h, &file)?;
     let about = if p.exists() { describe(h, &file)? } else { Value::Null };
-    let error = error_of(&about, &all, &file, stamp(&p));
+    let error = error_of(&about, &all, &file, stamp_all(&p));
     let last = super::test::latest(h).remove(&file);
-    Ok(json!({ "file": file, "market": market_in(&all, h, &file), "name": about["bots"][0]["name"], "error": error, "last": last, "done": done_of(h, &file, &about, &error, last.is_some()) }))
+    // a file of maker bots only: Market making runs it, none of the steps on candles
+    let maker = about["bots"].as_array().is_some_and(|b| b.is_empty()) && about["makers"].as_array().is_some_and(|m| !m.is_empty());
+    let name = if maker { about["makers"][0]["name"].clone() } else { about["bots"][0]["name"].clone() };
+    Ok(json!({ "file": file, "market": market_in(&all, h, &file), "name": name, "maker": maker, "error": error, "last": last, "done": done_of(h, &file, &about, &error, last.is_some()) }))
 }
 
 /// The file under another name. Its market goes with it; a name already taken is refused.
@@ -400,15 +428,14 @@ fn figures(r: &Value) -> Option<Value> {
     Some(json!({ "net": r["all"]["net"], "n": r["all"]["n"], "eq": thin(&r["all"]["eq"], 600) }))
 }
 
-/// Test `code` on the setup of `like` without it being one of the person's files: it is written beside them under
-/// a name the list never shows, tested, and removed.
-fn test_code(h: &Arc<Host>, code: &str, like: &Value, limit: Duration, stop: Option<&AtomicBool>) -> Res {
+/// Test `code` on the setup `like` without it being one of the person's files: it is written beside them under a name
+/// the list never shows, tested, and removed. Its first bot, with the numbers its code says.
+fn test_code(h: &Arc<Host>, code: &str, like: &(Setup, Arc<Data>), limit: Duration, stop: Option<&AtomicBool>) -> Res {
     let name = format!("_try_{}.py", h.id());
     let p = h.path("bots").join(&name);
     write_atomic(&p, code.as_bytes())?;
-    let mut a = like.clone();
-    a["file"] = json!(name);
-    let out = Setup::read(h, &a).and_then(|s| super::test::run(h, &s, limit, stop, &mut |_| {}));
+    let s = Setup { path: p.display().to_string(), file: name, class: None, params: json!({}), save: false, ..like.0.clone() };
+    let out = super::test::run(h, &(s, like.1.clone()), limit, stop, &mut |_| {});
     let _ = std::fs::remove_file(&p);
     out
 }
@@ -422,6 +449,13 @@ fn test_code(h: &Arc<Host>, code: &str, like: &Value, limit: Duration, stop: Opt
 /// printed, saved, changed}` with `error` = Python's `{type, message, file, line, function, text, trace}` plus
 /// `{title, short, means, hint, here}` in plain words (`here`: the line is in this file).
 fn try_now(h: &Arc<Host>, a: &Value) -> Res {
+    // a file of maker bots only is not tested on candles: Market making runs it on an order book
+    if let Some(f) = a["file"].as_str() {
+        let d = describe(h, f).unwrap_or(Value::Null);
+        if d["bots"].as_array().is_some_and(|b| b.is_empty()) && d["makers"].as_array().is_some_and(|m| !m.is_empty()) {
+            return Err(Fail::new("maker", "A maker bot quotes on an order book: Market making tests it.").with(json!({ "name": d["makers"][0]["name"] })));
+        }
+    }
     let s = Setup::read(h, a)?;
     let file = s.0.file.clone();
     let stop = Arc::new(AtomicBool::new(false));
@@ -436,8 +470,9 @@ fn try_now(h: &Arc<Host>, a: &Value) -> Res {
 fn try_run(h: &Arc<Host>, s: &(Setup, Arc<Data>), stop: &AtomicBool) -> Res {
     let (set, d) = s;
     let p = PathBuf::from(&set.path);
-    let (code, st) = (std::fs::read_to_string(&p).unwrap_or_default(), stamp(&p));
-    let sg = sig(set, d);
+    let (code, st) = (std::fs::read_to_string(&p).unwrap_or_default(), stamp_all(&p));
+    // the helper files it imports are part of the setup: the saved version is tested again once one of them changed
+    let sg = format!("{}|{}", sig(set, d), st.wrapping_sub(stamp(&p) as u64));
     let mut k = h.state::<Kept>().0.lock().unwrap().get(&set.file).cloned().unwrap_or_else(|| Keep { code: code.clone(), ..Keep::default() });
     // a Keep or an Undo that came while a test ran wins: its code is the saved one now
     let store = |k: &Keep| { let kept = h.state::<Kept>(); let mut m = kept.0.lock().unwrap(); if m.get(&set.file).map(|now| now.code == k.code).unwrap_or(true) { m.insert(set.file.clone(), k.clone()); } };
@@ -450,7 +485,7 @@ fn try_run(h: &Arc<Host>, s: &(Setup, Arc<Data>), stop: &AtomicBool) -> Res {
     let error = if r["error"].is_null() { Value::Null } else { explain(&r["error"], &set.file, loads) };
 
     // the list of bots says what is wrong with a file without testing it again
-    let note = if error.is_null() { Value::Null } else { json!({ "stamp": st as u64, "error": { "type": error["type"], "message": error["message"], "line": error["line"], "here": error["here"], "short": error["short"], "title": error["title"] } }) };
+    let note = if error.is_null() { Value::Null } else { json!({ "stamp": st, "error": { "type": error["type"], "message": error["message"], "line": error["line"], "here": error["here"], "short": error["short"], "title": error["title"] } }) };
     meta_change(h, |all| {
         let had = all.get(&set.file).map(|m| m["trouble"].clone()).unwrap_or(Value::Null);
         if had == note { return false; }
@@ -465,7 +500,7 @@ fn try_run(h: &Arc<Host>, s: &(Setup, Arc<Data>), stop: &AtomicBool) -> Res {
     if k.code == code && r["error"]["type"] == "Timeout" { k.dead = true; }
     if k.sig != sg && !k.dead {
         k.figures = if k.code == code { mine.clone() } else {
-            match test_code(h, &k.code, &json!({ "market": set.key, "i0": set.i0, "i1": set.i1, "cap": set.cap, "fee": set.fee }), LIMIT, Some(stop)) {
+            match test_code(h, &k.code, s, LIMIT, Some(stop)) {
                 Ok(v) => { if v["error"]["type"] == "Timeout" { k.dead = true; } figures(&v) }
                 Err(e) if e.code == "cancelled" => { k.dead = true; store(&k); return Err(e); }
                 Err(_) => None,
@@ -494,8 +529,9 @@ fn try_run(h: &Arc<Host>, s: &(Setup, Arc<Data>), stop: &AtomicBool) -> Res {
 /// the ones not tested yet run a few at a time.
 fn starters(h: &Arc<Host>, a: &Value) -> Res {
     let (key, d) = h.market(a)?;
-    let set = super::app::settings(h);
-    let mark = format!("{}|{}|{}|{}|{}|{}", key.id(), d.n, d.t.last().copied().unwrap_or(0), set["cash"], set["fees"][&key.venue], set["unseen_days"]);
+    // every starter on the same bars, whatever arrives while they run: their figures stand side by side
+    let like = Setup::on(h, &json!({}), String::new(), String::new(), key.clone(), &d).map(|s| (s, d.clone()));
+    let mark = match &like { Ok((s, _)) => format!("{}|{}|{}|{}|{}", sig(s, &d), d.n, d.t[0], s.split, s.i1), Err(_) => format!("{}|{}", key.id(), d.n) };
     let id_of = |t: &Starter| format!("{}|{mark}", t.0);
     let tried = h.state::<Tried>();
     let todo: Vec<&Starter> = { let m = tried.0.lock().unwrap(); TEMPLATES.iter().filter(|t| t.0 != "blank" && !m.contains_key(&id_of(t))).collect() };
@@ -504,7 +540,7 @@ fn starters(h: &Arc<Host>, a: &Value) -> Res {
         for _ in 0..AT_ONCE.min(todo.len()) {
             sc.spawn(|| loop {
                 let Some(t) = todo.get(next.fetch_add(1, Ordering::Relaxed)) else { break };
-                let r = match test_code(h, t.4, &json!({ "market": key }), Duration::from_secs(15), None) {
+                let r = match like.as_ref().map_err(|e| e.clone()).and_then(|like| test_code(h, t.4, like, Duration::from_secs(15), None)) {
                     Ok(v) if v["error"].is_null() => json!({ "net": v["all"]["net"], "n": v["all"]["n"], "spark": thin(&v["all"]["eq"], 110), "bars": v["i1"].as_u64().unwrap_or(0) - v["i0"].as_u64().unwrap_or(0), "days": v["days"] }),
                     Ok(v) => json!({ "error": explain(&v["error"], "", true)["short"] }),
                     Err(e) => json!({ "error": e.message }),
@@ -536,7 +572,7 @@ fn quoted(s: &str, n: usize) -> &str { s.split('\'').nth(1 + 2 * n).unwrap_or(""
 /// Python's error with what it means: `title` (when it stopped), `short` (one line), `means` (what to know; code
 /// between backticks),
 /// `hint` (a "did you mean", only when Python's own message carries one), `here` (the line is in this file).
-fn explain(e: &Value, file: &str, loads: bool) -> Value {
+pub fn explain(e: &Value, file: &str, loads: bool) -> Value {
     let ty = e["type"].as_str().unwrap_or("Error");
     let msg = e["message"].as_str().unwrap_or("").trim();
     let (first, hint) = match msg.lines().next().unwrap_or("").split_once("Did you mean") {
@@ -564,11 +600,20 @@ fn explain(e: &Value, file: &str, loads: bool) -> Value {
         "TypeError" => (first.clone(), "A value of the wrong kind is used here, or a call is given the wrong things.".to_string()),
         "ValueError" => (first.clone(), "A value of the right kind is used here, but not one that is accepted.".to_string()),
         "RecursionError" => ("A function calls itself without end".to_string(), "Something on this line ends up calling itself again and again.".to_string()),
+        "LookupError" if first.contains("Maker") => ("This file has no maker bot".to_string(), "A maker bot is a class that extends Maker, for example class MyMaker(Maker).".to_string()),
         "LookupError" if first.contains("has no") => ("This file has no bot".to_string(), "A bot is a class that extends Bot, for example class MyBot(Bot).".to_string()),
         "Timeout" => ("The bot ran out of time".to_string(), msg.to_string()),
         "Python" => ("Python did not start".to_string(), msg.to_string()),
         "Error" => ("The bot's process stopped".to_string(), msg.to_string()),
         _ => (if first.is_empty() { ty.to_string() } else { first.clone() }, String::new()),
+    };
+    // a helper file with the name of a module Python needs itself: Python's was read, not the person's
+    let (short, means) = match e["beside"].as_str() {
+        Some(f) => {
+            let name = f.trim_end_matches(".py");
+            (format!("Python reads its own {name}, not your {f}"), format!("Python has a module called {name} and always uses that one. Rename your file, for example `my_{f}`, and the import with it."))
+        }
+        None => (short, means),
     };
     let here = !e["line"].is_null() && e["file"].as_str().map(|f| f.rsplit('/').next().unwrap_or(f) == file || file.is_empty()).unwrap_or(true);
     let title = match (ty, loads, e["function"].as_str()) {

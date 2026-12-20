@@ -6,9 +6,10 @@ import { useApp } from '../../app';
 import { fixPlots, Item, StackOut } from '../../chart/draw';
 import { StackChart } from '../../chart/StackChart';
 import { clamp, pct, short, tfName } from '../../fmt';
-import { Market, useRpc } from '../../rpc';
+import { Market, rpc, useRpc } from '../../rpc';
 import { FONT, P } from '../../theme';
-import { B2, Grow, Icon, Note, useDebounced } from '../../ui';
+import { B2, Grow, Icon, Named, Note, useDebounced } from '../../ui';
+import { Switch } from '../account/parts';
 import { Answer, css, Info, marketName, Spec, useBars, useChartList, VIEWS } from './shared';
 
 /** Bars asked for: the picture shows the newest 150 to 900 of them, the rest is there to drag back into. */
@@ -19,8 +20,8 @@ const TFS = ['1m', '5m', '15m', '1h', '4h', '1d'];
 const defaults = (x: Info) => Object.fromEntries(x.params.map((q) => [q.key, q.value])) as Record<string, number | string>;
 const sh = (q: number) => (Math.abs(q) >= 1e4 ? short(q) : String(+(+q).toFixed(4)));
 
-function Sect({ title, first, children }: { title: string; first?: boolean; children: ReactNode }) {
-  return <div style={{ padding: '14px 18px', borderTop: first ? 0 : '1px solid var(--ln)' }}><div style={{ fontSize: 14, fontWeight: 650, marginBottom: 8 }}>{title}</div>{children}</div>;
+function Sect({ title, first, right, children }: { title: string; first?: boolean; right?: ReactNode; children: ReactNode }) {
+  return <div style={{ padding: '14px 18px', borderTop: first ? 0 : '1px solid var(--ln)' }}><div style={{ fontSize: 14, fontWeight: 650, marginBottom: 8, display: 'flex', alignItems: 'center', minHeight: 24 }}><span style={{ flex: 1 }}>{title}</span>{right}</div>{children}</div>;
 }
 
 /** A slider row: label, range, value (the kit's `row`). */
@@ -52,6 +53,8 @@ export function Sheet({ info, at, onClose }: { info: Info; at: number | null; on
   const [lv, setLv] = useState<number[]>(() => (was?.lv && was.lv.length === info.levels.length ? was.lv : info.levels));
   const [tfs, setTfs] = useState<string[]>(() => was?.tfs || allTfs);
   const [ask, setAsk] = useState<{ level?: number; dir?: number }>({});
+  // "Tell me when": as it is kept until the switch is touched; like everything on this sheet it is written by Save
+  const [tell, setTell] = useState<boolean | null>(null);
   const [copied, setCopied] = useState(false), [busy, setBusy] = useState(false), [fail, setFail] = useState<string | null>(null);
 
   const key = useDebounced(JSON.stringify({ id: info.id, p, col, lv, cross: ask }), 40);
@@ -82,7 +85,8 @@ export function Sheet({ info, at, onClose }: { info: Info; at: number | null; on
     }
   };
 
-  const reset = () => { setP(defaults(info)); setCol({}); setLv(info.levels); setTfs(allTfs); setAsk({}); };
+  const level = ask.level ?? cross?.level ?? 0, dir = ask.dir ?? cross?.dir ?? 1, telling = tell ?? !!cross?.alert;
+  const reset = () => { setP(defaults(info)); setCol({}); setLv(info.levels); setTfs(allTfs); setAsk({}); setTell(null); };
   const save = async () => {
     const spec: Spec = { id: info.id, p };
     if (Object.keys(col).length) spec.col = col;
@@ -90,14 +94,17 @@ export function Sheet({ info, at, onClose }: { info: Info; at: number | null; on
     if (allTfs.some((t) => !tfs.includes(t))) spec.tfs = tfs;
     if (was?.hide) spec.hide = true;
     setBusy(true); setFail(null);
-    try { await put(k >= 0 ? list.map((s, i) => (i === k ? spec : s)) : [...list, spec]); onClose(); } catch (e: any) { setFail(e?.message || 'It could not be saved.'); setBusy(false); }
+    try {
+      // the alert first: a refusal (no such line, fifty already) keeps the sheet open with the reason
+      if (cross?.can_tell && (telling || cross.alert)) await rpc('ind.alert', { market: m, id: info.id, p, level, dir, on: telling });
+      await put(k >= 0 ? list.map((s, i) => (i === k ? spec : s)) : [...list, spec]); onClose();
+    } catch (e: any) { setFail(e?.message || 'It could not be saved.'); setBusy(false); }
   };
   const copy = () => { void navigator.clipboard?.writeText(ans?.code || info.code).catch(() => {}); setCopied(true); setTimeout(() => setCopied(false), 1200); };
 
   const last = ans && ans.value.length ? ans.value[ans.value.length - 1] : null;
   const lines = (ans?.plots || []).map((e: any, i: number) => [i, e] as [number, any]).filter(([, e]) => (e.k === 'l' || e.k === 'a' || e.k === 'h') && typeof e.col === 'string' && e.col !== 'ud').slice(0, 3);
   const lvRange = info.range || [Math.min(...info.levels, 0) * 2, Math.max(...info.levels, 0.0001) * 2], lvStep = +((lvRange[1] - lvRange[0]) / 200).toPrecision(1);
-  const level = ask.level ?? cross?.level ?? 0, dir = ask.dir ?? cross?.dir ?? 1;
   const light = document.documentElement.dataset.theme === 'light';
 
   return (
@@ -110,7 +117,7 @@ export function Sheet({ info, at, onClose }: { info: Info; at: number | null; on
           </div></div>
           <span style={{ fontSize: 15, color: 'var(--mid)', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{info.about}</span>
           <Grow />
-          <span style={{ fontSize: 12.5, color: 'var(--low)', whiteSpace: 'nowrap' }}>{info.source ? `Data from ${info.source}` : `${marketName(m)}, ${venue?.name || m.venue}`}</span>
+          <span style={{ fontSize: 12.5, color: 'var(--low)', whiteSpace: 'nowrap' }}>{info.source ? `Data from ${info.source}` : <Named s={m.symbol}>{marketName(m)}, {venue?.name || m.venue}</Named>}</span>
           <button type="button" aria-label="Close" onClick={onClose} style={{ width: 32, height: 32, border: 0, borderRadius: 8, display: 'grid', placeItems: 'center', background: 'var(--rai)', color: 'var(--mid)', flex: 'none' }}><Icon n="x" s={14} /></button>
         </header>
         <div style={{ flex: 1, minHeight: 0, display: 'grid', gridTemplateColumns: 'minmax(0,1fr) 372px', borderTop: '1px solid var(--ln)' }}>
@@ -147,9 +154,9 @@ export function Sheet({ info, at, onClose }: { info: Info; at: number | null; on
               </Sect>
             ) : null}
             {cross ? (
-              <Sect title="Tell me when">
+              <Sect title={cross.can_tell ? 'Tell me when' : 'What price did after'} right={cross.can_tell ? <Switch on={telling} onChange={setTell} label="Tell me when" /> : null}>
                 <div style={{ display: 'grid', gridTemplateColumns: '104px minmax(0,1fr)', gap: 12, alignItems: 'center', fontSize: 13, marginBottom: 4 }}>
-                  <span style={{ color: 'var(--mid)' }}>{cross.own ? 'Crosses' : 'Price crosses the line'}</span>
+                  <span style={{ color: 'var(--mid)' }}>{cross.own ? 'Crosses' : cross.edge ? 'Price breaks out' : cross.first && lines.length > 1 ? 'Price crosses line 1' : 'Price crosses the line'}</span>
                   <div role="radiogroup" aria-label="Which way" style={{ display: 'flex', gap: 2, background: 'var(--rai)', borderRadius: 8, padding: 3 }}>
                     {([['Down', -1], ['Up', 1]] as [string, number][]).map(([t, s]) => <button key={t} type="button" role="radio" aria-checked={dir === s} onClick={() => setAsk({ ...ask, dir: s })} style={{ ...segBtn(dir === s), padding: 0 }}>{t}</button>)}
                   </div>
@@ -163,6 +170,7 @@ export function Sheet({ info, at, onClose }: { info: Info; at: number | null; on
                   <div style={{ fontSize: 12, color: 'var(--mid)', width: 84, visibility: cross.measured ? 'visible' : 'hidden' }}>higher a day later</div>
                   <div style={{ fontSize: 12, color: 'var(--mid)', visibility: cross.measured ? 'visible' : 'hidden' }}>average<br />move</div>
                 </div>
+                {cross.can_tell ? <div style={{ fontSize: 12, lineHeight: 1.45, color: 'var(--mid)', marginTop: 8 }}>{telling ? `One line in the bell when a bar of ${marketName(m)} ends past it, while Truefill is open. Save keeps it.` : 'Off. Turn it on for a line in the bell.'}</div> : null}
               </Sect>
             ) : null}
             <Sect title="Show on">

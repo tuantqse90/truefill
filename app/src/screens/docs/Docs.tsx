@@ -17,12 +17,12 @@ function Rich({ text }: { text: string }) {
   return <>{text.split('`').map((part, i) => (i % 2 ? <code key={i} style={{ ...mono, color: 'var(--ink)', background: 'var(--rai)', borderRadius: 4, padding: '1px 5px' }}>{part}</code> : part))}</>;
 }
 
-function Code({ code, whole }: { code: string; whole?: boolean }) {
+function Code({ code, whole }: { code: string; whole?: string }) {
   const [done, setDone] = useState(false), lines = code.replace(/\n+$/, '').split('\n').length;
   const copy = () => { void copyText(code).then((ok) => { if (ok) { setDone(true); setTimeout(() => setDone(false), 1400); } }); };
   return (
     <div style={{ position: 'relative', borderRadius: 10, overflow: 'hidden', background: 'var(--well)', height: lines * 21 + 16 }}>
-      <CodeEditor value={code.replace(/\n+$/, '')} readOnly label={whole ? 'A whole bot' : 'An example'} />
+      <CodeEditor value={code.replace(/\n+$/, '')} readOnly label={whole || 'An example'} />
       <button type="button" onClick={copy} aria-label="Copy the code" style={{ position: 'absolute', right: 8, top: 8, height: 26, padding: '0 10px', display: 'flex', alignItems: 'center', gap: 6, border: 0, borderRadius: 6, background: 'var(--rai)', color: done ? 'var(--up)' : 'var(--mid)', font: '550 12px/1 var(--font)' }}>
         <Icon n={done ? 'check' : 'copy'} s={13} />{done ? 'Copied' : 'Copy'}
       </button>
@@ -35,7 +35,7 @@ function Blocks({ blocks }: { blocks: Block[] }) {
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14, maxWidth: 860, fontSize: 14.5, lineHeight: 1.55, color: 'var(--mid)' }}>
       {blocks.map((b, i) => 'p' in b ? <p key={i} style={{ margin: 0 }}><Rich text={b.p} /></p>
         : 'list' in b ? <ul key={i} style={{ margin: 0, paddingLeft: 20, display: 'flex', flexDirection: 'column', gap: 7 }}>{b.list.map((x, k) => <li key={k}><Rich text={x} /></li>)}</ul>
-        : <Code key={i} code={b.code} whole={b.run} />)}
+        : <Code key={i} code={b.code} whole={b.maker ? 'A whole maker bot' : b.run ? 'A whole bot' : undefined} />)}
     </div>
   );
 }

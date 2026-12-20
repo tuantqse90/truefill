@@ -112,7 +112,8 @@ export function Book({ market, win, bounds, sizes, delay0, onWin }: { market: Ma
   };
 
   const f = hit && hit.t === t ? hit.fill : null, len = win.t1 - win.t0;
-  const fig = (label: string, value: string, c?: string, big = 34) => (
+  // the figures follow the window down to its smallest size (1240 wide), and go on a second line before they leave the card
+  const fig = (label: string, value: string, c?: string, big: number | string = 'clamp(27px, calc(27px + (100vw - 1240px) * .035), 34px)') => (
     <div style={{ whiteSpace: 'nowrap' }}>
       <div style={{ fontSize: 12.5, color: 'var(--mid)' }}>{label}</div>
       <div style={{ fontSize: big, fontWeight: 650, letterSpacing: '-.035em', lineHeight: 1.15, color: c || 'var(--ink)' }}>{value}</div>
@@ -121,16 +122,16 @@ export function Book({ market, win, bounds, sizes, delay0, onWin }: { market: Ma
   const move = (d: number) => { const t0 = clamp(win.t0 + d, bounds.t0, Math.max(bounds.t0, bounds.t1 - len)); onWin({ t0, t1: t0 + len }); };
   const nav = (label: string, icon: 'back' | 'fwd', d: number, off: boolean) => <button type="button" aria-label={label} title={label} disabled={off} onClick={() => move(d)} style={{ width: 28, height: 28, display: 'grid', placeItems: 'center', border: 0, borderRadius: 7, background: 'var(--rai)', color: 'var(--ink)', opacity: off ? 0.4 : 1, padding: 0 }}><Icon n={icon} s={14} /></button>;
   const range = (id: string, label: string, min: number, max: number, step: number, v: number, on: (v: number) => void, text: string, w: number) => (
-    <div style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 13 }}>
+    <div style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 13, minWidth: 0, whiteSpace: 'nowrap' }}>
       <label htmlFor={id} style={{ color: 'var(--mid)' }}>{label}</label>
-      <input id={id} type="range" min={min} max={max} step={step} value={v} onChange={(e) => on(+e.target.value)} style={{ width: w }} />
-      <span style={{ fontWeight: 650, minWidth: 68 }}>{text}</span>
+      <input id={id} type="range" min={min} max={max} step={step} value={v} onChange={(e) => on(+e.target.value)} style={{ flex: `0 1 ${w}px`, width: w, minWidth: 64 }} />
+      <span style={{ fontWeight: 650, minWidth: 68, flex: 'none' }}>{text}</span>
     </div>
   );
 
   return (
     <Card>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 34, padding: '14px 18px 12px', minHeight: 60, flex: 'none' }}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px clamp(20px, calc(20px + (100vw - 1240px) * .07), 34px)', padding: '14px 18px 12px', minHeight: 60, flex: 'none' }}>
         {f ? <>
           {fig('You saw', price(f.saw))}
           {fig('You got', price(f.got), 'var(--tr)')}
@@ -140,9 +141,12 @@ export function Book({ market, win, bounds, sizes, delay0, onWin }: { market: Ma
           {/* a thin book (Kuru's, or any at a big size) ends before the order does: say how much found nothing */}
           {f.left > 0 && f.coins > 0 ? fig('Not filled', `${Math.max(1, Math.round((f.left / f.coins) * 100))}%`, 'var(--dn)') : null}
         </> : <div style={{ fontSize: 14, color: 'var(--mid)' }}>{hit && hit.t === t && hit.message ? hit.message : stage && stage.empty ? 'Nothing was recorded in this stretch.' : 'Click the book to place an order at that moment.'}</div>}
-        <Grow />
-        {costs && costs.avg_bps !== null ? fig('Average moment', costs.avg_bps.toFixed(2) + ' bps', undefined, 20) : null}
-        {costs && costs.worst_bps !== null ? fig('Worst moment', costs.worst_bps.toFixed(2) + ' bps', undefined, 20) : null}
+        {costs ? (
+          <div style={{ display: 'flex', gap: 'inherit', marginLeft: 'auto' }}>
+            {costs.avg_bps !== null ? fig('Average moment', costs.avg_bps.toFixed(2) + ' bps', undefined, 20) : null}
+            {costs.worst_bps !== null ? fig('Worst moment', costs.worst_bps.toFixed(2) + ' bps', undefined, 20) : null}
+          </div>
+        ) : null}
       </div>
       <div style={{ flex: 1, minHeight: 0, borderTop: '1px solid var(--ln)' }}>
         <Surface ref={cv} paint={paint} label={`Recorded ${market.symbol} order book from ${clock(win.t0)} to ${clock(win.t1)}, with one order`} style={{ cursor: 'crosshair' }}
@@ -155,7 +159,7 @@ export function Book({ market, win, bounds, sizes, delay0, onWin }: { market: Ma
         {range('fill-size', 'Order', 0, sizes.length - 1, 1, size, setSize, '$' + usd.toLocaleString('en-US'), 150)}
         {range('fill-delay', 'Delay', 0, 3000, 50, delay, setDelay, delay + ' ms', 170)}
         <Grow />
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5, color: 'var(--mid)', whiteSpace: 'nowrap' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5, color: 'var(--mid)', whiteSpace: 'nowrap', flex: 'none' }}>
           {nav('Earlier', 'back', -len, win.t0 <= bounds.t0)}
           <span>{clock(win.t0)} to {clock(win.t1)}</span>
           {nav('Later', 'fwd', len, win.t1 >= bounds.t1)}

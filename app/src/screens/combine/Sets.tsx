@@ -72,7 +72,7 @@ export default function Sets(_: { params: Params; query: URLSearchParams }) {
                 <span style={{ display: 'block', padding: '2px 16px 0', fontSize: 12.5, color: 'var(--mid)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', width: '100%', boxSizing: 'border-box' }}>{s.parts}</span>
                 <span style={{ display: 'flex', alignItems: 'baseline', gap: 9, padding: '7px 16px 0' }}>
                   <span style={{ fontSize: 29, lineHeight: 1.05, fontWeight: 650, letterSpacing: '-.04em', fontVariantNumeric: 'tabular-nums', color: tone(q.net) }}>{usd(q.net)}</span>
-                  <span style={{ fontSize: 12.5, color: 'var(--mid)' }}>{q.n} trades</span>
+                  <span style={{ fontSize: 12.5, color: 'var(--mid)' }}>{q.n.toLocaleString('en-US')} trades</span>
                 </span>
                 <span style={{ display: 'block', flex: 1, minHeight: 0, width: '100%', marginTop: 6 }}>
                   <Surface aria-hidden="true" paint={(g, w, h) => {
@@ -89,7 +89,7 @@ export default function Sets(_: { params: Params; query: URLSearchParams }) {
           <div style={{ borderRadius: 12, background: tone(z.net), color: 'var(--inkon)', padding: '16px 20px 16px', flex: 'none' }}>
             <div style={{ fontSize: 19, fontWeight: 650, letterSpacing: '-.025em' }}>{r.name}</div>
             <div style={{ fontSize: 62, lineHeight: 1, fontWeight: 650, letterSpacing: '-.055em', margin: '10px 0 8px' }}>{usd(z.net)}</div>
-            <div style={{ display: 'flex', gap: 16, fontSize: 14, fontWeight: 600 }}><span>{z.n} trades</span><span>{Math.round(z.win * 100)}% won</span></div>
+            <div style={{ display: 'flex', gap: 16, fontSize: 14, fontWeight: 600 }}><span>{z.n.toLocaleString('en-US')} trades</span><span>{Math.round(z.win * 100)}% won</span></div>
           </div>
           <Card style={{ flex: 1, minHeight: 0 }}>
             <div style={{ padding: '14px 18px 8px', fontSize: 14, lineHeight: 1.4, color: 'var(--mid)', minHeight: 40 }}>{r.why}</div>

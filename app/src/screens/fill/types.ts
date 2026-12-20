@@ -15,7 +15,9 @@ export type Check = {
 export type Win = { t0: number; t1: number };
 /** `past`: the venue gives its own order book of days that are over (`live.past` lists them), from its `files` or
  * from the `chain` its book is on. `live`: the book can be recorded here as it happens. */
-export type FillState = { market: Market; recording: Rec | null; delay_ms: number; hold_ms: number; fee: number; past: boolean; past_from: 'files' | 'chain' | null; live: boolean; sizes: number[]; window: Win | null; last: Check | null };
+export type FillState = { market: Market; recording: Rec | null; delay_ms: number; hold_ms: number; fee: number; past: boolean; past_from: 'files' | 'chain' | null; live: boolean; sizes: number[]; window: Win | null; last: Check | null;
+  /** The newest saved test of this bot and market, when the check in `last` was made on an older one. `numbers`: it ran with other numbers. */
+  newer: { t: number; trades: number; numbers: boolean } | null };
 export type Prog = { phase: 'candles' | 'test' | 'book'; done?: number; total?: number; covered?: number; true_net?: number; candles?: number; day?: number; days?: Day[] };
 
 /** `live.past`: the days of order book a venue publishes. `bytes` is the file to download, `keeps` what the day takes here. */

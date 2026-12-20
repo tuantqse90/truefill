@@ -87,7 +87,7 @@ function Result({ r, dim }: { r: Good; dim?: boolean }) {
   );
 }
 
-const CELLS = '80px 26px 50px 50px minmax(0,1fr) 62px';
+const CELLS = '78px 24px 58px 58px minmax(0,1fr) 62px';
 function Trades({ list }: { list: Trade[] }) {
   if (!list.length) return <Note title="No trades" />;
   const cell = (right = true): CSSProperties => ({ textAlign: right ? 'right' : 'left', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' });
@@ -99,7 +99,7 @@ function Trades({ list }: { list: Trade[] }) {
       {list.map((t, i) => (
         <div key={i} style={{ display: 'grid', gridTemplateColumns: CELLS, gap: 7, alignItems: 'center', height: 25, padding: '0 12px', borderTop: '1px solid var(--grid)' }}>
           <span style={cell(false)}>{dtime(t.t_out)}</span><Sp c={t.side > 0 ? 'var(--up)' : 'var(--dn)'}>{t.side > 0 ? 'Buy' : 'Sell'}</Sp>
-          <span style={cell()}>{price(t.inp)}</span><span style={cell()}>{price(t.out)}</span><span style={{ ...cell(false), color: 'var(--mid)' }}>{t.why}</span><Sp c={tone(t.net)} w={600} style={cell()}>{money(t.net)}</Sp>
+          <span style={cell()}>{price(t.inp)}</span><span style={cell()}>{price(t.out)}</span><span style={{ ...cell(false), color: 'var(--mid)' }}>{t.why}</span><Sp c={tone(t.net)} w={600} style={cell()}>{money(t.net, Math.abs(t.net) < 1000 ? 2 : 0)}</Sp>
         </div>
       ))}
     </div>
@@ -128,6 +128,8 @@ function Editor({ file }: { file: string }) {
   const [res, setRes] = useState<Good | null>(null), [bad, setBad] = useState<Bad | null>(null), [changed, setChanged] = useState<Changed>(null);
   const [gone, setGone] = useState<RpcError | null>(null), [hostFail, setHostFail] = useState<RpcError | null>(null), [saveFail, setSaveFail] = useState<string | null>(null);
   const [run, setRun] = useState<number | null>(null), [now, setNow] = useState(0), [stopped, setStopped] = useState(false), [tab, setTab] = useState('Trades');
+  // a file of maker bots only: its name (Market making runs it)
+  const [maker, setMaker] = useState<string | null>(null);
   const S = useRef({ text: '', written: '', ready: false, live: true, timer: 0 as any, due: 0, grace: 0 as any, busy: false, again: false, since: 0, dragged: false, key: 0 }).current;
 
   const told = useCallback((about: About, text: string) => {
@@ -137,7 +139,7 @@ function Editor({ file }: { file: string }) {
   }, [S]);
 
   const show = useCallback((r: Good | Bad, stale: boolean) => {
-    setChanged(r.changed); setHostFail(null); setStopped(false);
+    setChanged(r.changed); setHostFail(null); setStopped(false); setMaker(null);
     if (r.error) {
       // a mistake half way through a word is not worth saying: wait until the typing has stopped
       if (stale) return;
@@ -171,7 +173,9 @@ function Editor({ file }: { file: string }) {
           show(r, S.again);
         } catch (e) {
           if (!S.live) return;
-          if (e instanceof RpcError && e.code === 'cancelled') { if (!S.again) setStopped(true); } else if (e instanceof RpcError) setHostFail(e); else setHostFail(new RpcError('bridge', String(e)));
+          if (e instanceof RpcError && e.code === 'cancelled') { if (!S.again) setStopped(true); }
+          else if (e instanceof RpcError && e.code === 'maker') { setMaker(String((e.detail as { name?: string } | undefined)?.name || 'Maker bot')); setHostFail(null); setBad(null); setRes(null); }
+          else if (e instanceof RpcError) setHostFail(e); else setHostFail(new RpcError('bridge', String(e)));
         }
       } while (S.again);
     } finally { S.busy = false; if (S.live) setRun(null); }
@@ -261,7 +265,7 @@ function Editor({ file }: { file: string }) {
 
   const slow = run !== null && now - run >= 300, secs = run !== null ? Math.floor((now - run) / 1000) : 0;
   const mine = (files.data || []).map((f) => ({ ...f, error: f.file === file ? (wrong ? err : null) : f.error }));
-  const next: [string, string, 'chart'] = ['Next: read the report', botPath(file, 'report'), 'chart'];
+  const next: [string, string, 'chart' | 'layers'] = maker ? ['Market making', `quote?bot=${encodeURIComponent(file)}`, 'layers'] : ['Next: read the report', botPath(file, 'report'), 'chart'];
   const nextStyle: CSSProperties = { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 8, height: 34, padding: '0 14px', borderRadius: 8, background: 'var(--yel)', color: '#060708', font: '650 13px/1 var(--font)', whiteSpace: 'nowrap', opacity: 0.4 };
 
   const left = (
@@ -284,6 +288,7 @@ function Editor({ file }: { file: string }) {
     : slow ? <><span style={{ width: 8, height: 8, borderRadius: '50%', background: 'var(--yel)', flex: 'none' }} /><span>{secs >= 1 ? `Testing, ${secs} s` : 'Testing'}</span><Grow />{secs >= 1 ? <B2 h={26} icon="stop" onClick={() => void rpc('bots.stop', { file }).catch(() => {})}>Stop</B2> : null}</>
     : stopped ? <><Icon n="stop" s={13} c="var(--low)" /><span style={{ color: 'var(--mid)' }}>Stopped before it finished</span><Grow /><B2 h={26} icon="play" onClick={flush}>Test again</B2></>
     : err ? <><Icon n="warn" s={15} w={2} /><span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{troubleLine(err)}</span></>
+    : maker ? <><Icon n="layers" s={14} c="var(--low)" /><span style={{ color: 'var(--mid)' }}>A maker bot: Market making tests it</span></>
     : hostFail ? <><Icon n="warn" s={14} c="var(--dn)" /><span style={{ color: 'var(--dn)' }}>Not tested</span></>
     : res ? <><Icon n="check" s={14} c="var(--up)" w={2.2} /><span>Tested {res.bars.toLocaleString('en-US')} bars, {res.n.toLocaleString('en-US')} {res.n === 1 ? 'trade' : 'trades'}, {money(res.net, 0)}</span></> : null;
   const loud = !saveFail && !slow && !stopped && wrong;
@@ -305,7 +310,13 @@ function Editor({ file }: { file: string }) {
     </Card>
   );
 
-  const right = hostFail ? (
+  const right = maker ? (
+    <Card style={{ gridRow: '1 / span 2' }}>
+      <Note title={`${maker} is a maker bot`} action={<B2 kind="main" icon="layers" to={`quote?bot=${encodeURIComponent(file)}`}>Market making</B2>}>
+        It keeps quotes on an order book instead of trading on candles. Market making tests it on a recorded book, and runs it on the live book on paper.
+      </Note>
+    </Card>
+  ) : hostFail ? (
     <Card style={{ gridRow: '1 / span 2' }}>
       {hostFail.code === 'not_found' && bot.meta
         ? <Note title={`${marketName(bot.meta.market)} is not on this Mac`} action={<B2 kind="main" to="data/add" icon="db">Get the data</B2>} />

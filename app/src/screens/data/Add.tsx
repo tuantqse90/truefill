@@ -14,7 +14,7 @@ type Listed = { venue: string; symbol: string; name: string; price: number | nul
 type List = { venue: string; t: number; fresh: boolean; why: string | null; problem: Problem | null; banned_until: number | null; markets: Listed[] };
 type Plan = {
   venue: string; venue_name: string; markets: number; bars: number; held: number; bars_new: number; requests: number; seconds: number; bytes: number;
-  cut: { tf: string; bars: number; from: number; days: number | null }[]; open_ended: boolean; banned_until: number | null;
+  cut: { tf: string; bars: number; from: number; days: number | null }[]; open_ended: boolean; banned_until: number | null; free: number | null;
 };
 type Len = '3m' | '1y' | 'all' | 'own';
 const LEN: [Len, string][] = [['3m', '3 months'], ['1y', '1 year'], ['all', 'Everything'], ['own', 'Dates']];
@@ -58,7 +58,9 @@ export default function Add({ query }: { params: Params; query: URLSearchParams 
   const [again, setAgain] = useState<List | null>(null), [asking, setAsking] = useState(false);
   const v = venues.find((x) => x.id === venue);
 
-  const asked = useRpc<List>('market.list', { venue }, [venue]);
+  // a venue found to be away while its list is still waited for: asked again, the list kept on this Mac answers at once
+  const away = v?.state === 'offline';
+  const asked = useRpc<List>('market.list', { venue }, [venue, away]);
   const list = again && again.venue === venue ? again : asked.data && asked.data.venue === venue ? asked.data : null;
   // the days typed under "Dates": the last 30 until changed; the last day counts whole
   const [own, setOwn] = useState(() => { const today = Math.floor(Date.now() / DAY) * DAY; return { from: today - 30 * DAY, to: today }; });
@@ -135,7 +137,7 @@ export default function Add({ query }: { params: Params; query: URLSearchParams 
             <span style={{ fontSize: 48, lineHeight: 1, fontWeight: 650, letterSpacing: '-.036em', whiteSpace: 'nowrap' }}>{running ? `${Math.round((pr?.share || 0) * 100)}%` : num(got)}</span>
             <span style={{ fontSize: 14, color: job.state === 'failed' ? 'var(--dn)' : 'var(--mid)', minWidth: 0 }}>
               {running ? (pr?.phase === 'waiting' ? `Waiting for ${plural(pr.ahead || 1, 'other download')} on ${v?.name}` : pr && pr.left_s !== null ? `${about(pr.left_s)} left` : 'Starting')
-                : job.state === 'done' ? `new ${got === 1 ? 'bar' : 'bars'} on this Mac` : job.state === 'cancelled' ? `new ${got === 1 ? 'bar' : 'bars'} kept, the download was stopped` : trouble(v?.name || 'The venue', job.error || { code: 'failed' })}
+                : job.state === 'done' ? `new ${got === 1 ? 'bar' : 'bars'} on this Mac` : job.state === 'cancelled' ? `new ${got === 1 ? 'bar' : 'bars'} kept, the download was stopped` : (got ? `new ${got === 1 ? 'bar' : 'bars'} kept. ` : '') + trouble(v?.name || 'The venue', job.error || { code: 'failed' })}
             </span>
             <span style={{ flex: 1 }} />
             {running ? <B2 icon="stop" h={50} style={{ fontSize: 17, borderRadius: 11, padding: '0 28px' }} onClick={dl.stop}>Stop</B2> : <>
@@ -204,6 +206,8 @@ export default function Add({ query }: { params: Params; query: URLSearchParams 
           <div role="status" style={{ display: 'flex', gap: 10, padding: '0 24px 16px', fontSize: 13.5, lineHeight: 1.45 }}><Icon n="warn" s={16} c="var(--dn)" w={1.8} style={{ marginTop: 2 }} /><span><b style={{ fontWeight: 650 }}>{trouble(v?.name || 'The venue', { code: 'banned', detail: { until_ms: ban } })}.</b> <span style={{ color: 'var(--mid)' }}>Nothing is asked of it until then. {list ? `These are its markets as of ${dtime(list.t)} UTC.` : ''}</span></span></div>
         ) : lost ? (
           <div role="status" style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '0 24px 16px', fontSize: 13.5, lineHeight: 1.45 }}><Icon n="warn" s={16} c="var(--dn)" w={1.8} /><span style={{ minWidth: 0 }}><b style={{ fontWeight: 650 }}>{trouble(v?.name || 'The venue', lost)}.</b> <span style={{ color: 'var(--mid)' }}>These are its markets as of {dtime(list!.t)} UTC.</span></span><span style={{ flex: 1 }} /><B2 h={30} onClick={() => void retry()} disabled={asking}>Try again</B2></div>
+        ) : p && p.free != null && p.bytes > p.free ? (
+          <div role="status" style={{ display: 'flex', gap: 10, padding: '0 24px 16px', fontSize: 13.5, lineHeight: 1.45 }}><Icon n="warn" s={16} c="var(--dn)" w={1.8} style={{ marginTop: 2 }} /><span><b style={{ fontWeight: 650 }}>Not enough room.</b> <span style={{ color: 'var(--mid)' }}>This takes {p.open_ended ? 'up to ' : ''}{bytes(p.bytes)} and {bytes(p.free)} is free on this disk. Pick fewer markets, fewer days or a longer timeframe.</span></span></div>
         ) : p && p.cut.length ? (
           <div role="status" style={{ display: 'flex', gap: 10, padding: '0 24px 16px', fontSize: 13.5, lineHeight: 1.45, color: 'var(--tr)' }}><Icon n="warn" s={16} w={1.8} style={{ marginTop: 2 }} /><span>On {p.venue_name} {p.cut.map((c) => `${tfName(c.tf)} goes back ${c.days ? reachText(c.days * 86_400_000) : 'less'}`).join(', ')}. The download starts there.</span></div>
         ) : null}

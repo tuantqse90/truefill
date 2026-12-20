@@ -1,17 +1,57 @@
 [build-system]
-requires = ["maturin>=1.7,<2"]
+requires = ["maturin>=1.9,<2"]
 build-backend = "maturin"
 
 [project]
 name = "truefill"
-version = "0.1.1"
+version = "0.1.2"
 description = "Write a trading bot in Python and test it on past candles. The library behind the Truefill app."
 requires-python = ">=3.10"
-license = { text = "Apache-2.0" }
+license = "Apache-2.0"
+# the compiled core holds the quoter a maker bot quotes through, which is built on Monte (Apache 2.0): its licence
+# and the NOTICE go in the wheel as they go in the app
+license-files = ["LICENSE", "app/src-tauri/resources/licenses/NOTICE", "app/src-tauri/resources/licenses/monte/LICENSE"]
 readme = "python/README.md"
+authors = [{ name = "Truefill" }]
+keywords = ["trading", "backtest", "backtesting", "trading-bot", "indicators", "crypto", "perpetuals", "funding"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Financial and Insurance Industry",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Rust",
+    "Topic :: Office/Business :: Financial :: Investment",
+]
+
+[project.urls]
+Homepage = "https://github.com/tuantqse90/truefill"
+Source = "https://github.com/tuantqse90/truefill"
+Documentation = "https://github.com/tuantqse90/truefill/blob/main/python/DOCS.md"
+Changelog = "https://github.com/tuantqse90/truefill/blob/main/CHANGELOG.md"
+Issues = "https://github.com/tuantqse90/truefill/issues"
+
+[project.scripts]
+truefill = "truefill.__main__:main"
 
 [tool.maturin]
 manifest-path = "crates/py/Cargo.toml"
 python-source = "python"
 module-name = "truefill._core"
 features = ["pyo3/extension-module"]
+# the sdist builds the core from source: the crate, the maths it wraps, the lock file; not the tests' data
+exclude = [
+    { path = "python/tests/**/*", format = "sdist" },
+]
+
+# no Rust SBOM in the wheel: maturin writes the build machine's absolute paths into it
+[tool.maturin.sbom]
+rust = false

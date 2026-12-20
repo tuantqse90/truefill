@@ -6,7 +6,7 @@ import { bytes, price, tfName } from '../../fmt';
 import { go } from '../../router';
 import { Market, useJob, useRpc } from '../../rpc';
 import { Theme } from '../../theme';
-import { B2, Coin, Grow, Icon, IconName, Pills, useDebounced } from '../../ui';
+import { B2, Coin, Grow, Icon, IconName, Named, Pills, baseOf, useDebounced } from '../../ui';
 import { many } from '../account/api';
 import { H1, Lights, LINK, useEnter, Wrong } from './parts';
 
@@ -96,9 +96,9 @@ export default function Setup() {
   const sample = held.data?.[0];
   const p = busy ? dl.job?.progress : null, at = p?.items[p.at];
   const big = busy ? `${Math.floor((p?.share || 0) * 100)}%` : !picked.length ? 'No download' : pl ? bytes(pl.bytes) : plan.error ? many(picked.length, 'market') : '\u00a0';
-  const small = busy ? (!p || p.phase === 'waiting' ? `Waiting for ${name(venue)}` : `${at?.market.symbol || ''}, ${p.phase}${p.items.length > 1 ? `, ${p.at + 1} of ${p.items.length}` : ''}`)
+  const small = busy ? (!p || p.phase === 'waiting' || !at ? `Waiting for ${name(venue)}` : <Named s={at.market.symbol} z={18} style={{ minWidth: 0 }}>{baseOf(at.market.symbol)}, {p.phase}{p.items.length > 1 ? `, ${p.at + 1} of ${p.items.length}` : ''}</Named>)
     : picked.length ? (plan.error ? plan.error.message : `${many(picked.length, 'market')}, ${tfName(tf)} candles and funding${pl?.open_ended ? ', at most' : ''}`)
-    : sample ? `${sample.symbol} on ${name(sample.venue)} is on this Mac already` : 'Pick a market to start with';
+    : sample ? <Named s={sample.symbol} z={18} style={{ minWidth: 0 }}>{baseOf(sample.symbol)} on {name(sample.venue)} is on this Mac</Named> : 'Pick a market to start with';
 
   return (
     <div style={{ flex: 1, minHeight: 0, position: 'relative', overflow: 'auto', background: 'var(--app)', color: 'var(--ink)', fontSize: 14, lineHeight: 1.45 }}>
@@ -159,7 +159,7 @@ export default function Setup() {
         <div style={{ display: 'flex', alignItems: 'center', gap: 22, paddingTop: 6 }}>
           <div style={{ display: 'flex', alignItems: 'baseline', gap: 12, minWidth: 0 }}>
             <span style={{ fontSize: 44, fontWeight: 650, letterSpacing: '-.04em', whiteSpace: 'nowrap' }}>{big}</span>
-            <span style={{ fontSize: 16, color: 'var(--mid)', whiteSpace: 'nowrap' }}>{small}</span>
+            <span style={{ display: 'flex', minWidth: 0, fontSize: 16, color: 'var(--mid)', whiteSpace: 'nowrap' }}>{small}</span>
           </div>
           <Grow />
           {busy ? null : (

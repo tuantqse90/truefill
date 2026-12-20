@@ -3,7 +3,7 @@
 import { createContext, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { dtime } from './fmt';
 import { A, go, match, Route, useRoute } from './router';
-import { rpc, useEvents } from './rpc';
+import { otherOpen, rpc, useEvents } from './rpc';
 import { setTheme, Theme } from './theme';
 import { Icon, IconName, Mark, Note } from './ui';
 import chart, { Overlays } from './screens/chart';
@@ -45,7 +45,7 @@ function Top({ active }: { active?: string }) {
   useEffect(() => { count(); window.addEventListener('truefill:notes', count); return () => window.removeEventListener('truefill:notes', count); }, [count]);
   useEvents((e) => { if (e.kind === 'notify') count(); });
   return (
-    <header data-tauri-drag-region style={{ height: 52, flex: 'none', display: 'flex', alignItems: 'center', gap: 16, padding: '0 16px', paddingLeft: inApp() ? 84 : 16, borderBottom: '1px solid var(--ln)', fontSize: 12.5, boxSizing: 'border-box' }}>
+    <header data-tauri-drag-region style={{ height: 52, flex: 'none', display: 'flex', alignItems: 'center', gap: 16, padding: '0 16px', paddingLeft: inApp() && navigator.platform.startsWith('Mac') ? 84 : 16, borderBottom: '1px solid var(--ln)', fontSize: 12.5, boxSizing: 'border-box' }}>
       {inApp() ? null : <div style={{ display: 'flex', gap: 8 }} aria-hidden="true">{['#EC6A5E', '#F4BF4F', '#61C554'].map((c) => <span key={c} style={{ width: 12, height: 12, borderRadius: '50%', background: c }} />)}</div>}
       <A to="" style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 650, fontSize: 15, letterSpacing: '-.01em', color: 'var(--ink)' }}><Mark s={18} />Truefill</A>
       <nav style={{ display: 'flex', gap: 2 }}>
@@ -80,8 +80,15 @@ function Foot({ venues }: { venues: Venue[] }) {
 export function App() {
   const { path, query } = useRoute();
   const [state, setState] = useState<AppState | null>(null), [venues, setVenues] = useState<Venue[]>([]), [err, setErr] = useState<string | null>(null), [overlay, open] = useState<string | null>(null);
+  const [other, setOther] = useState<{ version: string | null } | null>(null);
   const reload = useCallback(async () => {
-    try { const s = await rpc<AppState>('app.state'); setState(s); setTheme(s.settings.theme); setVenues(await rpc<Venue[]>('market.venues')); setErr(null); } catch (e: any) { setErr(e.message || String(e)); }
+    try { const s = await rpc<AppState>('app.state'); setState(s); setTheme(s.settings.theme); setVenues(await rpc<Venue[]>('market.venues')); setErr(null); setOther(null); } catch (e: any) {
+      if (e.code !== 'waits') { setErr(e.message || String(e)); return; }
+      // another Truefill is at work on this data: this one starts once it is gone (or it is just starting: asked again at once)
+      const o = await otherOpen().catch(() => null);
+      if (o) setOther(o);
+      setTimeout(() => void reload(), o ? 2000 : 250);
+    }
   }, []);
   useEffect(() => { void reload(); }, [reload]);
   // The first time the app opens it starts on the set-up screen (markets, paper money, look; it can be skipped).
@@ -118,6 +125,14 @@ export function App() {
   const ctx = useMemo(() => (state ? { state, venues, reload, set, overlay, open } : null), [state, venues, reload, set, overlay]);
   const hit = match(ROUTES, path);
   useEffect(() => { document.title = hit?.route.title ? `${hit.route.title}, Truefill` : 'Truefill'; }, [hit?.route.title]);
+  if (other && !state) return (
+    <div style={{ height: '100%', display: 'flex' }} data-tauri-drag-region>
+      <Note title="Another Truefill is open">
+        {other.version ? `Truefill ${other.version}` : 'It'} has your bots and data now. Two at once would run every paper bot twice, so this one waits.
+        Click its icon in the menu bar and choose Quit Truefill. This one starts then.
+      </Note>
+    </div>
+  );
   if (err && !state) return <div style={{ height: '100%', display: 'flex' }}><Note title="Truefill could not start" tone="dn">{err}</Note></div>;
   if (!ctx) return null;
   const S = hit?.route.screen;

@@ -4,7 +4,7 @@ import { CSSProperties, ReactNode } from 'react';
 import { dday, money, p2, short, tfName } from '../../fmt';
 import { A } from '../../router';
 import { Market, RpcError } from '../../rpc';
-import { B2, Icon, Note } from '../../ui';
+import { B2, Icon, Note, tidy } from '../../ui';
 
 /** The two extra line colours of the kit (violet, teal): fixed in both themes. */
 export const EX = { v: '#A78BFA', t: '#2FD3BE' } as const;
@@ -12,7 +12,7 @@ export const EX = { v: '#A78BFA', t: '#2FD3BE' } as const;
 export const usd = (v: number) => money(v, 0);
 /** A price in the header of a chart: two decimals for a coin worth a dollar or more. */
 export const px = (v: number) => { const a = Math.abs(v); return v.toFixed(a >= 1 ? 2 : a >= 0.01 ? 4 : 6); };
-export const title = (m: Market) => `${m.symbol} ${tfName(m.tf)}`;
+export const title = (m: Market) => `${tidy(m.symbol)} ${tfName(m.tf)}`;
 /** "hours" on one hour bars, "bars" on any other. */
 export const barWord = (m: Market) => (m.tf === '1h' ? 'hours' : 'bars');
 

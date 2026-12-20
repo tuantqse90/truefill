@@ -1,19 +1,20 @@
-// Paper market making: a quoting rule (a bid and an ask around the mid, refreshed, kept within a limit) tested on a
-// recorded order book, or quoting on the live book on paper. The left column is the rule and the runs; the right is
-// the run: profit marked to the mid and where it came from, the inventory over time, the markouts, every fill. The
-// host does all of it (`quote.state`, `quote.test`, `quote.start`, `quote.get`); this screen asks and draws.
-import { CSSProperties, ReactNode, useCallback, useEffect, useState } from 'react';
+// Paper market making: a quoting rule (a bid and an ask around the mid, refreshed, kept within a limit), or a
+// person's maker bot (a `Maker` class of a bot file), tested on a recorded order book, or quoting on the live book on
+// paper. The left column is the rule or the bot and the runs; the right is the run: profit marked to the mid and
+// where it came from, the inventory over time, the markouts, every fill. The host does all of it (`quote.state`,
+// `quote.test`, `quote.start`, `quote.get`); this screen asks and draws.
+import { CSSProperties, ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import { GRID, R } from '../../app';
-import { VENUE } from '../../bot';
-import { ticks } from '../../chart/draw';
+import { botPath, VENUE } from '../../bot';
+import { tickDp, ticks } from '../../chart/draw';
 import { Surface } from '../../chart/Surface';
 import { dday, dtime, fix, money, p2, pct, span } from '../../fmt';
-import { go, Screen } from '../../router';
+import { A, go, Screen } from '../../router';
 import { rpc, useEvents, useJob } from '../../rpc';
 import { alpha, FONT, P } from '../../theme';
-import { B2, baseOf, Card, Coin, Confirm, Grow, Icon, Note, Panel, Pills } from '../../ui';
+import { B2, baseOf, Card, Coin, Confirm, Grow, Icon, Named, Note, Panel, Pills } from '../../ui';
 import { px } from '../paper/parts';
-import { Mk, Point, Prog, QFill, Quoted, QuoteState, Rule, Run, RunRow, Sides } from './types';
+import { Maker, Mk, Point, Prog, QFill, Quoted, QuoteState, Rule, Run, RunRow, Sides } from './types';
 
 const INK = '#060708';
 const tone = (x: number | null | undefined) => (x === null || x === undefined ? 'var(--ink)' : x >= 0 ? 'var(--up)' : 'var(--dn)');
@@ -25,13 +26,17 @@ const bps = (x: number | null) => (x === null ? 'not known' : `${x > 0 ? '+' : '
 const clock = (t: number) => { const d = new Date(t); return `${p2(d.getUTCHours())}:${p2(d.getUTCMinutes())}:${p2(d.getUTCSeconds())}`; };
 const lineName: Record<string, string> = { connecting: 'Connecting', live: 'Live', quiet: 'Quiet', offline: 'Offline', stopped: 'Stopped' };
 
-/** The rule as the person types it: text in the fields, read into a rule when a run starts. */
-type Form = { unit: 'bps' | 'ticks'; spread: string; sizeIn: 'usd' | 'coins'; size: string; refresh: string; most: string; skew: string; sides: Sides; fee: string; stretch: number };
-const formOf = (r: Rule, fee: number): Form => ({
+/** The rule as the person types it: text in the fields, read into a rule when a run starts. `by`: who quotes, the rule
+ * (empty) or a maker bot (`file/Name`). */
+type Form = { unit: 'bps' | 'ticks'; spread: string; sizeIn: 'usd' | 'coins'; size: string; refresh: string; most: string; skew: string; sides: Sides; fee: string; stretch: number; by: string };
+const formOf = (r: Rule, fee: number, by = ''): Form => ({
   unit: 'bps' in r.spread ? 'bps' : 'ticks', spread: String('bps' in r.spread ? r.spread.bps : r.spread.ticks),
   sizeIn: 'usd' in r.size ? 'usd' : 'coins', size: String('usd' in r.size ? r.size.usd : r.size.coins),
-  refresh: String(r.refresh_ms), most: String(r.max_inv), skew: String(r.skew_bps), sides: r.sides, fee: String(+(fee * 100).toFixed(4)), stretch: -1,
+  refresh: String(r.refresh_ms), most: String(r.max_inv), skew: String(r.skew_bps), sides: r.sides, fee: String(+(fee * 100).toFixed(4)), stretch: -1, by,
 });
+const makerKey = (b: Maker) => `${b.file}/${b.name}`;
+/** The maker bot a form names, when it is one of the folder's. */
+const makerOf = (st: QuoteState, f: Form) => (f.by ? (st.makers || []).find((b) => makerKey(b) === f.by) || null : null);
 function ruleOf(f: Form): Rule | string {
   const n = (s: string) => (s.trim() === '' ? NaN : Number(s.replace(/,/g, '')));
   const [sp, sz, rf, mo, sk] = [n(f.spread), n(f.size), n(f.refresh), n(f.most), n(f.skew)];
@@ -72,19 +77,28 @@ function Setup({ st, form, setForm, onMarket, onTest, onLive, busy, err, quiet }
   const key = (x: Mk) => `${x.venue}/${x.symbol}`, str = st.stretches || [], up = (p: Partial<Form>) => setForm({ ...form, ...p });
   const stretchList: [string, string][] = [...str.map(([a, b], k): [string, string] => [String(k), `${dtime(a)} to ${clock(b)}, ${span(b - a)}`]).reverse(), ...(str.length > 1 ? [['all', 'Every recorded stretch'] as [string, string]] : [])];
   const pick = form.stretch < 0 ? String(str.length - 1) : form.stretch >= str.length ? 'all' : String(form.stretch);
+  const makers = st.makers || [], bot = makerOf(st, form);
   return (
     <Card style={{ padding: 16, gap: 10, flex: 'none' }}>
       <div style={{ fontSize: 15, fontWeight: 650 }}>Market making on paper</div>
       <div style={{ fontSize: 12.5, color: 'var(--mid)', lineHeight: 1.5 }}>A bid and an ask around the mid, on the venue's real book: they wait in its queue, fill when trades reach them, and take time to move. No order is ever sent.</div>
-      <Pick label="Market" value={key(m)} list={list.map((x) => [key(x), mkName(x)])} onChange={(v) => { const x = list.find((y) => key(y) === v); if (x) onMarket(x); }} />
+      <div style={{ display: 'grid', gridTemplateColumns: '22px minmax(0,1fr)', gap: 8, alignItems: 'center' }}><Coin s={m.symbol} z={22} />
+        <Pick label="Market" value={key(m)} list={list.map((x) => [key(x), mkName(x)])} onChange={(v) => { const x = list.find((y) => key(y) === v); if (x) onMarket(x); }} /></div>
       {str.length ? <Pick label="Stretch" value={pick} list={stretchList} onChange={(v) => up({ stretch: v === 'all' ? str.length : +v })} /> : null}
-      <Num label="Half spread" value={form.spread} onChange={(v) => up({ spread: v })} after={<Pills<Form['unit']> h={30} list={[['bps', 'bps'], ['ticks', 'ticks']]} value={form.unit} onChange={(v) => up({ unit: v })} label="Spread unit" />} />
-      <Num label="Each quote" value={form.size} onChange={(v) => up({ size: v })} after={<Pills<Form['sizeIn']> h={30} list={[['usd', 'USD'], ['coins', baseOf(m.symbol)]]} value={form.sizeIn} onChange={(v) => up({ sizeIn: v })} label="Size unit" />} />
-      <Num label="Most to hold" value={form.most} onChange={(v) => up({ most: v })} after={<span style={{ fontSize: 12, color: 'var(--low)', width: 34 }}>{form.sizeIn === 'usd' ? 'USD' : baseOf(m.symbol)}</span>} />
-      <Num label="Skew at most" value={form.skew} onChange={(v) => up({ skew: v })} after={<span style={{ fontSize: 12, color: 'var(--low)', width: 34 }}>bps</span>} />
-      <Num label="Look again every" value={form.refresh} onChange={(v) => up({ refresh: v })} after={<span style={{ fontSize: 12, color: 'var(--low)', width: 34 }}>ms</span>} />
+      <Pick label="Quotes by" value={bot ? form.by : ''} list={[['', 'The rule below'], ...makers.map((b): [string, string] => [makerKey(b), `${b.name}, ${b.file}`])]} onChange={(v) => up({ by: v })} />
+      {bot ? (
+        <div style={{ fontSize: 12.5, color: 'var(--mid)', lineHeight: 1.5 }}>
+          {bot.doc || 'A maker bot of yours.'} <A to={botPath(bot.file, 'code')} style={{ color: 'var(--ink)', fontWeight: 600 }}>Open its code</A>
+        </div>
+      ) : <>
+        <Num label="Half spread" value={form.spread} onChange={(v) => up({ spread: v })} after={<Pills<Form['unit']> h={30} list={[['bps', 'bps'], ['ticks', 'ticks']]} value={form.unit} onChange={(v) => up({ unit: v })} label="Spread unit" />} />
+        <Num label="Each quote" value={form.size} onChange={(v) => up({ size: v })} after={<Pills<Form['sizeIn']> h={30} list={[['usd', 'USD'], ['coins', baseOf(m.symbol)]]} value={form.sizeIn} onChange={(v) => up({ sizeIn: v })} label="Size unit" />} />
+        <Num label="Most to hold" value={form.most} onChange={(v) => up({ most: v })} after={<span style={{ fontSize: 12, color: 'var(--low)', width: 34 }}>{form.sizeIn === 'usd' ? 'USD' : baseOf(m.symbol)}</span>} />
+        <Num label="Skew at most" value={form.skew} onChange={(v) => up({ skew: v })} after={<span style={{ fontSize: 12, color: 'var(--low)', width: 34 }}>bps</span>} />
+        <Num label="Look again every" value={form.refresh} onChange={(v) => up({ refresh: v })} after={<span style={{ fontSize: 12, color: 'var(--low)', width: 34 }}>ms</span>} />
+      </>}
       <Num label="Maker fee" value={form.fee} onChange={(v) => up({ fee: v })} after={<span style={{ fontSize: 12, color: 'var(--low)', width: 34 }}>%</span>} />
-      <Pills<Sides> list={[['both', 'Both sides'], ['bid', 'Bid only'], ['ask', 'Ask only']]} value={form.sides} onChange={(v) => up({ sides: v })} label="Sides" />
+      {bot ? null : <Pills<Sides> list={[['both', 'Both sides'], ['bid', 'Bid only'], ['ask', 'Ask only']]} value={form.sides} onChange={(v) => up({ sides: v })} label="Sides" />}
       <div style={{ fontSize: 12, color: 'var(--low)', lineHeight: 1.5 }}>
         {st.fee_note} A quote reaches the book {st.submit_ms} ms after it is decided, a cancel takes {st.cancel_ms} ms. {st.delay_note}
       </div>
@@ -94,6 +108,7 @@ function Setup({ st, form, setForm, onMarket, onTest, onLive, busy, err, quiet }
         {st.live ? <B2 icon="play" onClick={onLive} disabled={busy}>Live</B2> : null}
       </div>
       {!str.length ? <div style={{ fontSize: 12, color: 'var(--low)', lineHeight: 1.5 }}>There is no recording of {baseOf(m.symbol)} yet. Record its book from True fill or Data, or quote it live.</div> : null}
+      {!makers.length ? <div style={{ fontSize: 12, color: 'var(--low)', lineHeight: 1.5 }}>A maker bot of your own can quote instead of the rule: a class that extends Maker, in any bot file. <A to="docs" style={{ color: 'var(--ink)', fontWeight: 600 }}>How to write one</A></div> : null}
     </Card>
   );
 }
@@ -107,7 +122,7 @@ function Runs({ rows, at }: { rows: RunRow[]; at: string | null }) {
           <Coin s={r.market.symbol} z={18} />
           <span style={{ minWidth: 0 }}>
             <span style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600, fontSize: 13, whiteSpace: 'nowrap' }}>{mkName(r.market)}{r.on ? <span aria-label="running" style={{ width: 7, height: 7, borderRadius: 4, background: 'var(--up)' }} /> : null}</span>
-            <span style={{ display: 'block', color: 'var(--low)', fontSize: 12, whiteSpace: 'nowrap' }}>{r.kind === 'live' ? (r.on ? 'Live, since ' + dtime(r.t) : 'Live, stopped') : 'Test, ' + dtime(r.from)}, {r.fills_n} fills</span>
+            <span style={{ display: 'block', color: r.error ? 'var(--dn)' : 'var(--low)', fontSize: 12, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{r.bot ? r.bot + ', ' : ''}{r.kind === 'live' ? (r.on ? 'live, since ' + dtime(r.t) : r.error ? 'stopped on a mistake' : 'quoted live on paper') : 'test, ' + dtime(r.from)}, {r.fills_n} fills</span>
           </span>
           <span style={{ fontWeight: 650, fontSize: 13.5, color: tone(r.pnl) }}>{r.pnl === null ? '' : money(r.pnl, 2)}</span>
         </button>
@@ -127,11 +142,12 @@ function paintRun(g: CanvasRenderingContext2D, w: number, h: number, pts: Point[
   const pd = (hi - lo) * 0.1; lo -= pd; hi += pd;
   const most = Math.max(...I.map(Math.abs), 1e-12);
   const t0 = pts[0].t, t1 = pts[n - 1].t > t0 ? pts[n - 1].t : t0 + 1, X = (t: number) => ((t - t0) / (t1 - t0)) * (W - 8), Y = (v: number) => ((hi - v) / (hi - lo)) * top;
+  const tk = ticks(lo, hi, 4), dp = hi - lo < 20 ? tickDp(tk, 2) : 0;  // a small order's profit is in tenths of a cent, or less
   g.font = '11px ' + FONT; g.textBaseline = 'middle'; g.lineWidth = 1;
-  for (const v of ticks(lo, hi, 4)) {
+  for (const v of tk) {
     const y = Math.round(Y(v)) + 0.5;
     g.strokeStyle = p.grid; g.beginPath(); g.moveTo(0, y); g.lineTo(W, y); g.stroke();
-    g.fillStyle = p.low; g.textAlign = 'left'; g.fillText(money(v, Math.abs(hi - lo) < 20 ? 2 : 0, false), W + 9, y);
+    g.fillStyle = p.low; g.textAlign = 'left'; g.fillText(money(v, dp, false), W + 9, y);
   }
   const y0 = Math.round(Y(0)) + 0.5;
   g.strokeStyle = p.low; g.setLineDash([2, 3]); g.beginPath(); g.moveTo(0, y0); g.lineTo(W, y0); g.stroke(); g.setLineDash([]);
@@ -248,15 +264,17 @@ function Fills({ list, total }: { list: QFill[]; total: number }) {
 
 /** One run whole: what it is, the answer, the line, the markouts, the fills. */
 function Shown({ run, onStop, onDelete }: { run: Run; onStop: () => void; onDelete: () => void }) {
-  const q = run.answer, c = run.cfg, r = c.rule, m = run.market;
-  const how = `${'bps' in r.spread ? r.spread.bps + ' bps' : r.spread.ticks + (r.spread.ticks === 1 ? ' tick' : ' ticks')} from the mid, ${'usd' in r.size ? money(r.size.usd, 0, false) : coins(r.size.coins) + ' ' + baseOf(m.symbol)} a quote${r.sides === 'both' ? '' : r.sides === 'bid' ? ', bid only' : ', ask only'}, maker fee ${pct(c.maker_fee, 3, false)}${run.fee_from === 'unknown' ? ' (not known)' : run.fee_from === 'set' ? ' (set)' : ''}`;
+  const q = run.answer, c = run.cfg, r = c.rule, m = run.market, b = run.bot;
+  const by = b ? `Quoted by ${b.name} (${b.file})${q.looks ? `, asked ${q.looks.toLocaleString('en-US')} times` : ''}`
+    : `${'bps' in r.spread ? r.spread.bps + ' bps' : r.spread.ticks + (r.spread.ticks === 1 ? ' tick' : ' ticks')} from the mid, ${'usd' in r.size ? money(r.size.usd, 0, false) : coins(r.size.coins) + ' ' + baseOf(m.symbol)} a quote${r.sides === 'both' ? '' : r.sides === 'bid' ? ', bid only' : ', ask only'}`;
+  const how = `${by}, maker fee ${pct(c.maker_fee, 3, false)}${run.fee_from === 'unknown' ? ' (not known)' : run.fee_from === 'set' ? ' (set)' : run.fee_from === 'chain' ? ' (from the chain)' : ''}`;
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minHeight: 0, minWidth: 0 }}>
       <Card style={{ flexDirection: 'row', alignItems: 'center', gap: 12, padding: '10px 14px 10px 18px', flex: 'none' }}>
         <Coin s={m.symbol} z={22} />
         <div style={{ minWidth: 0 }}>
           <div style={{ fontSize: 14.5, fontWeight: 650, whiteSpace: 'nowrap' }}>
-            {mkName(m)}, {run.kind === 'live' ? (run.on ? 'quoting live on paper' : 'live, stopped') : 'test on the recording'}
+            {mkName(m)}, {run.kind === 'live' ? (run.on ? 'quoting live on paper' : 'quoted live on paper') : 'test on the recording'}
             {run.on ? <span style={{ marginLeft: 10, fontSize: 12.5, fontWeight: 600, color: run.line === 'live' ? 'var(--up)' : 'var(--dn)' }} title={run.why || undefined}>{lineName[run.line || ''] || run.line}</span> : null}
           </div>
           <div style={{ fontSize: 12, color: 'var(--low)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
@@ -266,6 +284,13 @@ function Shown({ run, onStop, onDelete }: { run: Run; onStop: () => void; onDele
         <Grow />
         {run.on ? <B2 icon="stop" onClick={onStop}>Stop</B2> : <B2 kind="ghost" icon="trash" onClick={onDelete}>Delete</B2>}
       </Card>
+      {run.error ? (
+        <Card style={{ padding: '12px 18px', gap: 4, flex: 'none', background: 'var(--dn)', color: 'var(--inkon)' }}>
+          <div style={{ fontSize: 14, fontWeight: 650 }}>{run.error.title || 'Stopped'}{run.error.here && run.error.line ? `, line ${run.error.line}` : ''}: {run.error.short}</div>
+          {run.error.means ? <div style={{ fontSize: 12.5, lineHeight: 1.5 }}>{run.error.means}</div> : null}
+          {b ? <A to={botPath(b.file, 'code')} style={{ fontSize: 12.5, fontWeight: 650, color: 'var(--inkon)', textDecoration: 'underline' }}>Open its code</A> : null}
+        </Card>
+      ) : null}
       <Headline q={q} />
       <Figures q={q} symbol={m.symbol} />
       <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0,1fr) 330px', gap: 8, minHeight: 0, flex: 1 }}>
@@ -281,9 +306,15 @@ function Shown({ run, onStop, onDelete }: { run: Run; onStop: () => void; onDele
           <Card style={{ padding: '12px 16px', gap: 6, fontSize: 12.5, color: 'var(--mid)', lineHeight: 1.5, flex: 'none' }}>
             <div style={{ color: 'var(--ink)', fontWeight: 600 }}>How it was filled</div>
             <div>Each quote joined the back of its price's queue and filled only when trades took what was ahead of it, or when the book moved through it. A quote reached the book {c.submit_ms} ms after it was decided and a cancel took {c.cancel_ms} ms; a quote that would have taken was refused. Prices are on the book's step of {q.tick === null ? 'the book' : q.tick}.</div>
-            <div>The most to hold stops a quote that would add to what is held, valued at the mid when the quote is sent. It never sells what is held.</div>
+            {b ? <div>{b.name} was asked every so often, when one of its quotes filled and when the best price moved, and chose the quotes; a quote at a price it already had kept its place.</div>
+              : <div>The most to hold stops a quote that would add to what is held, valued at the mid when the quote is sent. It never sells what is held.</div>}
             {q.holes ? <div>A gap of more than {c.gap_ms / 1000} s with no word from the venue is a hole: every quote is taken as gone, and its time is left out.</div> : null}
           </Card>
+          {run.printed ? (
+            <Panel title="Printed" style={{ ...R, flex: '0 1 auto', minHeight: 0 }} bodyStyle={{ overflow: 'auto', maxHeight: 220 }}>
+              <pre style={{ margin: 0, padding: '8px 16px 12px', font: '500 12px/1.55 var(--mono)', color: 'var(--mid)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{run.printed.slice(-6000)}</pre>
+            </Panel>
+          ) : null}
         </div>
       </div>
     </div>
@@ -309,19 +340,25 @@ function Running({ p, onStop }: { p: Prog | null; onStop: () => void }) {
   );
 }
 
-const Quote: Screen = ({ params }) => {
-  const id = params.id || null;
+const Quote: Screen = ({ params, query }) => {
+  const id = params.id || null, asked = query.get('bot');
   const [st, setSt] = useState<QuoteState | null>(null), [err, setErr] = useState<string | null>(null), [form, setForm] = useState<Form | null>(null);
   const [run, setRun] = useState<Run | null>(null), [busy, setBusy] = useState(false), [ask, setAsk] = useState<'stop' | 'delete' | null>(null);
   const { job, start, stop, clear } = useJob<Run, Prog>();
+  // only the newest ask is shown: an older answer that comes later (the first one reads every bot file) is dropped
+  const asking = useRef(0);
 
   const load = useCallback(async (m?: Mk | null, keep = false) => {
+    const n = ++asking.current;
     try {
       const s = await rpc<QuoteState>('quote.state', m ? { market: m } : {});
+      if (n !== asking.current) return;
       setSt(s); setErr(null);
-      if (!keep && s.rule) setForm(formOf(s.rule, s.maker_fee ?? 0));
+      // `quote?bot=<file>` opens on that file's first maker bot
+      const first = asked ? (s.makers || []).find((b) => b.file === asked) : undefined;
+      if (!keep && s.rule) setForm((f) => formOf(s.rule as Rule, s.maker_fee ?? 0, first ? makerKey(first) : f?.by || ''));
     } catch (e) { setErr((e as Error).message); }
-  }, []);
+  }, [asked]);
   useEffect(() => { void load(); }, [load]);
 
   const get = useCallback(async () => {
@@ -339,6 +376,8 @@ const Quote: Screen = ({ params }) => {
     if (typeof rule === 'string') { setErr(rule); return null; }
     if (!Number.isFinite(fee)) { setErr('The maker fee is a percent, such as 0.015.'); return null; }
     const a: Record<string, unknown> = { market: st.market, rule };
+    const bot = makerOf(st, form);
+    if (bot) a.bot = { file: bot.file, name: bot.name };
     // a fee that is not the venue's is sent; the venue's is left to the host, so the answer says where it came from
     if (Math.abs(fee / 100 - (st.maker_fee ?? 0)) > 1e-12) a.maker_fee = fee / 100;
     return a;
@@ -388,9 +427,12 @@ const Quote: Screen = ({ params }) => {
     : shown ? <Shown run={shown} onStop={() => setAsk('stop')} onDelete={() => setAsk('delete')} />
     : (
       <Card style={{ padding: 28, gap: 10, alignSelf: 'start' }}>
-        <div style={{ fontSize: 20, fontWeight: 650, letterSpacing: '-.02em' }}>Test a quoting rule on {mkName(st.market)}</div>
+        <Named s={st.market.symbol} z={24} gap={10} style={{ fontSize: 20, fontWeight: 650, letterSpacing: '-.02em' }}>Test a quoting rule on {mkName(st.market)}</Named>
         <div style={{ fontSize: 13.5, color: 'var(--mid)', lineHeight: 1.6, maxWidth: 640 }}>
           The rule keeps a bid and an ask around the mid and moves them as the book moves. Each quote waits its turn in the recorded queue, so a fill is one the venue would have given, and the time a cancel takes is time a quote can still be hit. The answer is the profit marked to the mid, the spread it earned, what holding the inventory cost, and how each fill looked a second, ten seconds and a minute later.
+        </div>
+        <div style={{ fontSize: 13.5, color: 'var(--mid)', lineHeight: 1.6, maxWidth: 640 }}>
+          A maker bot of yours can choose the quotes instead: it is asked when it may act, sees the book and what it holds, and the same queue fills its quotes. Pick it under Quotes by.
         </div>
       </Card>
     );

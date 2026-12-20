@@ -5,11 +5,11 @@ import { GRID, R } from '../../app';
 import { BotBar, botPath, Market, useBot } from '../../bot';
 import { col } from '../../chart/draw';
 import { pt, Surface, SurfaceHandle } from '../../chart/Surface';
-import { clamp, dday, dtime, money, price } from '../../fmt';
+import { axisUsd, clamp, dday, dtime, money, price } from '../../fmt';
 import { go as open, Screen } from '../../router';
 import { rpc, RpcError } from '../../rpc';
 import { alpha, FONT, P } from '../../theme';
-import { baseOf, Card, Grow, Icon, Panel, Pills } from '../../ui';
+import { baseOf, Card, Coin, Grow, Icon, Panel, Pills } from '../../ui';
 import { candleChart, Line, Mark, Pane } from './candles';
 import { BotTrouble, calm, Failed, isFailed, Problem, Test } from './common';
 
@@ -35,7 +35,7 @@ function Player({ d, at }: { d: Answer; at: number | null }) {
   const [play, setPlay] = useState(st.play), [speed, setSpeed] = useState<Speed>('3x'), [shown, setShown] = useState(0);
   const chart = useRef<SurfaceHandle>(null), track = useRef<SurfaceHandle>(null);
   const eqEl = useRef<HTMLSpanElement>(null), plEl = useRef<HTMLSpanElement>(null), whenEl = useRef<HTMLDivElement>(null), cntEl = useRef<HTMLSpanElement>(null);
-  const posEl = useRef<HTMLDivElement>(null), sideEl = useRef<HTMLDivElement>(null), pnlEl = useRef<HTMLDivElement>(null), inEl = useRef<HTMLSpanElement>(null), stEl = useRef<HTMLSpanElement>(null), tkEl = useRef<HTMLSpanElement>(null);
+  const posEl = useRef<HTMLDivElement>(null), sideEl = useRef<HTMLDivElement>(null), coinEl = useRef<HTMLSpanElement>(null), pnlEl = useRef<HTMLDivElement>(null), inEl = useRef<HTMLSpanElement>(null), stEl = useRef<HTMLSpanElement>(null), tkEl = useRef<HTMLSpanElement>(null);
 
   const marks = useMemo<Mark[]>(() => tr.map((t) => ({ i: t.i - off, j: t.j - off, side: t.side, inp: t.inp, out: t.out, net: t.net })), [tr, off]);
   const span = useMemo(() => { let lo = Infinity, hi = -Infinity, mx = 1; for (const v of r.eq) { if (v < lo) lo = v; if (v > hi) hi = v; } for (const t of tr) mx = Math.max(mx, Math.abs(t.net)); if (!(hi > lo)) { hi = lo + 1; } return { lo, hi, mx }; }, [r.eq, tr]);
@@ -96,12 +96,13 @@ function Player({ d, at }: { d: Answer; at: number | null }) {
     const e = whole ? eqAt(k) : eqAt(k - 1) + (eqAt(k) - eqAt(k - 1)) * f;
     const u = pos ? (whole ? d.open[k - i0] : pos.side * pos.q * (st.px - pos.inp)) : 0;
     const put = (el: HTMLElement | null, text: string, c?: string) => { if (!el) return; if (el.textContent !== text) el.textContent = text; if (c !== undefined) el.style.color = c; };
-    put(eqEl.current, '$' + Math.round(e).toLocaleString('en-US'));
+    put(eqEl.current, axisUsd(Math.round(e)));
     put(plEl.current, money(e - T.cap, 0), e >= T.cap ? 'var(--up)' : 'var(--dn)');
     put(whenEl.current, dtime(B.t[k - off]));
     put(cntEl.current, `${done} of ${tr.length}`);
     if (posEl.current) { posEl.current.style.background = pos ? (u >= 0 ? 'var(--up)' : 'var(--dn)') : 'var(--rai)'; posEl.current.style.color = pos ? 'var(--inkon)' : 'var(--mid)'; }
     put(sideEl.current, pos ? `${pos.side > 0 ? 'Long' : 'Short'} ${pos.q.toFixed(pos.q >= 100 ? 0 : pos.q >= 1 ? 1 : 4)} ${coin}` : 'No position');
+    if (coinEl.current) coinEl.current.style.display = pos ? 'inline-flex' : 'none';
     put(pnlEl.current, pos ? money(u, 0) : 'Waiting');
     put(inEl.current, pos ? 'Entry ' + price(pos.inp) : 'for the next trade');
     put(stEl.current, pos && pos.stop != null ? 'Stop ' + price(pos.stop) : '');
@@ -181,7 +182,7 @@ function Player({ d, at }: { d: Answer; at: number | null }) {
       </Card>
       <div style={{ display: 'grid', gridTemplateRows: 'auto minmax(0,1fr)', gap: 8, minHeight: 0 }}>
         <div ref={posEl} style={{ ...R, padding: '16px 16px 14px' }}>
-          <div ref={sideEl} style={{ fontSize: 14, fontWeight: 600 }} />
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 14, fontWeight: 600 }}><span ref={coinEl} style={{ display: 'none' }}><Coin s={T.market.symbol} z={18} /></span><div ref={sideEl} /></div>
           <div ref={pnlEl} style={{ fontSize: 46, fontWeight: 650, letterSpacing: '-.04em', lineHeight: 1.1, margin: '4px 0 8px' }} />
           <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12.5, fontWeight: 550, minHeight: 18 }}><span ref={inEl} /><span ref={stEl} /><span ref={tkEl} /></div>
         </div>

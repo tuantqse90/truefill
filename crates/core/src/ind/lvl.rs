@@ -185,12 +185,12 @@ pub fn register(r: &mut Registry) {
             (first as f64, (d.n + 4) as f64, l, h, (if (l + h) / 2.0 > c { "d" } else { "u" }).to_string(), format!("{} touches", q.len()))
         }).collect())]
     }, "Prices that stopped the market more than once.", Opts::new().no_vote().val(|d, e, _| nearest(e[0].bx.iter().map(|b| (b.2 + b.3) / 2.0), last_close(d))));
-    z(r, "pday", "Yesterday", "prev_day", vec![], rng_e("Day"), "High, low and close of the day before.", Opts::new().vt(rg_v).val(|_, e, i| e[1].at(i)));
-    z(r, "pweek", "Last week", "prev_week", vec![], rng_e("Week"), "High, low and close of the week before.", Opts::new().vt(rg_v).val(|_, e, i| e[1].at(i)));
+    z(r, "pday", "Yesterday", "prev_day", vec![], rng_e("Day"), "High, low and close of the day before.", Opts::new().vt(rg_v).edge(|_, e, i| (e[1].at(i), e[2].at(i))).val(|_, e, i| e[1].at(i)));
+    z(r, "pweek", "Last week", "prev_week", vec![], rng_e("Week"), "High, low and close of the week before.", Opts::new().vt(rg_v).edge(|_, e, i| (e[1].at(i), e[2].at(i))).val(|_, e, i| e[1].at(i)));
     z(r, "orng", "Opening range", "opening_range", vec![pf("n", "Hours", 4.0, 1.0, 12.0, 1.0)], |d, p| {
         let (b, vh, vl) = orng_f(d, d.bars_in(p.u("n")));
         vec![bxs(b), lnc(vh, "u", 1.4).step(), lnc(vl, "d", 1.4).step()]
-    }, "The first hours set a box. Trade the break.", Opts::new()
+    }, "The first hours set a box. Trade the break.", Opts::new().edge(|_, e, i| (e[1].at(i), e[2].at(i)))
         .vt(|d, e, i| if d.c[i] > e[1].at(i) { 1.0 } else if d.c[i] < e[2].at(i) { -1.0 } else { 0.0 })
         .val(|_, e, i| e[1].at(i)));
     z(r, "sess", "Sessions", "sessions", vec![], |d, _| vec![bxs(sess_f(d))],

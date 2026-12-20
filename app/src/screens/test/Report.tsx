@@ -7,12 +7,13 @@ import { GRID, R, useApp } from '../../app';
 import { BotBar, botPath, Market, useBot } from '../../bot';
 import { ticks } from '../../chart/draw';
 import { pt, Surface, SurfaceHandle } from '../../chart/Surface';
-import { clamp, dfull, dtime, fix, money, pct, parseDay } from '../../fmt';
+import { axisUsd, clamp, dfull, dtime, fix, money, pct, parseDay } from '../../fmt';
 import { A, go, Screen } from '../../router';
-import { rpc, RpcError } from '../../rpc';
+import { follow, Job, rpc, RpcError } from '../../rpc';
 import { alpha, FONT, P } from '../../theme';
-import { B2, baseOf, Card, Grow, Icon, Panel } from '../../ui';
-import { BotTrouble, calm, daysText, isFailed, Failed, Num, numText, paramName, Problem, Test, useTheme, writeNumbers } from './common';
+import { B2, baseOf, Card, Grow, Icon, Named, Panel } from '../../ui';
+import { Meter } from '../data/kit';
+import { BotTrouble, calm, daysText, isFailed, Failed, Num, numText, paramName, Problem, Say, Test, useTheme, writeNumbers } from './common';
 
 const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const DAY = 86_400_000;
@@ -72,7 +73,9 @@ function Equity({ res, onHover }: { res: Test; onHover: (text: string) => void }
   }, []);
   const say = (t: string) => { if (t !== told.current) { told.current = t; onHover(t); } };
   const paint = (g: CanvasRenderingContext2D, w: number, h: number) => {
-    const p = P(), r = res.all, eq = r.eq, hold = res.hold, n = eq.length, ax = 62, W = w - ax, TB = 24, DH = 74, TH = 64, EH = h - TB - DH - TH;
+    const p = P(), r = res.all, eq = r.eq, hold = res.hold, n = eq.length, ax = 62, W = w - ax, TB = 24;
+    // in a low window the trades and the drop give their height to the curve: it is never left out
+    const k = clamp((h - 110) / 150, 0.35, 1), DH = Math.round(74 * k), TH = Math.round(64 * k), EH = h - TB - DH - TH;
     g.fillStyle = p.pan; g.fillRect(0, 0, w, h);
     if (n < 2 || EH < 20) return;
     const X = (i: number) => i / (n - 1) * W, N = Math.max(2, Math.floor(n * grow.current)), st = Math.max(1, Math.floor(n / 1550));
@@ -83,7 +86,7 @@ function Equity({ res, onHover }: { res: Test; onHover: (text: string) => void }
     g.font = '11px ' + FONT; g.textBaseline = 'middle';
     if (res.split < res.i1) { const x = X(res.split - res.i0); g.fillStyle = alpha(p.yel, p.dark ? 0.1 : 0.22); g.fillRect(x, 0, W - x, h - TB); }
     g.strokeStyle = p.grid; g.lineWidth = 1; g.fillStyle = p.low; g.textAlign = 'left';
-    for (const v of ticks(lo, hi, 5)) { const y = Math.round(Y(v)) + 0.5; g.beginPath(); g.moveTo(0, y); g.lineTo(W, y); g.stroke(); g.fillText('$' + v.toLocaleString('en-US'), W + 9, y); }
+    for (const v of ticks(lo, hi, 5)) { const y = Math.round(Y(v)) + 0.5; g.beginPath(); g.moveTo(0, y); g.lineTo(W, y); g.stroke(); g.fillText(axisUsd(v), W + 9, y); }
     const line = (a: number[], c: string, lw: number) => { g.beginPath(); for (let i = 0; i < N; i += st) { const x = X(i), y = Y(a[i]); if (i) g.lineTo(x, y); else g.moveTo(x, y); } g.lineTo(X(N - 1), Y(a[N - 1])); g.strokeStyle = c; g.lineWidth = lw; g.lineJoin = 'round'; g.stroke(); };
     line(hold, p.low, 1.3); line(eq, up, 2.6);
     g.lineTo(X(N - 1), EH); g.lineTo(0, EH); g.fillStyle = alpha(up, 0.13); g.fill();
@@ -97,7 +100,8 @@ function Equity({ res, onHover }: { res: Test; onHover: (text: string) => void }
     // how far under its best the account stood
     const y0 = EH + TH + 4, dm = Math.max(r.dd, 0.05);
     g.beginPath(); g.moveTo(0, y0); for (let i = 0; i < N; i += st) g.lineTo(X(i), y0 - r.dn[i] / dm * (DH - 12)); g.lineTo(X(N - 1), y0); g.fillStyle = alpha(p.dn, 0.4); g.fill();
-    g.fillStyle = p.low; g.fillText('-' + (dm * 100).toFixed(0) + '%', W + 9, y0 + DH - 16); g.fillText('Drop', W + 9, y0 + 6);
+    g.fillStyle = p.low; if (DH >= 44) g.fillText('-' + (dm * 100).toFixed(0) + '%', W + 9, y0 + DH - 16); // no room for both: the figure stands above as Worst drop
+    g.fillText('Drop', W + 9, y0 + 6);
     g.textAlign = 'center';
     let last = -100;
     for (const [i, m] of marks) { const x = X(i); if (x < W - 20 && x - last > 34) { g.fillText(MON[m], x, h - TB / 2); last = x; } }
@@ -105,13 +109,29 @@ function Equity({ res, onHover }: { res: Test; onHover: (text: string) => void }
       const i = clamp(Math.round(hov.current / W * (n - 1)), 0, n - 1);
       g.strokeStyle = p.ink; g.lineWidth = 1; g.beginPath(); g.moveTo(X(i), 0); g.lineTo(X(i), h - TB); g.stroke();
       g.fillStyle = p.ink; g.beginPath(); g.arc(X(i), Y(eq[i]), 4.5, 0, 7); g.fill();
-      say(`${dtime(res.times[i])}   $${Math.round(eq[i]).toLocaleString('en-US')}   hold $${Math.round(hold[i]).toLocaleString('en-US')}`);
+      say(`${dtime(res.times[i])}   ${axisUsd(Math.round(eq[i]))}   hold ${axisUsd(Math.round(hold[i]))}`);
     } else say('');
   };
   return (
     <Surface ref={s} paint={paint} label="Equity, trades and drawdown over time"
       onPointerMove={(e) => { const c = e.currentTarget, x = pt(c, e)[0]; hov.current = x > c.clientWidth - 62 ? null : x; s.current?.paint(); }}
       onPointerLeave={() => { hov.current = null; s.current?.paint(); }} />
+  );
+}
+
+type Prog = { done: number | null; total: number | null };
+type Ran = (Failed & { id?: undefined }) | { id: string; error: null };
+
+/** A test that takes longer than a moment: how far it is, and the way to end it. */
+function Running({ name, job, onStop }: { name: string; job: Job<Ran, Prog> | null; onStop: () => void }) {
+  const p = job?.progress, total = p?.total || 0, done = p?.done || 0, [stopping, setStopping] = useState(false), [late, setLate] = useState(false);
+  useEffect(() => { const t = setTimeout(() => setLate(true), 20_000); return () => clearTimeout(t); }, []);
+  return (
+    <Say icon="flask" title={`Testing ${name}`} actions={<B2 kind="ink" disabled={!job || stopping} onClick={() => { setStopping(true); onStop(); }}>{stopping ? 'Stopping' : 'Stop'}</B2>}>
+      <Meter share={total ? done / total : 0} w={280} style={{ margin: '4px auto 10px' }} />
+      <div>{done > 0 ? `${Math.min(99, Math.floor(done / total * 100))}% done` : late ? 'It has not finished its first bars. A loop that never ends is the usual cause.' : 'Reading the bars'}</div>
+      {late && done > 0 ? <div style={{ marginTop: 6 }}>You can leave this screen. The test goes on, and the report is here when you come back.</div> : null}
+    </Say>
   );
 }
 
@@ -124,14 +144,30 @@ const Report: Screen = ({ params, query }) => {
   const [setup, setSetup] = useState<Setup>(fresh), [tab, setTab] = useState('Long and short'), [out, setOut] = useState<string | null>(null), [busy, setBusy] = useState('');
   const cur = useRef(setup), turn = useRef(0), timer = useRef<ReturnType<typeof setTimeout>>(undefined), dirty = useRef(false), hov = useRef<HTMLSpanElement>(null);
   const reload = bot.reload;
+  // the test now running as a job (the first one of the screen, or one too long for the quick way), and whether its panel shows
+  const [job, setJob] = useState<Job<Ran, Prog> | null>(null), [slow, setSlow] = useState(false), [stopped, setStopped] = useState(false);
 
   const run = useCallback(async (s: Setup, save: boolean, first = false): Promise<Test | Failed | null> => {
     const me = ++turn.current;
     const args = { file, save, ...(s.market ? { market: s.market } : {}), ...(s.from !== undefined ? { from: s.from } : {}), ...(s.to !== undefined ? { to: s.to } : {}), ...(s.cap !== undefined ? { cap: s.cap } : {}),
       ...(s.fee !== undefined ? { fee: s.fee } : {}), ...(s.lev !== undefined ? { lev: s.lev } : {}), ...(s.funding === false ? { funding: false } : {}), unseen_days: s.unseen ? s.days : 0, ...(Object.keys(s.over).length ? { params: s.over } : {}) };
+    // a test as a job: no limit of 30 seconds, its progress, and Stop. Its panel comes only when it takes longer than a moment
+    const long = async (): Promise<Test | Failed | null> => {
+      setJob(null); setStopped(false);
+      const wait = setTimeout(() => { if (me === turn.current) setSlow(true); }, 700);
+      try {
+        const { job: id } = await rpc<{ job: string }>('test.start', args);
+        const j = await follow<Ran, Prog>(id, (x) => { if (me === turn.current) setJob(x); }, 60);
+        if (me !== turn.current) return null;
+        if (j.state === 'cancelled') { setStopped(true); return null; }
+        if (j.state === 'failed' || !j.result) throw Object.assign(new Error(j.error?.message || 'The test did not finish'), { code: j.error?.code });
+        return isFailed(j.result) ? j.result : save ? await rpc<Test>('test.get', { id: j.result.id }) : (j.result as unknown as Test);
+      } finally { clearTimeout(wait); if (me === turn.current) setSlow(false); }
+    };
     try {
-      const r = await rpc<Test | Failed>('test.run', args);
-      if (me !== turn.current) return null;
+      let r = first ? await long() : await rpc<Test | Failed>('test.run', args);
+      if (me === turn.current && !first && isFailed(r) && r.error.type === 'Timeout') r = await long();
+      if (me !== turn.current || !r) return null;
       dirty.current = false;
       setRes(r); setErr(null); setNote(null);
       if (save && !isFailed(r)) void reload();
@@ -145,7 +181,7 @@ const Report: Screen = ({ params, query }) => {
 
   // opening the screen: a saved test when the address names one, else the bot as it is now (kept as its latest test)
   useEffect(() => {
-    setRes(null); setErr(null); setNote(null); setOut(null); clearTimeout(timer.current); dirty.current = false;
+    setRes(null); setErr(null); setNote(null); setOut(null); setSlow(false); setStopped(false); clearTimeout(timer.current); dirty.current = false;
     if (saved) {
       const me = ++turn.current;
       rpc<Test>('test.get', { id: saved }).then((r) => {
@@ -177,6 +213,7 @@ const Report: Screen = ({ params, query }) => {
     return r && !isFailed(r) && r.id ? r.id : null;
   };
   const onMarket = async (m: Market) => {
+    if (slow && job) void rpc('job.cancel', { id: job.id }).catch(() => {}); // the test on the market left behind
     await bot.setMarket(m);
     if (saved) { go(botPath(file, 'report'), true); return; }
     const s: Setup = { ...cur.current, market: undefined, from: undefined, to: undefined, fee: undefined };
@@ -185,9 +222,11 @@ const Report: Screen = ({ params, query }) => {
   };
 
   // the yellow button is the next step only when there is a report to step on from
-  const bar = <BotBar file={file} on="Report" meta={bot.meta} onMarket={(m) => void onMarket(m)} next={err || (res && isFailed(res)) ? null : ['Next: check true fill', botPath(file, 'fill'), 'layers']} />;
+  const bar = <BotBar file={file} on="Report" meta={bot.meta} onMarket={(m) => void onMarket(m)} next={err || slow || stopped || (res && isFailed(res)) ? null : ['Next: check true fill', botPath(file, 'fill'), 'layers']} />;
   if (err) return <>{bar}<Problem file={file} error={err} again={() => { setErr(null); void run(cur.current, !saved, true); }} /></>;
   if (res && isFailed(res)) return <>{bar}<BotTrouble file={file} error={res.error} printed={res.printed} /></>;
+  if (stopped) return <>{bar}<Say icon="flask" title="The test was stopped" actions={<B2 kind="ink" icon="play" onClick={() => { setStopped(false); setRes(null); void run(cur.current, !saved, true); }}>Test it again</B2>}>Nothing of it was kept.</Say></>;
+  if (slow) return <>{bar}<Running name={bot.meta?.name || file.replace(/\.py$/, '')} job={job} onStop={() => { if (job) void rpc('job.cancel', { id: job.id }).catch(() => {}); }} /></>;
   if (!res) return <>{bar}<main style={{ ...GRID, gridTemplateColumns: '276px minmax(0,1fr)' }}><Card /><Card /></main></>;
 
   const r = res.all, name = res.bot.name || file.replace(/\.py$/, ''), coin = baseOf(res.market.symbol);
@@ -228,7 +267,7 @@ const Report: Screen = ({ params, query }) => {
       </div>
       <div style={{ padding: '12px 14px', borderTop: '1px solid var(--ln)', display: 'flex', flexDirection: 'column', gap: 11 }}>
         <Tick on={setup.funding !== false} onChange={(v) => change({ funding: v })}>Charge funding</Tick>
-        <Tick on={setup.unseen} onChange={(v) => change({ unseen: v })}>Keep {setup.days} days unseen</Tick>
+        <Tick on={setup.unseen} onChange={(v) => change({ unseen: v })}>{setup.unseen && res.span.unseen > 0 && res.span.unseen < setup.days - 1 ? `Keep half unseen, ${res.span.unseen < 10 ? res.span.unseen.toFixed(1) + ' days' : daysText(res.span.unseen)}` : `Keep ${setup.days} days unseen`}</Tick>
       </div>
       {res.numbers.some((n) => span(n)) ? (
         <div className="scroll" style={{ padding: '12px 14px', borderTop: '1px solid var(--ln)', display: 'flex', flexDirection: 'column', gap: 4, flex: '0 1 auto' }}>
@@ -257,11 +296,11 @@ const Report: Screen = ({ params, query }) => {
   );
 
   // ---- the stage: the verdict, the figure, the curve
-  const st = (l: string, v: string) => <div><div style={{ color: 'var(--low)', fontSize: 12 }}>{l}</div><div style={{ fontSize: 20, fontWeight: 650, letterSpacing: '-.02em', marginTop: 2 }}>{v}</div></div>;
+  const st = (l: string, v: string) => <div style={{ whiteSpace: 'nowrap' }}><div style={{ color: 'var(--low)', fontSize: 12 }}>{l}</div><div style={{ fontSize: 20, fontWeight: 650, letterSpacing: '-.02em', marginTop: 2 }}>{v}</div></div>;
   const said = (c: Test['checks'][number]) => {
-    if (c.key === 'fill') return <A to={botPath(file, 'fill')} style={{ color: 'var(--ink)', textDecoration: 'underline' }}>{c.ok === null || c.value === null ? 'Not checked' : `Kept ${Math.round(c.value * 100)}%`}</A>;
+    if (c.key === 'fill') return <A to={botPath(file, 'fill')} style={{ color: 'var(--ink)', textDecoration: 'underline' }}>{c.ok === null || c.value === null ? (c.made ? 'No profit to keep' : 'Not checked') : `Kept ${Math.round(c.value * 100)}%`}</A>;
     if (c.value === null) return 'None kept';
-    return c.key === 'unseen' ? money(c.value, 0) : c.key === 'hold' ? `Hold ${money(c.value, 0)}` : `${c.value} trades`;
+    return c.key === 'unseen' ? money(c.value, 0) : c.key === 'hold' ? `Hold ${money(c.value, 0)}` : `${c.value.toLocaleString('en-US')} ${c.value === 1 ? 'trade' : 'trades'}`;
   };
   const verdict = (
     <div style={{ width: 296, flex: 'none' }}>
@@ -271,27 +310,31 @@ const Report: Screen = ({ params, query }) => {
           <span style={{ width: 20, height: 20, borderRadius: 6, background: c.ok === null ? 'var(--rai)' : c.ok ? 'var(--up)' : 'var(--dn)', color: c.ok === null ? 'var(--low)' : 'var(--inkon)', display: 'grid', placeItems: 'center', flex: 'none' }}>
             <Icon n={c.ok === null ? 'hline' : c.ok ? 'check' : 'x'} s={c.ok ? 13 : 12} w={2.6} />
           </span>
-          <span style={{ whiteSpace: 'nowrap' }}>{c.label}</span><Grow /><span style={{ color: 'var(--mid)', fontSize: 12.5, whiteSpace: 'nowrap' }}>{said(c)}</span>
+          <span title={c.key === 'hold' ? `Beats holding ${coin}` : undefined} style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0, whiteSpace: 'nowrap' }}>{c.key === 'hold' ? <><span style={{ flex: 'none' }}>Beats holding</span><Named s={res.market.symbol} gap={5} style={{ minWidth: 0 }}>{coin}</Named></> : c.label}</span><Grow /><span style={{ flex: 'none', color: 'var(--mid)', fontSize: 12.5, whiteSpace: 'nowrap' }}>{said(c)}</span>
         </div>
       ))}
     </div>
   );
+  // the figure as large as its length allows, smaller in a narrow window, so that nothing beside it leaves the card
+  const big112 = Math.min(112, Math.round(800 / netText.length));
   const stage = (
     <Card>
-      <div style={{ display: 'flex', gap: 34, padding: '16px 20px 12px', alignItems: 'flex-start', flex: 'none' }}>
+      <div style={{ display: 'flex', gap: 'clamp(22px, calc(22px + (100vw - 1240px) * .06), 34px)', padding: '16px 20px 12px', alignItems: 'flex-start', flex: 'none' }}>
         <div>
           <div style={{ fontSize: 13, color: 'var(--mid)', marginBottom: 8 }}>Net profit, {daysText(res.span.all)}</div>
-          <div style={{ fontSize: Math.min(112, Math.round(800 / netText.length)), lineHeight: 0.98, fontWeight: 650, letterSpacing: '-.04em', whiteSpace: 'nowrap', color: tone(r.net) }}>{netText}</div>
+          <div style={{ fontSize: `clamp(${big112 * 0.62}px, calc(${big112}px - (1440px - 100vw) * ${(big112 * 0.0019).toFixed(4)}), ${big112}px)`, lineHeight: 0.98, fontWeight: 650, letterSpacing: '-.04em', whiteSpace: 'nowrap', color: tone(r.net) }}>{netText}</div>
         </div>
-        <div style={{ flex: 1, display: 'grid', gridTemplateColumns: 'repeat(3,auto)', gap: '16px 22px', justifyContent: 'center', paddingTop: 22 }}>
+        <div style={{ flex: 1, display: 'grid', gridTemplateColumns: 'repeat(3,auto)', gap: '16px clamp(14px, calc(14px + (100vw - 1240px) * .04), 22px)', justifyContent: 'center', paddingTop: 22 }}>
           {st('Return', pct(res.ret, 1))}{st('Worst drop', (r.dd * 100).toFixed(1) + '%')}{st('Sharpe', r.sharpe.toFixed(2))}
           {st('Trades', r.n.toLocaleString('en-US'))}{st('Won', (r.win * 100).toFixed(0) + '%')}{st('Profit factor', r.pf > 999 ? 'n/a' : r.pf.toFixed(2))}
         </div>
         {verdict}
       </div>
       <div style={{ display: 'flex', gap: 18, padding: '0 20px 8px', fontSize: 12.5, height: 18, flex: 'none', whiteSpace: 'nowrap' }}>
-        <span style={{ color: 'var(--up)', fontWeight: 600 }}>{name}</span><span style={{ color: 'var(--mid)' }}>Hold {coin}</span>
+        <span style={{ color: 'var(--up)', fontWeight: 600 }}>{name}</span><span style={{ color: 'var(--mid)', whiteSpace: 'nowrap' }}>Hold <Named s={res.market.symbol} gap={5}>{coin}</Named></span>
         {res.split < res.i1 ? <span style={{ color: 'var(--tr)', fontWeight: 600 }}>Unseen days</span> : null}
+        {res.gone ? <span style={{ color: 'var(--dn)', fontWeight: 600 }}>The whole balance was lost on {dfull(res.gone)}</span> : null}
+        {res.larger ? <span style={{ color: 'var(--dn)', fontWeight: 600 }} title="They are filled as asked. A venue would want leverage for them: set Leverage, or ask for 100% or less.">{res.larger.n === 1 ? `1 order of ${res.larger.most}x the balance` : `${res.larger.n} orders larger than the balance, up to ${res.larger.most}x`}</span> : null}
         <Grow /><span ref={hov} style={{ whiteSpace: 'pre', color: 'var(--ink)' }} />
       </div>
       <div style={{ flex: 1, minHeight: 0, padding: '0 0 4px 20px' }}><Equity key={res.times[0] + ':' + res.times.length} res={res} onHover={(t) => { if (hov.current) hov.current.textContent = t; }} /></div>

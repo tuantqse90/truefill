@@ -1,12 +1,16 @@
-//! `quote.*`: paper market making. A quoting rule (`truefill_fill::Rule`) run over a recorded stretch of a market's
-//! order book (`quote.test`, a job like true fill's), or forward on the live book (`quote.start`, a quote bot on
-//! paper).
+//! `quote.*`: paper market making. A quoting rule (`truefill_fill::Rule`), or a person's maker bot (a `Maker` class
+//! of a bot file), run over a recorded stretch of a market's order book (`quote.test`, a job like true fill's), or
+//! forward on the live book (`quote.start`, a quote bot on paper).
 //!
-//! Every fill comes from `truefill-fill` (`Quoter`, on the simulated venue true fill uses). This file finds the
-//! events, says what a venue's delays and fee are, and keeps the runs: `quotes/<id>.json`, one file per test or bot
-//! (`kind` `test` or `live`) with its market, its rule, the venue's delays and fee, and the answer (`Quoted`). A bot
-//! that was on when the app closed goes on when it opens again; the time between is a hole, and what rested then
-//! is gone.
+//! Every fill comes from `truefill-fill` (`Quoter`, on the simulated venue true fill uses). The rule runs here; a
+//! maker bot runs in a Python process of its own (`Workers::own`), which holds the same `Quoter` and asks the bot
+//! when it may act: this file hands it the book's events a page at a time (the recording's own bytes, base64, over
+//! the worker's JSON lines) and reads back its answer. This file finds the events, says what a venue's delays and
+//! fee are, and keeps the runs: `quotes/<id>.json`, one file per test or bot (`kind` `test` or `live`) with its
+//! market, its rule or maker bot, the venue's delays and fee, and the answer (`Quoted`); a maker bot on the live
+//! book runs a copy of its file made when it started (`quotes/<id>.py`). A bot that was on when the app closed goes
+//! on when it opens again; the time between is a hole, what rested then is gone, and a maker bot starts again
+//! from its class (what it kept on `self` is not kept).
 //!
 //! Nothing here places, signs or sends an order. A quote only ever rests on the simulated venue; the venue is only
 //! listened to (its public book, `truefill-live`).
@@ -19,14 +23,23 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use truefill_core::tape::{self, Event};
 use truefill_fill::{self as tf, QuoteCfg, Quoted, Quoter, Rule, Sides, Size, Spread};
 use truefill_live::{Feed, Tap};
 
 use super::live::{self, Mk};
-use crate::ctx::{bad, missing, now_ms, Fail, Host, Res};
+use crate::ctx::{bad, failed, missing, now_ms, Fail, Host, Res};
+use crate::worker::Own;
 
 /// A test reads the recording this much at a time (a busy day is tens of millions of events).
 const PAGE_MS: i64 = 120_000;
+/// The longest a maker bot may take over one page of a test, over what a bot on the live book heard since it last
+/// took in, and to load.
+const BOT_PAGE: Duration = Duration::from_secs(600);
+const BOT_LIVE: Duration = Duration::from_secs(60);
+const BOT_OPEN: Duration = Duration::from_secs(30);
+/// What a maker bot printed that a run keeps: the newest this many characters.
+const PRINTED: usize = 20_000;
 const DAY_MS: i64 = 86_400_000;
 /// The longest stretch one test reads.
 const MOST_DAYS: i64 = 31;
@@ -59,9 +72,17 @@ pub struct Run {
     pub kind: String,
     pub market: Mk,
     pub cfg: QuoteCfg,
-    /// Where the maker fee came from: `venue` (its fee page), `set` (by hand), `unknown` (0: the venue's fee is not
-    /// known here).
+    /// Where the maker fee came from: `venue` (its fee page), `chain` (the market's contracts), `set` (by hand),
+    /// `unknown` (0: the venue's fee is not known here).
     pub fee_from: String,
+    /// The maker bot that quotes, when it is not the rule.
+    #[serde(default)]
+    pub bot: Option<Maker>,
+    /// What the maker bot printed (the newest part), and the mistake it stopped on.
+    #[serde(default)]
+    pub printed: String,
+    #[serde(default)]
+    pub error: Option<Value>,
     /// When it was made (clock time).
     pub t: i64,
     /// A bot: whether it runs, and when it was stopped.
@@ -77,18 +98,46 @@ pub struct Run {
     pub answer: Quoted,
 }
 
+/// A maker bot of a run: its file (a bare name in the bots folder), its class, what it says it does, and the values
+/// of its parameters.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Maker {
+    pub file: String,
+    pub name: String,
+    #[serde(default)]
+    pub doc: String,
+    #[serde(default)]
+    pub params: Value,
+}
+
 // ---- a venue's delays and fee
 
-/// What a resting order pays on a venue's base account, as the venue's own fee page gives it (read 18 Dec 2026):
-/// `(fee, from, sentence)`. Kuru sets a fee per market on the chain, which this app does not read yet.
-fn maker_fee(venue: &str) -> (f64, &'static str, &'static str) {
+/// What a resting order pays on a venue's base account: `(fee, from, sentence)`. The venue's own fee page (read
+/// 18 Dec 2026); on Kuru the market's contracts, which set it per market (`truefill_data::Kuru::fees`).
+fn maker_fee(venue: &str, symbol: &str) -> (f64, &'static str, String) {
     match venue {
-        "lighter" => (0.0, "venue", "Lighter's standard account charges no fee."),
-        "hyperliquid" => (0.00015, "venue", "Hyperliquid's base tier: 0.015% on a resting order."),
-        "binance" => (0.0002, "venue", "Binance futures, regular account: 0.02% on a resting order."),
-        "okx" => (0.0002, "venue", "OKX swaps, regular account: 0.02% on a resting order."),
-        _ => (0.0, "unknown", "This venue's fee on a resting order is not known here: 0 until you set it."),
+        "lighter" => (0.0, "venue", "Lighter's standard account charges no fee.".into()),
+        "hyperliquid" => (0.00015, "venue", "Hyperliquid's base tier: 0.015% on a resting order.".into()),
+        "binance" => (0.0002, "venue", "Binance futures, regular account: 0.02% on a resting order.".into()),
+        "okx" => (0.0002, "venue", "OKX swaps, regular account: 0.02% on a resting order.".into()),
+        "kuru" => match truefill_data::Kuru::new().fees(symbol) {
+            Ok(f) => (f.maker, "chain", format!("Read from Kuru's {symbol} market on the chain: {} on a resting order for an account with no fee tier, {} on a taking one.", pct(f.maker), pct(f.taker))),
+            Err(_) => (0.0001, "venue", "Kuru's base tier: 0.01% on a resting order. The market's own rate could not be read from the chain just now.".into()),
+        },
+        _ => (0.0, "unknown", "This venue's fee on a resting order is not known here: 0 until you set it.".into()),
     }
+}
+
+/// What a taking fill pays: on Kuru the market's rate from the chain, elsewhere the app's setting for the venue.
+fn taker_fee(h: &Host, venue: &str, symbol: &str) -> f64 {
+    if venue == "kuru" { if let Ok(f) = truefill_data::Kuru::new().fees(symbol) { return f.taker; } }
+    super::app::settings(h)["fees"][venue].as_f64().unwrap_or(0.0)
+}
+
+/// A share as a percent for a sentence: 0.0001 is "0.01%".
+fn pct(x: f64) -> String {
+    let s = format!("{:.4}", x * 100.0);
+    format!("{}%", s.trim_end_matches('0').trim_end_matches('.'))
 }
 
 /// How long a quote takes to reach the book and a cancel to take effect: `(quote, cancel, sentence)`. Lighter holds
@@ -129,16 +178,17 @@ fn rule_of(a: &Value, venue: &str) -> Result<Rule, Fail> {
 }
 
 /// The whole setup of a run from a call's args: the rule, the delays and the fee (the venue's unless set).
-fn cfg_of(h: &Host, a: &Value, venue: &str) -> Result<(QuoteCfg, String), Fail> {
+fn cfg_of(h: &Host, a: &Value, m: &Mk) -> Result<(QuoteCfg, String), Fail> {
+    let venue = m.venue.as_str();
     let rule = rule_of(a, venue)?;
-    let (fee, from, _) = maker_fee(venue);
+    let (fee, from, _) = maker_fee(venue, &m.symbol);
     let (maker_fee, fee_from) = match a["maker_fee"].as_f64() {
         Some(x) if x.is_finite() && x.abs() < 0.01 => (x, "set"),
         Some(_) => return Err(bad("The maker fee is a share of each trade, under 1% either way.")),
         None => (fee, from),
     };
     let (q, c, _) = delays(venue);
-    let taker_fee = super::app::settings(h)["fees"][venue].as_f64().unwrap_or(0.0);
+    let taker_fee = taker_fee(h, venue, &m.symbol);
     let cfg = QuoteCfg {
         rule, maker_fee, taker_fee,
         submit_ms: a["submit_ms"].as_u64().unwrap_or(q).min(60_000),
@@ -165,8 +215,92 @@ fn stretches(h: &Host, m: &Mk) -> Result<(Value, Vec<(i64, i64)>), Fail> {
     Ok((rec, parts))
 }
 
+/// The maker bots of the bots folder: `{file, name, doc, params, market}` for every `Maker` class of every file that
+/// loads.
+fn makers(h: &Arc<Host>) -> Vec<Value> {
+    super::bots::files(h).iter().flat_map(|f| {
+        let d = super::bots::describe(h, f).unwrap_or(Value::Null);
+        d["makers"].as_array().cloned().unwrap_or_default().into_iter()
+            .map(|m| json!({ "file": f, "name": m["name"], "doc": m["doc"], "params": m["params"], "market": m["market"] })).collect::<Vec<_>>()
+    }).collect()
+}
+
+/// The maker bot a call names (`bot: {file, name?, params?}`), checked against what its file defines; `None` when
+/// the rule quotes.
+fn maker_of(h: &Arc<Host>, a: &Value) -> Result<Option<Maker>, Fail> {
+    let b = &a["bot"];
+    if b.is_null() { return Ok(None); }
+    let file = b["file"].as_str().ok_or_else(|| bad("bot is {file, name?, params?}: a file of the bots folder"))?;
+    let d = super::bots::describe(h, file)?;
+    if let Some(e) = d.get("error").filter(|e| !e.is_null()) {
+        return Err(Fail::new("bot", e["short"].as_str().unwrap_or("The file does not load.").to_string()).with(e.clone()));
+    }
+    let list = d["makers"].as_array().cloned().unwrap_or_default();
+    let m = match b["name"].as_str() {
+        Some(n) => list.iter().find(|m| m["name"] == n).ok_or_else(|| bad(format!("{file} has no maker bot called {n}.")))?,
+        None => list.first().ok_or_else(|| bad(format!("{file} has no maker bot: a class that extends Maker.")))?,
+    };
+    let params = if b["params"].is_object() { b["params"].clone() } else { json!({}) };
+    Ok(Some(Maker { file: super::bots::path(h, file)?.file_name().and_then(|n| n.to_str()).unwrap_or(file).to_string(),
+        name: m["name"].as_str().unwrap_or("").to_string(), doc: m["doc"].as_str().unwrap_or("").to_string(), params }))
+}
+
+/// A maker bot's process, loaded and quoting: `file` is the code it runs, `kept` an answer to go on from.
+fn open_bot(h: &Host, bot: &Maker, file: &std::path::Path, cfg: &QuoteCfg, kept: Option<&Quoted>, cancel: Option<&AtomicBool>) -> Result<Own, Fail> {
+    let mut w = h.workers.own()?;
+    let a = w.call(&json!({ "cmd": "maker_open", "file": file.display().to_string(), "name": bot.name, "params": bot.params, "cfg": cfg, "kept": kept }), BOT_OPEN, cancel, &mut |_| {})?;
+    if a["ok"] != true { return Err(bot_fail(&a, &bot.file)); }
+    Ok(w)
+}
+
+/// A maker bot's mistake, as the screens show a bot's.
+fn bot_fail(a: &Value, file: &str) -> Fail {
+    let e = super::bots::explain(&a["error"], file, true);
+    Fail::new("bot", e["short"].as_str().unwrap_or("The maker bot stopped.").to_string()).with(json!({ "error": e, "printed": a["printed"] }))
+}
+
+/// Events into a maker bot's process; it answers where it is (`{t, fills, inv, pnl}`).
+fn push_bot(w: &mut Own, ev: &[Event], broken: bool, limit: Duration, cancel: Option<&AtomicBool>, printed: &mut String, file: &str) -> Result<Value, Fail> {
+    let a = w.call(&json!({ "cmd": "maker_push", "tape": b64(&tape::encode(ev, 0)), "broken": broken }), limit, cancel, &mut |_| {})?;
+    keep_printed(printed, &a);
+    if a["ok"] != true { return Err(bot_fail(&a, file)); }
+    Ok(a["result"].clone())
+}
+
+/// A maker bot's answer as it stands (after the end of the stream when `finish`).
+fn answer_of(w: &mut Own, finish: bool, cancel: Option<&AtomicBool>, printed: &mut String, file: &str) -> Result<Quoted, Fail> {
+    let a = w.call(&json!({ "cmd": "maker_answer", "finish": finish }), BOT_LIVE, cancel, &mut |_| {})?;
+    keep_printed(printed, &a);
+    if a["ok"] != true { return Err(bot_fail(&a, file)); }
+    serde_json::from_value(a["result"].clone()).map_err(|e| failed(format!("a maker bot's answer was not understood: {e}")))
+}
+
+fn keep_printed(printed: &mut String, a: &Value) {
+    let Some(p) = a["printed"].as_str().filter(|p| !p.is_empty()) else { return };
+    printed.push_str(p);
+    if printed.len() > PRINTED {
+        let cut = printed.len() - PRINTED;
+        let cut = (cut..printed.len()).find(|i| printed.is_char_boundary(*i)).unwrap_or(0);
+        printed.drain(..cut);
+    }
+}
+
+/// Bytes as base64 (the worker reads them with Python's `base64`).
+fn b64(b: &[u8]) -> String {
+    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(b.len().div_ceil(3) * 4);
+    for c in b.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        for k in 0..4 {
+            out.push(if k <= c.len() { A[(n >> (18 - 6 * k) & 63) as usize] as char } else { '=' });
+        }
+    }
+    out
+}
+
 /// `quote.state {market?}`: what the screen opens on. The markets that have a recording, the chosen one's stretches,
-/// the rule a test starts from, the venue's delays and fee with where they come from, and the runs.
+/// the rule a test starts from, the venue's delays and fee with where they come from, the maker bots of the bots
+/// folder, and the runs.
 fn state(h: &Arc<Host>, a: &Value) -> Res {
     let all = live::recordings(h, &json!({ "all": true }))?;
     let markets: Vec<Value> = all.iter().filter(|r| r["events"].as_u64().unwrap_or(0) > 0).map(|r| json!({
@@ -175,16 +309,16 @@ fn state(h: &Arc<Host>, a: &Value) -> Res {
     })).collect();
     // the market asked for; else the chart's when it is a venue's; else the first one recorded
     let m = market_of(h, a).ok().or_else(|| markets.first().map(|r| Mk { venue: r["venue"].as_str().unwrap_or("").into(), symbol: r["symbol"].as_str().unwrap_or("").into() }));
-    let Some(m) = m else { return Ok(json!({ "market": null, "markets": markets, "runs": list(h) })) };
+    let Some(m) = m else { return Ok(json!({ "market": null, "markets": markets, "makers": makers(h), "runs": list(h) })) };
     let (_, parts) = stretches(h, &m)?;
-    let (fee, fee_from, fee_note) = maker_fee(&m.venue);
+    let (fee, fee_from, fee_note) = maker_fee(&m.venue, &m.symbol);
     let (q, c, delay_note) = delays(&m.venue);
     Ok(json!({
         "market": m, "markets": markets,
         "stretches": parts.iter().map(|(f, t)| json!([f, t])).collect::<Vec<_>>(),
         "rule": rule0(&m.venue), "submit_ms": q, "cancel_ms": c, "delay_note": delay_note,
-        "maker_fee": fee, "fee_from": fee_from, "fee_note": fee_note,
-        "gap_ms": super::fill::hole_ms(&m.venue),
+        "maker_fee": fee, "fee_from": fee_from, "fee_note": fee_note, "taker_fee": taker_fee(h, &m.venue, &m.symbol),
+        "gap_ms": super::fill::hole_ms(&m.venue), "makers": makers(h),
         // the book can be quoted on live here, and recorded or read from the venue's past days for a test
         "live": live::records(&m.venue), "past": live::publishes(&m.venue), "past_from": live::past_from(&m.venue),
         "runs": list(h),
@@ -193,8 +327,9 @@ fn state(h: &Arc<Host>, a: &Value) -> Res {
 
 // ---- a test on a recording
 
-/// `quote.test {market, rule?, from?, to?, maker_fee?, submit_ms?, cancel_ms?, tick?}`: a job. The rule over the
-/// recorded stretch `[from, to]` (the newest stretch when not given), read a page at a time. Kept as `quotes/<id>`.
+/// `quote.test {market, rule?, bot?, from?, to?, maker_fee?, submit_ms?, cancel_ms?, tick?, page_ms?}`: a job. The
+/// rule, or the maker bot `bot: {file, name?, params?}`, over the recorded stretch `[from, to]` (the newest stretch
+/// when not given), read a page at a time. Kept as `quotes/<id>`.
 fn test(h: &Arc<Host>, a: &Value) -> Res {
     let m = market_of(h, a)?;
     let (_, parts) = stretches(h, &m)?;
@@ -205,25 +340,44 @@ fn test(h: &Arc<Host>, a: &Value) -> Res {
     let to = a["to"].as_i64().unwrap_or(last).min(last);
     if to <= from { return Err(bad("The stretch to test has no recording in it.")); }
     if to - from > MOST_DAYS * DAY_MS { return Err(bad(format!("A test reads at most {MOST_DAYS} days."))); }
-    let (cfg, fee_from) = cfg_of(h, a, &m.venue)?;
+    let (cfg, fee_from) = cfg_of(h, a, &m)?;
+    let bot = maker_of(h, a)?;
+    let page_ms = match a["page_ms"].as_i64() { None => PAGE_MS, Some(p) if (1_000..=3_600_000).contains(&p) => p, Some(_) => return Err(bad("page_ms is 1,000 to 3,600,000.")) };
     let id = h.id();
     let id2 = id.clone();
     let job = h.jobs.start(h, "quote", json!({ "market": m, "id": id }), move |h, job| {
         let mut src = live::source(h, &m);
         let span = (to - from).max(1) as f64;
-        let answer = tf::quote_paged(&mut |lo, hi| if job.cancelled() { Vec::new() } else { src.events(lo, hi) }, from, to, &cfg, PAGE_MS, &mut |q| {
-            let g = q.glance();
-            job.progress(json!({ "t": g.t, "share": g.t.map(|t| ((t - from) as f64 / span).clamp(0.0, 1.0)), "fills": g.fills, "inv": g.inv, "pnl": g.pnl }));
-            !job.cancelled()
-        });
+        let show = |g: Value| job.progress(json!({ "t": g["t"], "share": g["t"].as_i64().map(|t| ((t - from) as f64 / span).clamp(0.0, 1.0)), "fills": g["fills"], "inv": g["inv"], "pnl": g["pnl"] }));
+        let mut printed = String::new();
+        let answer = match &bot {
+            None => tf::quote_paged(&mut |lo, hi| if job.cancelled() { Vec::new() } else { src.events(lo, hi) }, from, to, &cfg, page_ms, &mut |q| {
+                show(json!(q.glance()));
+                !job.cancelled()
+            }),
+            Some(b) => {
+                // the same pages, read here and taken in by the quoter in the bot's process
+                let mut w = open_bot(h, b, &super::bots::path(h, &b.file)?, &cfg, None, Some(&job.cancel))?;
+                let mut fail = None;
+                tf::pages(&mut |lo, hi| if job.cancelled() { Vec::new() } else { src.events(lo, hi) }, from, to, page_ms, &mut |ev| {
+                    match push_bot(&mut w, ev, false, BOT_PAGE, Some(&job.cancel), &mut printed, &b.file) {
+                        Ok(g) => { show(g); !job.cancelled() }
+                        Err(e) => { fail = Some(e); false }
+                    }
+                });
+                if let Some(e) = fail { return Err(e); }
+                if job.cancelled() { return Err(Fail::new("cancelled", "stopped")); }
+                answer_of(&mut w, true, Some(&job.cancel), &mut printed, &b.file)?
+            }
+        };
         if job.cancelled() { return Err(Fail::new("cancelled", "stopped")); }
-        let run = Run { id: id2, kind: "test".into(), market: m, cfg, fee_from, t: now_ms(), on: false, stopped: None, line: None, why: None, answer };
+        let run = Run { id: id2, kind: "test".into(), market: m, cfg, fee_from, bot, printed, error: None, t: now_ms(), on: false, stopped: None, line: None, why: None, answer };
         // a stretch with no book that could be quoted on says nothing: it is shown, not kept
         if run.answer.covered_ms > 0 {
             save(h, &run)?;
             prune(h);
             let pnl = run.answer.pnl.map(|p| format!("{}{:.2} USD", if p < 0.0 { "-" } else { "+" }, p.abs())).unwrap_or_else(|| "no profit known".into());
-            h.emit("notify", json!({ "title": format!("Market making on {}: {pnl}, {} fills", run.market.symbol, run.answer.fills_n), "link": format!("quote/{}", run.id), "icon": "layers" }));
+            h.emit("notify", json!({ "title": format!("Market making on {}: {pnl}, {} fills", super::tell::coin(&run.market.symbol), run.answer.fills_n), "link": format!("quote/{}", run.id), "icon": run.market.symbol }));
         }
         Ok(json!(run))
     });
@@ -245,43 +399,73 @@ struct Going {
     thread: Mutex<Option<JoinHandle<()>>>,
 }
 
-/// `quote.start {market, rule?, maker_fee?, submit_ms?, cancel_ms?, tick?}`: a quote bot on paper. It quotes on the
-/// live book as it happens, from now until it is stopped.
+/// `quote.start {market, rule?, bot?, maker_fee?, submit_ms?, cancel_ms?, tick?}`: a quote bot on paper. It quotes
+/// on the live book as it happens, from now until it is stopped. With `bot` a maker bot quotes, from a copy of its
+/// file made now.
 fn start(h: &Arc<Host>, a: &Value) -> Res {
     let m = market_of(h, a)?;
     if !live::records(&m.venue) { return Err(bad(format!("{}'s book can not be followed here.", m.venue))); }
-    let (cfg, fee_from) = cfg_of(h, a, &m.venue)?;
-    // the feed starts now, so a venue that refuses the market says so here
-    live::feed(h, &m)?;
-    let run = Run { id: h.id(), kind: "live".into(), market: m, cfg, fee_from, t: now_ms(), on: true, stopped: None, line: Some("connecting".into()), why: None, answer: Quoted::default() };
+    let (cfg, fee_from) = cfg_of(h, a, &m)?;
+    let bot = maker_of(h, a)?;
+    let id = h.id();
+    if let Some(b) = &bot {
+        std::fs::create_dir_all(h.path("quotes"))?;
+        super::helpers::keep(&super::helpers::Code::read(&super::bots::path(h, &b.file)?), &code_of(h, &id))?;
+    }
+    // the feed starts now, so a venue that refuses the market says so here; the bot hears it from here on (from its
+    // first whole book, as a recording started now does)
+    let f = live::feed(h, &m)?;
+    let tap = f.tap();
+    let run = Run { id, kind: "live".into(), market: m, cfg, fee_from, bot, printed: String::new(), error: None, t: now_ms(), on: true, stopped: None, line: Some("connecting".into()), why: None, answer: Quoted::default() };
     save(h, &run)?;
-    go(h, run.clone());
+    go(h, run.clone(), Some((f, tap)));
     Ok(json!(run))
 }
 
-fn go(h: &Arc<Host>, run: Run) {
+/// The copy of a maker bot's file a bot on the live book runs.
+fn code_of(h: &Host, id: &str) -> std::path::PathBuf { h.path(&format!("quotes/{id}.py")) }
+
+fn go(h: &Arc<Host>, run: Run, tap: Option<(Arc<Feed>, Arc<Tap>)>) {
     let going = Arc::new(Going::default());
     *going.now.lock().unwrap() = Some(run.clone());
     h.state::<Bots>().on.lock().unwrap().insert(run.id.clone(), going.clone());
     let (weak, g) = (Arc::downgrade(h), going.clone());
-    if let Ok(t) = std::thread::Builder::new().name("truefill-quote".into()).spawn(move || work(weak, run, g)) {
+    if let Ok(t) = std::thread::Builder::new().name("truefill-quote".into()).spawn(move || work(weak, run, g, tap)) {
         *going.thread.lock().unwrap() = Some(t);
     }
 }
 
+/// Where a bot's quotes are decided: the rule here, or a maker bot in its own process.
+enum Side {
+    Rule(Box<Quoter>),
+    Bot(Own),
+}
+
 /// A bot's thread: what the feed heard, into the quoter, every [`TAKE_MS`]. A feed that stopped (nobody else
-/// watched it and the app stopped it, or it was dropped) is started again; the time between is a hole.
-fn work(weak: Weak<Host>, mut run: Run, going: Arc<Going>) {
-    let mut q = Quoter::resume(run.cfg, std::mem::take(&mut run.answer));
-    let mut tap: Option<(Arc<Feed>, Arc<Tap>)> = None;
+/// watched it and the app stopped it, or it was dropped) is started again; the time between is a hole. A maker bot
+/// that makes a mistake, or whose process ends, stops the bot; what it did is kept with the mistake.
+fn work(weak: Weak<Host>, mut run: Run, going: Arc<Going>, mut tap: Option<(Arc<Feed>, Arc<Tap>)>) {
+    let kept = std::mem::take(&mut run.answer);
+    let mut fills = kept.fills_n;
+    let opened = match (&run.bot, weak.upgrade()) {
+        (None, _) => Ok(Side::Rule(Box::new(Quoter::resume(run.cfg, kept.clone())))),
+        (Some(b), Some(h)) => open_bot(&h, b, &super::helpers::kept(&code_of(&h, &run.id)), &run.cfg, (kept.covered_ms > 0 || kept.fills_n > 0).then_some(&kept), Some(&going.stop)).map(Side::Bot),
+        (Some(_), None) => return,
+    };
+    run.answer = kept;
+    let mut side = match opened {
+        Ok(s) => s,
+        Err(e) => return end(&weak, run, &going, Some(e)),
+    };
     let (mut shown, mut saved) = (Instant::now(), Instant::now());
-    let mut fills = run.answer.fills_n;
+    let mut broken = false;
+    let mut failure = None;
     loop {
         if going.stop.load(Ordering::Relaxed) { break; }
         // the app is closing: what is on disk stands, and the bot goes on when it opens again
         let Some(h) = weak.upgrade() else { return };
         if tap.as_ref().is_none_or(|(f, _)| f.stopped()) {
-            if tap.take().is_some() { q.broken(); }
+            if tap.take().is_some() { broken = true; }
             match live::feed(&h, &run.market) {
                 Ok(f) => { let t = f.tap(); tap = Some((f, t)); }
                 Err(e) => { run.line = Some("offline".into()); run.why = Some(e.message); }
@@ -289,15 +473,25 @@ fn work(weak: Weak<Host>, mut run: Run, going: Arc<Going>) {
         }
         if let Some((f, t)) = &tap {
             let (ev, lost) = t.take();
-            if lost { q.broken(); }
-            q.push(&ev);
+            broken |= lost;
+            match &mut side {
+                Side::Rule(q) => { if broken { q.broken(); } q.push(&ev); }
+                Side::Bot(w) => if broken || !ev.is_empty() {
+                    let file = run.bot.as_ref().map(|b| b.file.clone()).unwrap_or_default();
+                    if let Err(e) = push_bot(w, &ev, broken, BOT_LIVE, Some(&going.stop), &mut run.printed, &file) { failure = Some(e); break; }
+                },
+            }
+            broken = false;
             let s = f.peek(0, 0);
             run.line = serde_json::to_value(s.state).ok().and_then(|v| v.as_str().map(String::from));
             run.why = s.why;
         }
         if shown.elapsed().as_millis() >= SHOW_MS {
             shown = Instant::now();
-            run.answer = q.answer();
+            match answer(&mut side, false, &mut run, &going) {
+                Ok(a) => run.answer = a,
+                Err(e) => { failure = Some(e); break; }
+            }
             let new = run.answer.fills_n != fills;
             fills = run.answer.fills_n;
             if new || saved.elapsed().as_millis() >= SAVE_MS {
@@ -311,16 +505,49 @@ fn work(weak: Weak<Host>, mut run: Run, going: Arc<Going>) {
         std::thread::sleep(Duration::from_millis(TAKE_MS));
     }
     // stopped: the moment it was gathering is taken in, the markouts still due are not known
-    q.finish();
-    run.answer = q.answer();
+    if failure.is_none() {
+        match answer(&mut side, true, &mut run, &going) {
+            Ok(a) => run.answer = a,
+            Err(e) if e.code != "cancelled" => failure = Some(e),
+            Err(_) => {}
+        }
+    }
+    end(&weak, run, &going, failure)
+}
+
+/// The answer of a bot's quoter as it stands (after the end of the stream when `finish`).
+fn answer(side: &mut Side, finish: bool, run: &mut Run, going: &Going) -> Result<Quoted, Fail> {
+    match side {
+        Side::Rule(q) => { if finish { q.finish(); } Ok(q.answer()) }
+        Side::Bot(w) => {
+            let file = run.bot.as_ref().map(|b| b.file.clone()).unwrap_or_default();
+            // asked to stop: the last answer is still read
+            let stop = going.stop.load(Ordering::Relaxed);
+            answer_of(w, finish, if stop { None } else { Some(&going.stop) }, &mut run.printed, &file)
+        }
+    }
+}
+
+/// A bot is off: kept as it ended, with the maker bot's mistake when that is why.
+fn end(weak: &Weak<Host>, mut run: Run, going: &Going, failure: Option<Fail>) {
     (run.on, run.stopped, run.line, run.why) = (false, Some(now_ms()), None, None);
-    if let Some(h) = weak.upgrade() { let _ = save(&h, &run); h.emit("quote", json!({ "id": run.id, "fills": run.answer.fills_n })); }
+    if let Some(e) = failure {
+        run.error = Some(e.detail.get("error").cloned().unwrap_or_else(|| json!({ "title": "Stopped", "short": e.message, "means": "" })));
+        if let Some(p) = e.detail.get("printed").and_then(|p| p.as_str()) { if !run.printed.ends_with(p) { keep_printed(&mut run.printed, &json!({ "printed": p })); } }
+    }
+    if let Some(h) = weak.upgrade() {
+        let _ = save(&h, &run);
+        h.emit("quote", json!({ "id": run.id, "fills": run.answer.fills_n }));
+        if let Some(e) = &run.error {
+            h.emit("notify", json!({ "title": format!("Market making on {} stopped: {}", super::tell::coin(&run.market.symbol), e["short"].as_str().unwrap_or("the maker bot made a mistake")), "link": format!("quote/{}", run.id), "icon": run.market.symbol }));
+        }
+    }
     *going.now.lock().unwrap() = Some(run);
 }
 
 /// Bots that were on when the app closed go on. Called once at start.
 pub fn resume(h: &Arc<Host>) {
-    for run in runs(h) { if run.kind == "live" && run.on { go(h, run); } }
+    for run in runs(h) { if run.kind == "live" && run.on { go(h, run, None); } }
 }
 
 /// `quote.stop {id}`: stop a bot for good. What it did is kept.
@@ -384,7 +611,8 @@ fn list(h: &Host) -> Vec<Value> {
         let q = &r.answer;
         json!({
             "id": r.id, "kind": r.kind, "market": r.market, "t": r.t, "on": r.on, "stopped": r.stopped, "line": r.line,
-            "rule": r.cfg.rule, "from": q.from, "to": q.to, "covered_ms": q.covered_ms, "fills_n": q.fills_n,
+            "rule": r.cfg.rule, "bot": r.bot.as_ref().map(|b| &b.name), "error": r.error.as_ref().map(|e| &e["short"]),
+            "from": q.from, "to": q.to, "covered_ms": q.covered_ms, "fills_n": q.fills_n,
             "volume": q.volume, "inv": q.inv, "pnl": q.pnl, "pnl_bps": q.pnl_bps,
         })
     }).collect()
@@ -396,6 +624,7 @@ fn delete(h: &Arc<Host>, a: &Value) -> Res {
     if running(h, &id).is_some() { stop(h, a)?; }
     h.state::<Bots>().on.lock().unwrap().remove(&id);
     let _ = std::fs::remove_file(h.path(&format!("quotes/{id}.json")));
+    super::helpers::forget(&code_of(h, &id));
     Ok(json!({ "id": id, "deleted": true, "list": list(h) }))
 }
 

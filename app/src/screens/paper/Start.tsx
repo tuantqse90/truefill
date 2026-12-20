@@ -12,7 +12,7 @@ type Plan = {
   file: string; name: string | null; market: Market; venue_name: string; cash: number; fee: number; lev: number; funding: boolean; params: Param[]; from_test: boolean;
   test: { id: string; t: number; net: number; n: number; days: number; per_day: number | null } | null;
   now: number; step: number; first_bar: number; first_close: number;
-  problem: { code: 'code' | 'market' | 'data'; message: string } | null; running: string[];
+  problem: { code: 'code' | 'market' | 'data' | 'arriving' | 'maker'; message: string } | null; running: string[];
 };
 
 const MONEY = [1000, 10000, 50000];
@@ -26,6 +26,9 @@ export default function Start({ params }: { params: Record<string, string> }) {
   const [cap, setCap] = useState<number | null>(null), [cut, setCut] = useState(10), [busy, setBusy] = useState(false), [fail, setFail] = useState<string | null>(null);
   const p = plan.data;
   useEffect(() => { if (p && cap === null) setCap(p.cash); }, [p, cap]);
+  // its market is downloading: say how far it is, and let it start when the last bar is here
+  const arriving = p?.problem?.code === 'arriving', ask = plan.reload;
+  useEffect(() => { if (!arriving) return; const t = window.setInterval(ask, 2000); return () => window.clearInterval(t); }, [arriving, ask]);
   const back = () => { if (history.length > 1) history.back(); else go(botPath(file, 'code')); };
 
   if (gone) return <Note title="That bot is not here" tone="dn" action={<B2 to="bots" icon="back">All bots</B2>}>{gone}</Note>;
@@ -44,7 +47,7 @@ export default function Start({ params }: { params: Record<string, string> }) {
   const row = (l: string, r: ReactNode) => <div style={{ display: 'flex', alignItems: 'center', gap: 16, minHeight: 52, padding: '0 24px', borderTop: '1px solid var(--ln)', fontSize: 15, whiteSpace: 'nowrap' }}><span>{l}</span><span style={{ flex: 1 }} />{r}</div>;
   const strong: CSSProperties = { fontWeight: 600, display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 };
   const note = p.problem
-    ? { text: p.problem.message, to: p.problem.code === 'data' ? 'data/add' : p.problem.code === 'code' ? botPath(file, 'code') : null, say: p.problem.code === 'data' ? 'Add data' : 'Open the code' }
+    ? { text: p.problem.message, to: p.problem.code === 'data' ? 'data/add' : p.problem.code === 'arriving' ? 'data' : p.problem.code === 'code' ? botPath(file, 'code') : p.problem.code === 'maker' ? `quote?bot=${encodeURIComponent(file)}` : null, say: p.problem.code === 'data' ? 'Add data' : p.problem.code === 'arriving' ? 'See it' : p.problem.code === 'maker' ? 'Market making' : 'Open the code' }
     : fail ? { text: fail, to: null, say: '' } : null;
 
   return (

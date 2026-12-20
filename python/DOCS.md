@@ -1,8 +1,10 @@
-# Truefill bot library 0.1.1
+# Truefill bot library 0.1.2
 
 Truefill tests a trading bot on past candles of a perpetual futures market, then on paper. A bot is one Python file.
+A maker bot (section "A maker bot") quotes on a recorded order book instead, and on the live book on paper.
 This page is everything a bot may use. If you are an AI assistant asked for a bot: answer with one whole file (the imports, one class
-that extends `Bot`, a one sentence docstring), use only the names on this page, and import each one you use from `truefill`.
+that extends `Bot`, or `Maker` for a maker bot, a one sentence docstring), use only the names on this page, and import each one you use
+from `truefill`.
 
 ## A bot in one file
 
@@ -144,12 +146,72 @@ class SupertrendConfirmed(Bot):
 - Long only: `return 1 if agree(...) == 1 else 0`. Such a bot never gets a signal for the other side, so give it `exit_when_rules_stop = True` or it leaves only by its stop or take.
 - `signal` is handed no bar: `price("close").last` is the close of the bar that has just closed. A `Param` reads there as in `on_bar`, and `stop` and `take` may be one.
 
+## A maker bot
+
+A maker bot keeps quotes on the order book instead of trading on candles: Market making runs it on a recorded book, and on the live book on paper. It is a class that extends `Maker` and writes `on_book`, which is called when the bot may act: every `refresh_ms` of the stream's time, at a moment one of its quotes filled, and at a moment the best bid or ask price moved. It returns the quotes it wants resting.
+
+```python
+from truefill import Maker, Param
+
+
+class LeanQuoter(Maker):
+    """Quote a few ticks outside the best prices, and stop adding to what is held at a limit."""
+
+    ticks = Param(2, 1, 20)
+    usd = Param(200, 50, 2000)
+    most = Param(1000, 200, 10000)
+
+    def on_book(self, book):
+        coins = self.usd / book.mid
+        held = self.held * book.mid
+        quotes = []
+        if held < self.most:
+            quotes.append(self.bid(book.bid - self.ticks * book.tick, coins))
+        if held > -self.most:
+            quotes.append(self.ask(book.ask + self.ticks * book.tick, coins))
+        return quotes
+```
+
+- `book.bid` and `book.ask` are the best prices, `book.mid` is halfway between them, `book.tick` is the price step. `book.bids(5)` and `book.asks(5)` are the best levels as `(price, coins)` pairs. It is the venue's book as recorded: the bot's own quotes are not in it.
+- `on_book` returns a list of `self.bid(price, coins)` and `self.ask(price, coins)`, up to 20 a side; `None` leaves the quotes as they are and `[]` takes them all off. Sizes are coins: dollars are `usd / book.mid`.
+- A quote only rests. One that would trade at once when it reaches the book is refused (`self.ask(book.bid, …)` is). A bid's price is rounded down onto the step and an ask's up (a sum like `book.bid - 2 * book.tick` that lands a hair off the step is read as on it), so `self.bid(book.bid, coins)` joins the queue of the best bid, behind what rests there. Two quotes at one price are one quote of both sizes.
+- A quote at a price it already has keeps its place in the queue, and what is left of its size: the new size is not used. Any other is cancelled and a new one sent, which joins the back of its price; a cancel takes time, and the quote can fill until it lands. To change the size at the same price, take the quote off first.
+- `self.held` is the coins held (below zero, short), `self.cash` the USD of every fill after fees, `self.pnl` the profit marked to the mid, `self.fills` how many fills; all start at 0. `self.quotes` is what is working, each with `.side`, `.price` (as rounded onto the step), `.coins` left and `.resting`.
+- `book.trades` are the public trades since the bot was last asked, oldest first, as `(time, price, coins, side)`; side 1 is a buyer who took an ask. `book.why` says why it is asked: `"fill"`, `"touch"` or `"time"`; when a fill and a move come at the same moment it is `"fill"`. What the bot remembers between calls it keeps on `self`, with a starting value as a plain line of the class (`quiet_until = 0`).
+- The fee on a resting fill and the venue's delays are settings of the run (the Market making screen), not of the bot. Nothing is sent anywhere: the quotes rest on a simulated venue fed the recorded book.
+- A maker bot is not tested on candles and a candle bot does not quote. `Param` works the same in both.
+
+```python
+from truefill import Maker, Param
+
+
+class FollowTheFlow(Maker):
+    """Join the best prices, and step back on the side the last trades were taking."""
+
+    usd = Param(300, 50, 2000)
+    refresh_ms = 500
+    look_on_touch = False
+
+    def on_book(self, book):
+        bought = sum(coins for t, price, coins, side in book.trades if side == 1)
+        sold = sum(coins for t, price, coins, side in book.trades if side == -1)
+        coins = self.usd / book.mid
+        bid, ask = book.bid, book.ask
+        if bought > 2 * sold:
+            ask += 2 * book.tick
+        if sold > 2 * bought:
+            bid -= 2 * book.tick
+        if book.why == "fill" and abs(self.held) * book.mid > 4 * self.usd:
+            return [self.ask(ask, coins)] if self.held > 0 else [self.bid(bid, coins)]
+        return [self.bid(bid, coins), self.ask(ask, coins)]
+```
+
 ## What a bot can not do
 
 - It can not read a bar that has not closed. These indicators redraw old bars or read ahead, so a bot is refused them: `reg_channel`, `vwap_from`, `volume_profile`, `fractals`, `zigzag`, `fibonacci`, `support_resistance`.
 - These give a bot a direction but no figure: `sessions`, `fair_value_gaps`, `candle_patterns`, `round_numbers`.
 - It can not add to a position: an order on the side already held is ignored.
-- A `Param` can not take the name of something a bot does or reads: `cash`, `equity`, `position`, `entry`, `bars_held`, `bar_minutes`, `funding`, `buy`, `sell`, `close`, `log`, `signal`, `on_bar`. The class is refused with a sentence that says so. `stop` and `take` may be Params.
+- A `Param` can not take the name of something a bot does or reads: `cash`, `equity`, `position`, `entry`, `bars_held`, `bar_minutes`, `funding`, `buy`, `sell`, `close`, `log`, `signal`, `on_bar`; in a maker bot, `on_book`, `bid`, `ask`, `held`, `cash`, `pnl`, `fills`, `quotes`. The class is refused with a sentence that says so. `stop` and `take` may be Params.
 - Only Python's standard library and `truefill` are there to import.
 
 ## Mistakes that cost a test
@@ -236,11 +298,57 @@ An indicator of your own for the chart: a class that extends it and writes `comp
 - `params()` -> list: The Params of the class as the app lists them: name, value, range.
 - `values()` -> dict: The value of every Param, by name.
 
+### Maker: what `self` has in a maker bot
+
+A maker bot is a class that extends it and writes `on_book`. Inside the class, `self` is the bot.
+
+- `on_book(book)` -> list: Write this: it is called when the bot may act, with the book as it is now. Return the quotes it wants resting, or None to leave them as they are. A list of `self.bid(price, coins)` and `self.ask(price, coins)`, any number a side up to 20. A quote already resting at a price in the list keeps its place in the queue; every other quote is cancelled, and a quote is sent for each new price. `[]` takes every quote off.
+- `bid(price, coins)` -> Quote: A quote that buys `coins` at `price`, to put in the list `on_book` returns. Its price is rounded down onto the book's step.
+- `ask(price, coins)` -> Quote: A quote that sells `coins` at `price`. Its price is rounded up onto the book's step.
+- `held` -> float: Coins held now: above zero long, below zero short. It starts at 0.
+- `cash` -> float: USD from every fill so far, after fees: it starts at 0, a buy takes from it and a sale adds to it.
+- `pnl` -> float: The profit so far in USD, what is held valued at the mid: `self.cash + self.held * book.mid`.
+- `fills` -> int: How many fills the bot's quotes have had.
+- `quotes` -> list: The bot's quotes working now, bids first: a list of `Quote` the venue may still fill.
+- `refresh_ms` -> int: How often the bot is asked, in milliseconds of the stream's time: `refresh_ms = 500`. 1000 unless set; 0 asks it at every moment of the stream.
+- `look_on_fill` -> bool: True unless set: the bot is also asked at a moment one of its quotes filled (`book.why` is "fill").
+- `look_on_touch` -> bool: True unless set: the bot is also asked at a moment the best bid or ask price moved (`book.why` is "touch"). A busy book moves many times a second: set it to False to be asked only on time and fills.
+- `market` -> str: Optional: the line `market = "MON"` in the class says which market it was written for, the venue's own symbol.
+- `params()` -> list: The Params of the class as the app lists them: name, value, range.
+- `values()` -> dict: The value of every Param, by name.
+
+### Book: what `book` has
+
+The order book when a maker bot is asked: what `on_book(self, book)` is handed. It is the venue's book as recorded: the bot's own quotes are not in it.
+
+- `t` -> int: The stream's time now, in milliseconds since 1970, UTC.
+- `bid` -> float: The best bid's price.
+- `ask` -> float: The best ask's price.
+- `bid_size` -> float: The coins others rest at the best bid.
+- `ask_size` -> float: The coins others rest at the best ask.
+- `mid` -> float: Halfway between the best bid and the best ask.
+- `spread_bps` -> float: The best ask less the best bid, in bps of the mid.
+- `tick` -> float: The book's price step. A quote is put on it: a bid's price rounded down, an ask's up.
+- `bids(n=10)` -> list: The best `n` bid levels, best first, as `(price, coins)` pairs (at most 50).
+- `asks(n=10)` -> list: The best `n` ask levels, best first, as `(price, coins)` pairs (at most 50).
+- `trades` -> list: The public trades since your bot was last asked, oldest first, as `(time, price, coins, side)` tuples (the newest 1,000). `side` is the taker's: 1 a buyer who took an ask, -1 a seller who hit a bid.
+- `why` -> str: Why your bot is asked now: `"fill"` (one of its quotes filled at this moment), `"touch"` (the best bid or ask price moved since it was last asked) or `"time"`.
+
+### Quote
+
+A quote: an order that only rests on the book. `self.bid(price, coins)` and `self.ask(price, coins)` make one, `self.quotes` lists those working.
+
+- `side` -> int: 1 a bid (it buys), -1 an ask (it sells).
+- `price` -> float: Its price.
+- `coins` -> float: The coins it buys or sells; of a quote working, what is left of it.
+- `resting` -> bool: True once the venue said it rests on the book; False while it is on its way.
+
 ### Classes
 
 - `class MyBot(Bot)`: Subclass it and write `on_bar` (or `signal` for a bot made of rules).
 - `Param(value, lo=None, hi=None, *, min=None, max=None, step=None)`: A number the app can show as a slider and Optimise can search. `Param(15, 5, 60)`: the value, then the range it may take. `Param("2%")`: a share, read as 0.02; `Param("2%", "1%", "5%")`: a share with a range. A value written whole is searched in whole numbers. `min` and `max` are other names for the range, `step` is the step of the slider and of the search. Without a range Optimise offers half to twice the value. Inside the bot `self.fast` is the plain number.
 - `class MyIndicator(Indicator)`: An indicator of your own: write `compute(self, price)` and return a series (or several).
+- `class MyMaker(Maker)`: A maker bot: it decides the quotes of paper market making. Subclass it and write `on_book`.
 
 ### Functions
 

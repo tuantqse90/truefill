@@ -89,6 +89,11 @@ fn state(h: &Arc<Host>, a: &Value) -> Res {
     let rec = recording(h, &k)?;
     let (delay, hold) = delays(&k.venue);
     let last = a["file"].as_str().and_then(|f| h.read::<Value>(&format!("fills/{}.json", stem(f)))).filter(|v| v["market"] == json!(k));
+    // the newest saved test of this bot and market, when it is not the one the check was made on
+    let newer = last.as_ref().and_then(|v| super::test::lines(h).into_iter()
+        .find(|t| t["file"] == v["file"] && t["market"] == v["market"])
+        .filter(|t| t["t"].as_i64() > v["t"].as_i64() && (t["n"] != v["trades"] || t["params"] != v["params"]))
+        .map(|t| json!({ "t": t["t"], "trades": t["n"], "numbers": t["params"] != v["params"] })));
     // the stretch the board opens on: the newest 100 seconds on record
     let window = parts(&rec).last().map(|&(from, to)| json!({ "t0": (to - 100_000).max(from), "t1": to }));
     Ok(json!({
@@ -97,7 +102,7 @@ fn state(h: &Arc<Host>, a: &Value) -> Res {
         "past": live::publishes(&k.venue), "past_from": live::past_from(&k.venue),
         // the book can be recorded here as it happens
         "live": live::records(&k.venue),
-        "sizes": sizes(&k.venue), "window": window, "last": last,
+        "sizes": sizes(&k.venue), "window": window, "last": last, "newer": newer,
     }))
 }
 

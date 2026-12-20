@@ -274,7 +274,8 @@ fn lighter_paging() {
     println!("Lighter: {} funding events over 40 days, first {:?} last {:?}", f.len(), f.first(), f.last());
     assert!(f.len() == 960 || f.len() == 961, "{} events", f.len());
     hourly(&f, "Lighter funding");
-    assert!(f.iter().all(|e| e.0 % H == 0 && e.0 >= now - 40 * DAY && e.0 <= now));
+    // the charge is handed over one minute before Lighter's stamp, on the bar that closes at it (the rule of every venue)
+    assert!(f.iter().all(|e| e.0 % H == 59 * 60_000 && e.0 >= now - 40 * DAY - 60_000 && e.0 <= now), "{:?}", f.iter().find(|e| e.0 % H != 59 * 60_000));
     assert_eq!(v.reach("1m"), None);
 }
 
@@ -384,7 +385,9 @@ fn binance_paging() {
     }).unwrap_or_else(|e| panic!("Binance candles: {e}"));
     println!("Binance: 2,000 minutes of 1m asked, {} bars in pages of {pages:?}", bars.len());
     assert_eq!(pages[0], 1_500);
-    assert!(bars.len() == 2_000 || bars.len() == 2_001, "{} bars", bars.len());
+    // the newest minute may not be there yet when the request lands in its first moments: only that one may be missing
+    let first = (now - 2_000 * 60_000 + 59_999) / 60_000 * 60_000;
+    assert!(bars.len() == 2_000 || bars.len() == 2_001 || (bars.len() == 1_999 && bars[0].t == first), "{} bars", bars.len());
     assert!(bars.windows(2).all(|w| w[1].t - w[0].t == 60_000), "no minute twice, none missing across the two pages");
     // 400 days of funding at one settlement every 8 hours is 1,200 events: an answer of 1,000 and one of 200.
     let f = v.funding("SOLUSDT", now - 400 * DAY, now).unwrap_or_else(|e| panic!("Binance funding: {e}"));
@@ -595,7 +598,13 @@ fn kuru_markets_and_candles() {
     let mut names: Vec<&str> = list.iter().map(|m| m.symbol.as_str()).collect();
     names.sort();
     assert_eq!(names, ["ANTx", "EWYx", "MON", "NVDAx", "QQQx", "SPYx", "TSLAx", "WETH", "XAUt0", "cbBTC"]);
-    assert!(list.iter().all(|m| m.price > 0.0 && m.funding.is_nan() && m.taker_fee == 0.00095));
+    assert!(list.iter().all(|m| m.price > 0.0 && m.funding.is_nan() && m.taker_fee == 0.0002));
+    // what each market charges, from its contracts: a new account's rates under the market's caps
+    for name in &names {
+        let f = k.fees(name).unwrap();
+        println!("{name} fees: maker {} taker {} (caps {} / {})", f.maker, f.taker, f.maker_cap, f.taker_cap);
+        assert!(f.maker >= 0.0 && f.maker <= f.maker_cap && f.taker > 0.0 && f.taker <= f.taker_cap && f.taker_cap <= 0.01, "{name}: {f:?}");
+    }
     let now = now_ms();
     let bars = small_candles(&k, "MON", "1h", now - 7 * DAY, now);
     println!("MON 1h: {} candles, first {:?}, last {:?}", bars.len(), bars.first(), bars.last());

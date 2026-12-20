@@ -71,7 +71,7 @@ pub fn register(r: &mut Registry) {
         let b1 = fwd(&m(p.u("s")), b);
         let lag = mk(d.n, |i| if i + b < d.n { d.c[i + b] } else { f64::NAN });
         vec![fl(a1, b1).c("ud"), lnc(t, "y", 1.6), lnc(k, "v", 1.6), lnc(lag, "t", 1.1).back()]
-    }, "Above the cloud is up, below is down, inside is neither.", Opts::new().fut(26).vt(|d, e, i| {
+    }, "Above the cloud is up, below is down, inside is neither.", Opts::new().fut(26).edge(|_, e, i| (at(&e[0].a, i), at(&e[0].b, i))).vt(|d, e, i| {
         let (x, y) = (at(&e[0].a, i), at(&e[0].b, i));
         let (a, b) = (max(x, y), min(x, y));
         if d.c[i] > a { 1.0 } else if d.c[i] < b { -1.0 } else { 0.0 }
@@ -80,7 +80,7 @@ pub fn register(r: &mut Registry) {
         let (s, w) = super_t(d, p.u("n"), p.f("k"));
         let (up, dn) = (pick(&s, &w, 1.0), pick(&s, &w, -1.0));
         vec![fl(up.clone(), d.c.clone()).c("u").alpha(0.1), fl(dn.clone(), d.c.clone()).c("d").alpha(0.1), lnc(up, "u", 2.2), lnc(dn, "d", 2.2)]
-    }, "One line under an up trend, over a down trend.", Opts::new()
+    }, "One line under an up trend, over a down trend.", Opts::new().turns()
         .vt(|_, e, i| if ok(e[2].at(i)) { 1.0 } else { -1.0 })
         .val(|_, e, i| if ok(e[2].at(i)) { e[2].at(i) } else { e[3].at(i) }));
     r.add("trend", "alli", "Alligator", "alligator", vec![pf("j", "Jaw", 13.0, 5.0, 60.0, 1.0), pf("t", "Teeth", 8.0, 3.0, 40.0, 1.0), pf("l", "Lips", 5.0, 2.0, 30.0, 1.0)], |d, p| {
@@ -152,7 +152,7 @@ pub fn register(r: &mut Registry) {
             w[i] = b1;
         }
         vec![lnc(pick(&u, &s, 1.0), "u", 2.0), lnc(pick(&w, &s, -1.0), "d", 2.0)]
-    }, "A stop that hangs from the highest high.", Opts::new()
+    }, "A stop that hangs from the highest high.", Opts::new().turns()
         .vt(|_, e, i| if ok(e[0].at(i)) { 1.0 } else { -1.0 })
         .val(|_, e, i| if ok(e[0].at(i)) { e[0].at(i) } else { e[1].at(i) }));
     r.add("trend", "cks", "Chande Kroll stop", "chande_kroll", vec![pn(10.0), pf("k", "Width", 1.0, 0.5, 5.0, 0.5), pf("q", "Smooth", 9.0, 2.0, 40.0, 1.0)], |d, p| {
@@ -161,7 +161,7 @@ pub fn register(r: &mut Registry) {
         let u = hh(&m2(&hh(&d.h, n), &a, |x, y, _| x - k * y), q);
         let w = ll(&m2(&ll(&d.l, n), &a, |x, y, _| x + k * y), q);
         vec![lnc(u, "d", 1.7), lnc(w, "u", 1.7)]
-    }, "Two stops. Price above both is a clean up trend.", Opts::new().vt(|d, e, i| {
+    }, "Two stops. Price above both is a clean up trend.", Opts::new().edge(|_, e, i| (e[0].at(i), e[1].at(i))).vt(|d, e, i| {
         let (a, b) = (e[0].at(i), e[1].at(i));
         if d.c[i] > max(a, b) { 1.0 } else if d.c[i] < min(a, b) { -1.0 } else { 0.0 }
     }));

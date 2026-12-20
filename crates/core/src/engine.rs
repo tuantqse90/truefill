@@ -263,26 +263,28 @@ impl<'a> Sim<'a> {
     /// Close what is open at the last close and add everything up.
     pub fn finish(mut self) -> Report {
         let i1 = self.last.map(|i| i + 1).unwrap_or(self.i0);
-        if self.pos != 0 && i1 > 0 { self.close(self.m.c[i1 - 1], i1 - 1, "End"); }
+        if i1 > 0 { self.close_now(i1 - 1, "End"); } // the account ends at its balance, closing fee paid: start + net
         stats(self.cash, &self.cfg, self.trades, self.eq, self.dn, self.dd, self.fees, self.fund, self.i0, i1)
     }
 }
 
+/// Sharpe from the account taken once a day, counted from the first bar. What is left after the last whole day counts as
+/// the part of a day it is: left out, the same trades gave 1.38 or 1.49 by the hour the test ended (#733), and counted as
+/// a whole day the figure would jump at each new one. With whole days alone this is mean / deviation of the days.
+fn sharpe(eq: &[f64], day: usize) -> f64 {
+    let Some(last) = eq.len().checked_sub(1) else { return 0.0 };
+    let part = |a: usize, b: usize| (eq[b] / eq[a] - 1.0, (b - a) as f64 / day as f64);
+    let d: Vec<(f64, f64)> = (0..last).step_by(day).map(|a| part(a, (a + day).min(last))).collect();
+    if d.len() < 2 { return 0.0; }
+    let days: f64 = d.iter().map(|x| x.1).sum();
+    let m = d.iter().map(|x| x.0).sum::<f64>() / days;
+    let s = (d.iter().map(|(r, f)| (r - m * f) * (r - m * f)).sum::<f64>() / days).sqrt();
+    if s > 0.0 { m / s * 365f64.sqrt() } else { 0.0 }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn stats(cash: f64, cfg: &Cfg, trades: Vec<Trade>, eq: Vec<f64>, dn: Vec<f64>, dd: f64, fees: f64, fund: f64, i0: usize, i1: usize) -> Report {
-    // Sharpe from equity sampled once a day, counted from the first bar of the test.
-    let day = cfg.day.max(1);
-    let mut d = Vec::new();
-    let mut k = day;
-    while k < eq.len() {
-        d.push(eq[k] / eq[k - day] - 1.0);
-        k += day;
-    }
-    let sharpe = if d.is_empty() { 0.0 } else {
-        let m = d.iter().sum::<f64>() / d.len() as f64;
-        let s = (d.iter().map(|x| (x - m) * (x - m)).sum::<f64>() / d.len() as f64).sqrt();
-        if s > 0.0 { m / s * 365f64.sqrt() } else { 0.0 }
-    };
+    let sharpe = sharpe(&eq, cfg.day.max(1));
     let won: f64 = trades.iter().filter(|t| t.net > 0.0).map(|t| t.net).sum();
     let lost: f64 = trades.iter().filter(|t| !(t.net > 0.0)).map(|t| t.net).sum();
     let wins = trades.iter().filter(|t| t.net > 0.0).count();

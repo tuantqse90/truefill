@@ -7,7 +7,7 @@ import { GRID, useApp } from '../../app';
 import { ago, bytes, dfull, dtime, tfName } from '../../fmt';
 import { A, go, seg } from '../../router';
 import { rpc, RpcError, useEvents, useRpc } from '../../rpc';
-import { B2, Card, Coin, Confirm, Icon, IconName, Note, Sp } from '../../ui';
+import { B2, Card, Coin, Confirm, Icon, IconName, Named, Note, Sp } from '../../ui';
 import { Imported, Item, Live, Meter, num, Overview, plural, Row, trouble, Venue } from './kit';
 
 const COLS = '150px 90px 88px 88px minmax(0,1fr) 88px 68px 60px 74px 206px';
@@ -41,6 +41,20 @@ function useData() {
     return () => { stop = true; clearTimeout(timer); };
   }, [busy, reload]);
   return { o, live: live || [] };
+}
+
+/** The marks over the time line. The column is narrow in a small window: a mark that would touch the one before it is left out. */
+function Marks({ axis }: { axis: Overview['axis'] }) {
+  const box = useRef<HTMLSpanElement>(null), [w, setW] = useState(0);
+  useEffect(() => { const el = box.current; if (!el) return; const ro = new ResizeObserver(() => setW(el.clientWidth)); ro.observe(el); setW(el.clientWidth); return () => ro.disconnect(); }, []);
+  let free = 0;
+  const fit = axis.ticks.map((t) => ({ ...t, x: ((t.t - axis.from) / (axis.to - axis.from)) * w })).filter((t) => {
+    const need = t.label.length * 7.2;
+    if (t.x < free || (free > 0 && t.x + need > w + 14)) return false;
+    free = t.x + need + 8;
+    return true;
+  });
+  return <span ref={box} style={{ position: 'relative', display: 'block', height: 18 }}>{w ? fit.map((t) => <span key={t.t} style={{ position: 'absolute', top: 0, left: t.x, whiteSpace: 'nowrap' }}>{t.label}</span>) : null}</span>;
 }
 
 function Line({ r, axis }: { r: Row; axis: Overview['axis'] }) {
@@ -127,7 +141,7 @@ export function DataBody() {
         <div role="status" style={{ display: 'flex', alignItems: 'center', gap: 12, minHeight: 44, padding: '6px 12px 6px 20px', fontSize: 14 }}>
           <Icon n="check" s={17} c="var(--up)" w={1.8} />
           <span style={{ minWidth: 0 }}>
-            <b style={{ fontWeight: 650 }}>{got.market.symbol} {tfName(got.tf)}</b>: {plural(got.bars, 'bar')}, {dfull(got.first)} to {dfull(got.last)}.
+            <b style={{ fontWeight: 650 }}><Named s={got.market.symbol} z={16}>{got.market.symbol} {tfName(got.tf)}</Named></b>: {plural(got.bars, 'bar')}, {dfull(got.first)} to {dfull(got.last)}.
             {got.skipped ? ` ${plural(got.skipped, 'line')} skipped${got.first_bad ? ` (${got.first_bad.line ? `line ${got.first_bad.line}: ` : ''}${got.first_bad.why})` : ''}.` : ''}
             {got.gaps ? ` ${plural(got.missing, 'bar')} missing in ${plural(got.gaps, 'gap')}.` : ''}
             <span style={{ color: 'var(--mid)' }}> A file has no funding: a test here holds a position for free.</span>
@@ -176,7 +190,7 @@ export function DataBody() {
       <Card style={{ flex: 1 }}>
         <div style={{ display: 'grid', gridTemplateColumns: COLS, gap: 16, alignItems: 'center', height: 36, flex: 'none', padding: '0 20px', fontSize: 12.5, color: 'var(--low)' }}>
           <span>Market</span><span>Venue</span><span>Data</span><span>From</span>
-          <span style={{ position: 'relative', display: 'block', height: 18 }}>{d.axis.ticks.map((t) => <span key={t.t} style={{ position: 'absolute', top: 0, left: `${((t.t - d.axis.from) / (d.axis.to - d.axis.from)) * 100}%`, whiteSpace: 'nowrap' }}>{t.label}</span>)}</span>
+          <Marks axis={d.axis} />
           <span>To</span><span style={{ textAlign: 'right' }}>Bars</span><span style={{ textAlign: 'right' }}>Size</span><span>Updated</span><span />
         </div>
         <div className="scroll" style={{ flex: 1 }}>

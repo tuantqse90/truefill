@@ -9,8 +9,9 @@
 //! * [`check`]: every trade of a candle test priced again, and where the difference went.
 //! * [`coverage`], [`stage`]: what a recording holds, and its picture.
 //! * [`venue`]: raw venue messages into events.
-//! * [`quote`], [`quote_paged`], [`Quoter`]: paper market making, a quoting rule whose resting orders the same
-//!   venue fills (queue position, refused quotes, cancels that take time), over a recording or a live stream.
+//! * [`quote`], [`quote_paged`], [`Quoter`]: paper market making, a quoting rule (or a maker bot, [`Maker`]) whose
+//!   resting orders the same venue fills (queue position, refused quotes, cancels that take time), over a recording
+//!   or a live stream.
 //!
 //! What a recording must look like: events in time order (a time that goes back is taken as no gap, as
 //! `tape::encode` stores it), a whole book first, and at equal times a trade before the book events
@@ -42,7 +43,7 @@ use truefill_core::tape::Book;
 pub use truefill_core::tape::Event;
 
 pub use check::{Check, Load, Row, Skip};
-pub use quote::{quote, quote_paged, Glance, Markout, Point, QFill, QuoteCfg, Quoted, Quoter, Rule, Sides, Size, Spread, AFTER_MS, KEEP_FILLS};
+pub use quote::{pages, quote, quote_paged, quote_paged_by, Glance, Heard, Maker, Markout, Point, QFill, QuoteCfg, Quoted, Quoter, Rule, Seen, Sides, Size, Spread, Want, Why, Working, AFTER_MS, KEEP_FILLS, MOST_A_SIDE};
 pub use stage::{Coverage, Gap, Stage, StageTrade};
 
 /// A stretch with no event longer than this is a hole in the recording, unless the caller says otherwise.

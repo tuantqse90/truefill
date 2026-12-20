@@ -1,0 +1,108 @@
+# The Python library for PyPI: the sdist and one abi3 wheel per system and chip (any Python from 3.10), each
+# installed in fresh environments (Python 3.10, 3.13, 3.14) and run on the sample, where MaCross must make the
+# golden figure, before it is kept.
+#
+# Run it by hand (Actions, Wheels, Run workflow). With "publish" at none it builds and checks only: the files are the
+# run's artifacts. testpypi or pypi then uploads them with PyPI's trusted publishing, no token anywhere; it works only
+# once the project's owner on that index has named this workflow as a trusted publisher (README.md, "The Python
+# library on PyPI").
+name: Wheels
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Upload the files to
+        type: choice
+        options: [none, testpypi, pypi]
+        default: none
+
+permissions:
+  contents: read
+
+jobs:
+  sdist:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: PyO3/maturin-action@v1
+        with:
+          command: sdist
+          args: --out dist
+      - uses: astral-sh/setup-uv@v7
+      - name: It builds from source and makes the golden figure
+        run: |
+          set -eu
+          uv run --isolated --no-project --python 3.13 --with "$(ls dist/*.tar.gz)" \
+            python -m truefill test bots/ma_cross.py --data crates/host/assets/sample_sol_lighter_1h.tfd | tee "$RUNNER_TEMP/out"
+          grep -qF 'MaCross  +$5,066.73  118 trades' "$RUNNER_TEMP/out"
+          uvx twine check --strict dist/*
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sdist
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  wheel:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macos-arm64, os: macos-15, target: aarch64-apple-darwin }
+          - { name: macos-x86_64, os: macos-15-intel, target: x86_64-apple-darwin }
+          - { name: linux-x86_64, os: ubuntu-latest, target: x86_64-unknown-linux-gnu, manylinux: '2014' }
+          - { name: linux-aarch64, os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, manylinux: '2014' }
+          - { name: windows-x64, os: windows-latest, target: x86_64-pc-windows-msvc }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Line endings as committed
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - uses: PyO3/maturin-action@v1
+        with:
+          target: ${{ matrix.target }}
+          manylinux: ${{ matrix.manylinux || 'auto' }}
+          args: --release --out dist
+      - uses: astral-sh/setup-uv@v7
+      - name: Fresh environments, the sample, the golden figure
+        run: |
+          set -eu
+          wheel=$(ls dist/*.whl)
+          echo "$wheel"
+          for v in 3.10 3.13 3.14; do
+            run="uv run --isolated --no-project --python $v --with $wheel"
+            $run python -c "import sys, platform, truefill; print(sys.version.split()[0], platform.machine(), truefill.api()['version'])"
+            $run python -m truefill test bots/ma_cross.py --data crates/host/assets/sample_sol_lighter_1h.tfd | tee "$RUNNER_TEMP/out"
+            grep -qF 'MaCross  +$5,066.73  118 trades' "$RUNNER_TEMP/out"
+            $run truefill test bots/ma_cross.py --data crates/host/assets/sample_sol_lighter_1h.tfd | grep -qF '+$5,066.73  118 trades'
+            $run truefill docs | head -1 | grep -q '^# Truefill bot library '
+          done
+          uvx twine check --strict dist/*
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wheel-${{ matrix.name }}
+          path: dist/*.whl
+          if-no-files-found: error
+
+  publish:
+    if: inputs.publish == 'testpypi' || inputs.publish == 'pypi'
+    needs: [sdist, wheel]
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.publish }}
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - run: ls -l dist && pipx run twine check --strict dist/*
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: ${{ inputs.publish == 'testpypi' && 'https://test.pypi.org/legacy/' || 'https://upload.pypi.org/legacy/' }}

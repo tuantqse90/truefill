@@ -18,7 +18,7 @@ export type Entry = {
 };
 /** What follows a dot. `write` is the line a person starts it with when it is theirs to write (`def on_bar(self, bar):`). */
 export type Member = { name: string; kind: 'method' | 'property' | 'attribute'; sig?: string; doc: string; more?: string; returns?: string | null; write?: string };
-export type Block = { p: string } | { list: string[] } | { code: string; run?: boolean };
+export type Block = { p: string } | { list: string[] } | { code: string; run?: boolean; maker?: boolean };
 export type Section = { id: string; title: string; blocks: Block[] };
 export type Library = { version: string; guide: Section[]; names: Entry[]; types: Record<string, { doc: string; members: Member[] }>; /** The types in the order to read them. */ order: string[] };
 

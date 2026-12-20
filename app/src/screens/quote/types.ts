@@ -21,16 +21,24 @@ export type Quoted = {
   mid: number | null; inv_usd: number | null; pnl: number | null; moves: number | null; pnl_bps: number | null; markouts: Markout[];
   /** The book's spread at the end (bps of the mid), and the profit with what is held valued at the touch it would close on. */
   spread_bps: number | null; touch: number | null; pnl_touch: number | null;
+  /** Times the quotes were looked at: by the rule, or a maker bot asked. */
+  looks?: number;
   orders: number; cancels: number; refused: number; holes: number; tick: number | null; tick_from: 'book' | 'set' | null;
   fills: QFill[]; points: Point[]; every_ms: number;
 };
-/** A test on a recording (`test`) or a quote bot on the live book (`live`). `line`: the bot's line to the venue. */
+/** A maker bot: a `Maker` class of a bot file, which decides the quotes instead of the rule. */
+export type Maker = { file: string; name: string; doc: string; params: Record<string, number> | Param[] | null; market?: string | null };
+type Param = { name: string; value: number };
+/** A Python error as the host explains it (`bots.rs` `explain`). */
+export type Trouble = { type?: string; message?: string; line?: number | null; function?: string | null; title: string; short: string; means?: string; here?: boolean };
+/** A test on a recording (`test`) or a quote bot on the live book (`live`). `line`: the bot's line to the venue. `bot`: the maker bot
+ * that quoted (none: the rule), what it printed, and the mistake it stopped on. */
 export type Run = {
-  id: string; kind: 'test' | 'live'; market: Mk; cfg: Cfg; fee_from: 'venue' | 'set' | 'unknown'; t: number; on: boolean; stopped: number | null;
-  line: string | null; why: string | null; answer: Quoted;
+  id: string; kind: 'test' | 'live'; market: Mk; cfg: Cfg; fee_from: 'venue' | 'chain' | 'set' | 'unknown'; t: number; on: boolean; stopped: number | null;
+  line: string | null; why: string | null; answer: Quoted; bot?: Maker | null; printed?: string; error?: Trouble | null;
 };
 export type RunRow = {
-  id: string; kind: 'test' | 'live'; market: Mk; t: number; on: boolean; stopped: number | null; line: string | null; rule: Rule;
+  id: string; kind: 'test' | 'live'; market: Mk; t: number; on: boolean; stopped: number | null; line: string | null; rule: Rule; bot?: string | null; error?: string | null;
   from: number; to: number; covered_ms: number; fills_n: number; volume: number; inv: number; pnl: number | null; pnl_bps: number | null;
 };
 /** A market with a recording: its stretches `[from, to]`, oldest first. */
@@ -39,7 +47,9 @@ export type Recorded = Mk & { events: number; bytes: number; stretches: [number,
 export type QuoteState = {
   market: Mk | null; markets: Recorded[]; runs: RunRow[];
   stretches?: [number, number][]; rule?: Rule; submit_ms?: number; cancel_ms?: number; delay_note?: string;
-  maker_fee?: number; fee_from?: 'venue' | 'unknown'; fee_note?: string; gap_ms?: number; live?: boolean; past?: boolean; past_from?: 'files' | 'chain' | null;
+  maker_fee?: number; fee_from?: 'venue' | 'chain' | 'unknown'; fee_note?: string; taker_fee?: number; gap_ms?: number; live?: boolean; past?: boolean; past_from?: 'files' | 'chain' | null;
+  /** The maker bots of the bots folder. */
+  makers?: Maker[];
 };
 /** A test at work: the time reached in the recording, its share of the stretch, and the figures so far. */
 export type Prog = { t: number | null; share: number | null; fills: number; inv: number; pnl: number | null };

@@ -1,15 +1,15 @@
 // Compare: two saved tests side by side. The host reads both and says which is better on each figure
 // (`test.compare`); with no tests named, pick two from the saved ones (`test.list`).
-import { useEffect, useRef, useState } from 'react';
+import { ReactNode, useEffect, useRef, useState } from 'react';
 import { GRID, R } from '../../app';
 import { BotBar, botPath, Market, useBot } from '../../bot';
 import { ticks } from '../../chart/draw';
 import { pt, Surface, SurfaceHandle } from '../../chart/Surface';
-import { clamp, dtime, money } from '../../fmt';
+import { axisUsd, clamp, dtime, money } from '../../fmt';
 import { go, Screen } from '../../router';
 import { rpc, RpcError } from '../../rpc';
 import { alpha, FONT, P } from '../../theme';
-import { B2, Card, Grow, Icon, Table } from '../../ui';
+import { B2, Card, Grow, Icon, Named, Table } from '../../ui';
 import { daysText, marketName, numText, paramName, Problem, Say, Test, writeNumbers } from './common';
 
 type Row = { key: 'search' | 'unseen' | 'dd' | 'sharpe' | 'pf' | 'n' | 'win' | 'fees'; a: number | null; b: number | null; better: 'a' | 'b' | null };
@@ -33,7 +33,7 @@ function Lines({ d, onHover }: { d: Answer; onHover: (t: string) => void }) {
     const X = (t: number) => (t - t0) / (t1 - t0) * W, Y = (v: number) => (hi - v) / (hi - lo) * H;
     if (d.same.split && A.t_split !== null && A.split < A.i1) { const x = X(A.t_split); g.fillStyle = alpha(p.yel, p.dark ? 0.12 : 0.22); g.fillRect(x, 0, W - x, H); }
     g.font = '11px ' + FONT; g.textBaseline = 'middle'; g.textAlign = 'left'; g.strokeStyle = p.grid; g.lineWidth = 1; g.fillStyle = p.low;
-    for (const v of ticks(lo, hi, 5)) { const y = Math.round(Y(v)) + 0.5; g.beginPath(); g.moveTo(0, y); g.lineTo(W, y); g.stroke(); g.fillText('$' + v.toLocaleString('en-US'), W + 9, y); }
+    for (const v of ticks(lo, hi, 5)) { const y = Math.round(Y(v)) + 0.5; g.beginPath(); g.moveTo(0, y); g.lineTo(W, y); g.stroke(); g.fillText(axisUsd(v), W + 9, y); }
     g.setLineDash([3, 4]); g.strokeStyle = p.low; g.beginPath(); g.moveTo(0, Math.round(Y(A.cap)) + 0.5); g.lineTo(W, Math.round(Y(A.cap)) + 0.5); g.stroke(); g.setLineDash([]);
     const line = (T: Test, c: string, lw: number) => { const n = T.all.eq.length, st = Math.max(1, Math.floor(n / 1500)); g.beginPath(); for (let i = 0; i < n; i += st) { const x = X(T.times[i]), y = Y(T.all.eq[i]); if (i) g.lineTo(x, y); else g.moveTo(x, y); } g.lineTo(X(T.times[n - 1]), Y(T.all.eq[n - 1])); g.strokeStyle = c; g.lineWidth = lw; g.lineJoin = 'round'; g.stroke(); };
     line(B, p.ink, 1.8); line(A, p.up, 2.6);
@@ -46,7 +46,7 @@ function Lines({ d, onHover }: { d: Answer; onHover: (t: string) => void }) {
       const a = at(A), b = at(B), x = X(t);
       g.strokeStyle = p.ink; g.lineWidth = 1; g.beginPath(); g.moveTo(x, 0); g.lineTo(x, H); g.stroke();
       for (const [q, c] of [[b, p.ink], [a, p.up]] as const) if (q) { g.fillStyle = c; g.beginPath(); g.arc(X(q[0]), Y(q[1]), 4.5, 0, 7); g.fill(); }
-      const usd = (q: number[] | null) => (q ? '$' + Math.round(q[1]).toLocaleString('en-US') : 'no test');
+      const usd = (q: number[] | null) => (q ? axisUsd(Math.round(q[1])) : 'no test');
       say(`${dtime((a || b || [t])[0])}   ${usd(a)}   ${usd(b)}`);
     } else say('');
   };
@@ -60,8 +60,8 @@ function Lines({ d, onHover }: { d: Answer; onHover: (t: string) => void }) {
 /** Two tests, side by side. */
 function Sides({ d }: { d: Answer }) {
   const A = d.a, B = d.b, bot = useBot(A.bot.file), hov = useRef<HTMLSpanElement>(null), [busy, setBusy] = useState(''), [note, setNote] = useState<string | null>(null);
-  // what tells the two apart: the numbers that differ, else the bot, the market, or when each ran
-  const names = (T: Test, side: 'a' | 'b') => (d.changed.length ? d.changed.map((c) => (c[side] === null ? 'none' : numText(c[side]!, c))).join(' / ') : !d.same.bot ? T.bot.name : !d.same.market ? marketName(T.market) : dtime(T.t));
+  // what tells the two apart: the bot, the numbers of one bot that differ, else the market, or when each ran
+  const names = (T: Test, side: 'a' | 'b') => (A.bot.name !== B.bot.name ? T.bot.name : d.changed.length ? d.changed.map((c) => (c[side] === null ? 'none' : numText(c[side]!, c))).join(' / ') : !d.same.bot ? T.bot.name : !d.same.market ? marketName(T.market) : dtime(T.t));
   const nameA = names(A, 'a'), nameB = names(B, 'b');
   const keep = async (T: Test, side: string) => {
     setBusy(side); setNote(null);
@@ -80,7 +80,7 @@ function Sides({ d }: { d: Answer }) {
     );
   };
   const cell = (text: string, won: boolean, c: string) => <span style={{ textAlign: 'right', fontSize: 18, fontWeight: won ? 700 : 500, color: won ? c : 'var(--mid)', whiteSpace: 'nowrap' }}>{text}</span>;
-  const cols = { display: 'grid', gridTemplateColumns: 'minmax(0,1fr) 96px 96px', alignItems: 'center', padding: '0 20px' } as const;
+  const cols = { display: 'grid', gridTemplateColumns: 'minmax(0,1fr) 96px 96px', columnGap: 10, alignItems: 'center', padding: '0 20px' } as const;
   const right = (
     <>
       <B2 kind="ghost" to={`compare?a=${A.id}`}>Other tests</B2>
@@ -105,13 +105,13 @@ function Sides({ d }: { d: Answer }) {
           </Card>
         </div>
         <Card>
-          <div style={{ ...cols, height: 46, flex: 'none', fontSize: 14, fontWeight: 650, textAlign: 'right' }}><span /><span style={{ color: 'var(--up)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{nameA}</span><span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{nameB}</span></div>
+          <div style={{ ...cols, height: 46, flex: 'none', fontSize: 14, fontWeight: 650, textAlign: 'right' }}><span /><span title={nameA} style={{ color: 'var(--up)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{nameA}</span><span title={nameB} style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{nameB}</span></div>
           {d.changed.map((c) => (
             <div key={c.name} style={{ ...cols, flex: 1, borderTop: '1px solid var(--grid)', fontSize: 14 }}>
               <span>{paramName(c.name)}</span>{cell(c.a === null ? 'None' : numText(c.a, c), true, 'var(--ink)')}{cell(c.b === null ? 'None' : numText(c.b, c), true, 'var(--ink)')}
             </div>
           ))}
-          {!d.same.market ? <div style={{ ...cols, flex: 1, borderTop: '1px solid var(--grid)', fontSize: 14 }}><span>Market</span><span style={{ gridColumn: 'span 2', textAlign: 'right', color: 'var(--mid)', fontSize: 12.5 }}>{marketName(A.market)} and {marketName(B.market)}</span></div> : null}
+          {!d.same.market ? <div style={{ ...cols, flex: 1, borderTop: '1px solid var(--grid)', fontSize: 14 }}><span>Market</span><span style={{ gridColumn: 'span 2', textAlign: 'right', color: 'var(--mid)', fontSize: 12.5 }}><Named s={A.market.symbol}>{marketName(A.market)}</Named> and <Named s={B.market.symbol}>{marketName(B.market)}</Named></span></div> : null}
           {d.rows.map((r) => (
             <div key={r.key} style={{ ...cols, flex: 1, borderTop: '1px solid var(--grid)', fontSize: 14 }}>
               <span>{label[r.key]}</span>{cell(fmt(r.key, r.a), r.better === 'a', 'var(--up)')}{cell(fmt(r.key, r.b), r.better === 'b', 'var(--ink)')}
@@ -140,7 +140,7 @@ function Pick({ first }: { first: string | null }) {
   }
   const picked = sel.filter((id) => list.some((t) => t.id === id));
   const toggle = (id: string) => setSel((s) => (s.includes(id) ? s.filter((x) => x !== id) : [...s, id].slice(-2)));
-  const left = (x: string) => <span style={{ display: 'block', textAlign: 'left' }}>{x}</span>;
+  const left = (x: ReactNode) => <span style={{ display: 'block', textAlign: 'left' }}>{x}</span>;
   const nums = (t: Saved) => Object.entries(t.params).map(([k, v]) => numText(v, { percent: !!t.percent?.includes(k) })).join(' / ');
   return (
     <main style={{ flex: 1, minHeight: 0, display: 'flex', padding: 8, boxSizing: 'border-box' }}>
@@ -160,7 +160,7 @@ function Pick({ first }: { first: string | null }) {
                   <span role="checkbox" aria-checked={on} aria-label={`Pick ${t.name}, ${nums(t)}`} style={{ width: 15, height: 15, flex: 'none', borderRadius: 4, display: 'grid', placeItems: 'center', boxSizing: 'border-box', background: on ? 'var(--ink)' : 'var(--well)', border: `1px solid ${on ? 'var(--ink)' : 'var(--ln)'}`, color: 'var(--app)' }}>{on ? <Icon n="check" s={11} w={2.6} /> : null}</span>
                   {t.name || t.file}
                 </span>,
-                left(marketName(t.market)), left(nums(t)),
+                left(<Named s={t.market.symbol} z={16}>{marketName(t.market)}</Named>), left(nums(t)),
                 <span key="n" style={{ color: t.net >= 0 ? 'var(--up)' : 'var(--dn)', fontWeight: 600 }}>{money(t.net, 0)}</span>,
                 t.unseen === null ? '' : <span key="u" style={{ color: t.unseen >= 0 ? 'var(--up)' : 'var(--dn)' }}>{money(t.unseen, 0)}</span>,
                 (t.dd * 100).toFixed(1) + '%', dtime(t.t),

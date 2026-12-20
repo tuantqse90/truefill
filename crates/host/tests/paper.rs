@@ -58,7 +58,7 @@ impl Venue for Fake {
 }
 
 fn open(root: &PathBuf) -> Arc<Host> {
-    let python = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.venv/bin/python");
+    let python = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(if cfg!(windows) { "../../.venv/Scripts/python.exe" } else { "../../.venv/bin/python" });
     assert!(python.exists(), "the test runs bots: make the Python environment first (README.md, Build and run)");
     Host::open(Config { root: root.clone(), python, pythonpath: None }).expect("the data folder can be made")
 }
@@ -115,6 +115,11 @@ impl World {
     fn feed_to(&self, k: usize) {
         self.now.store(self.all[k - 1].t + STEP + 5_000, Ordering::Relaxed);
         paper::advance(&self.h, &self.fake);
+    }
+    /// The app was closed until just after bar `k - 1` closed; nothing is fetched yet.
+    fn opened_at(&mut self, k: usize) {
+        self.now.store(self.all[k - 1].t + STEP + 5_000, Ordering::Relaxed);
+        self.restart();
     }
     fn bot(&self, id: &str) -> paper::Bot { self.h.state::<paper::Paper>().bots.lock().unwrap().get(id).cloned().expect("the bot is there") }
     fn row(&self, id: &str) -> Value {
@@ -432,6 +437,101 @@ fn pause_resume_and_close_position_by_hand() {
     w.done();
 }
 
+/// The app was closed for days and a button is pressed before the bot has taken in what it missed: the press counts from
+/// now. It once counted from the last bar the bot had seen, so a morning's Pause held for the whole night before it.
+#[test]
+fn a_button_pressed_while_bars_are_missing_counts_from_now() {
+    let mut w = World::new("latepause");
+    let (id, t0) = start(&w, json!({}));
+    w.feed_to(9_050);
+    let upto = |w: &World, k: usize| call(&w.h, "test.run", json!({ "file": "ma_cross.py", "from": t0, "to": w.all[k - 1].t, "cap": 10_000.0 }));
+
+    // ---- pause: shown at once, the missed bars are run as they would have been
+    w.opened_at(9_200);
+    let row = call(&w.h, "paper.pause", json!({ "id": id }))["bots"][0].clone();
+    assert_eq!((row["paused"].as_bool(), row["behind"].as_bool(), row["last_bar"].as_i64()), (Some(true), Some(true), Some(w.all[9_049].t)), "{row}");
+    w.feed_to(9_200);
+    let b = w.bot(&id);
+    same_as_test(&b.segs[0], &upto(&w, 9_200), "the bars it missed, taken in before the pause");
+    assert_eq!((b.segs[0].hands.clone(), b.segs[0].done, b.paused()), (vec![(w.all[9_199].t, "pause".to_string())], 1, true));
+    assert_eq!(w.row(&id)["behind"], false);
+    w.feed_to(9_260);
+    let n = w.bot(&id).segs[0].trades.iter().filter(|t| t["t_in"].as_i64() > Some(w.all[9_200].t)).count();
+    assert_eq!(n, 0, "and from then on it opens nothing");
+    w.done();
+}
+
+/// Close position pressed while the bot is behind and its venue does not answer: at the last close there is now, of what
+/// it holds now, never at the price of the hour the app was closed.
+#[test]
+fn close_position_pressed_while_bars_are_missing_closes_at_the_price_of_now() {
+    // what the bot does on its own, to know when it holds something
+    let w = World::new("lateclose-plain");
+    let (id, _) = start(&w, json!({}));
+    w.feed_to(w.all.len());
+    let plain: Vec<(i64, i64)> = w.bot(&id).segs[0].trades.iter().map(|t| (t["t_in"].as_i64().unwrap(), t["t_out"].as_i64().unwrap())).collect();
+    let at = |t: i64| w.all.partition_point(|b| b.t < t);
+    let long: Vec<(usize, usize)> = plain.iter().map(|(a, b)| (at(*a), at(*b))).filter(|(a, b)| b - a >= 6).collect();
+    assert!(long.len() >= 2, "two trades that last six hours");
+    let (first, second) = (long[0], long[1]);
+    w.done();
+
+    let mut w = World::new("lateclose");
+    let (id, _) = start(&w, json!({}));
+    w.feed_to(first.0 + 3);
+    assert!(w.bot(&id).open().is_some());
+    let late = second.0 + 3;
+    w.fake.down.store(true, Ordering::Relaxed);
+    w.opened_at(late);
+    paper::advance(&w.h, &w.fake);
+    let row = call(&w.h, "paper.close", json!({ "id": id }))["bots"][0].clone();
+    assert_eq!((row["state"].as_str(), row["closing"].as_bool(), row["behind"].as_bool(), row["position"].is_null()), (Some("waiting"), Some(true), Some(true), false), "{row}");
+    assert_eq!(call(&w.h, "paper.close", json!({ "id": id }))["bots"][0]["closing"], true);
+    assert_eq!(w.bot(&id).segs[0].hands.len(), 1, "pressed twice is pressed once");
+    w.fake.down.store(false, Ordering::Relaxed);
+    call(&w.h, "paper.retry", json!({}));
+    paper::advance(&w.h, &w.fake);
+    let b = w.bot(&id);
+    let out = b.segs[0].trades.last().unwrap();
+    assert_eq!((out["why"].as_str(), out["t_in"].as_i64()), (Some("By hand"), Some(w.all[second.0].t)), "what it holds now is closed, the old trade ended by itself");
+    assert_eq!((out["t_out"].as_i64(), out["out"].as_f64()), (Some(w.all[late - 1].t), Some(w.all[late - 1].c)));
+    assert_eq!((w.row(&id)["closing"].as_bool(), b.segs[0].hands.clone()), (Some(false), vec![(w.all[late - 1].t, "close".to_string())]));
+    // opened once more: nothing that was done changes
+    let before = b.segs[0].trades.clone();
+    w.restart();
+    w.feed_to(late);
+    assert_eq!(w.bot(&id).segs[0].trades, before);
+    w.done();
+}
+
+#[test]
+fn stopped_while_bars_are_missing_it_takes_them_in_first() {
+    let mut w = World::new("latestop");
+    let (id, t0) = start(&w, json!({}));
+    w.feed_to(9_050);
+    w.opened_at(9_200);
+    let row = call(&w.h, "paper.stop", json!({ "all": true }))["bots"][0].clone();
+    assert_eq!((row["state"].as_str(), row["stopping"].as_bool()), (Some("running"), Some(true)), "{row}");
+    // quit in between: it is still told to stop
+    w.restart();
+    assert_eq!(w.row(&id)["stopping"], true);
+    // the loop comes by later: the bars after the press are not taken in
+    w.feed_to(9_300);
+    let b = w.bot(&id);
+    assert_eq!((b.state.as_str(), b.why.as_str(), b.last_bar()), ("stopped", "You stopped it", Some(w.all[9_199].t)));
+    let test = call(&w.h, "test.run", json!({ "file": "ma_cross.py", "from": t0, "to": w.all[9_199].t, "cap": 10_000.0 }));
+    same_as_test(&b.segs[0], &test, "the stretch up to the stop");
+    // a venue that does not come back: stopped once more it stops where it stands
+    call(&w.h, "paper.again", json!({ "id": id }));
+    w.feed_to(9_320);
+    let bars = w.bot(&id).bars();
+    w.opened_at(9_400);
+    assert_eq!(call(&w.h, "paper.stop", json!({ "id": id }))["bots"][0]["stopping"], true);
+    let row = call(&w.h, "paper.stop", json!({ "id": id }))["bots"][0].clone();
+    assert_eq!((row["state"].as_str(), row["stopping"].as_bool(), w.bot(&id).bars()), (Some("stopped"), Some(false), bars));
+    w.done();
+}
+
 #[test]
 fn the_loss_limit_stops_the_bot_at_the_bar_it_was_crossed() {
     let w = World::new("limit");
@@ -497,5 +597,68 @@ fn a_ban_is_waited_out_and_try_now_does_not_ask_inside_it() {
     assert_eq!(w.row(&id)["state"], "running");
     let test = call(&w.h, "test.run", json!({ "file": "ma_cross.py", "from": t0, "cap": 10_000.0 }));
     same_as_test(&w.bot(&id).segs[0], &test, "after the ban");
+    w.done();
+}
+
+/// A download hands its pages oldest first. Until it ends a bot would show a months-old bar's price as today's, so it
+/// does not start; a market that is only being brought up to date is near enough.
+#[test]
+fn a_bot_waits_for_a_market_that_is_still_downloading() {
+    let w = World::new("arriving");
+    let key = json!({ "venue": "lighter", "symbol": "SOL", "tf": "1h" });
+    let go = Arc::new(AtomicBool::new(false));
+    let (end, item) = (go.clone(), key.clone());
+    let job = w.h.jobs.start(&w.h, "download", json!({ "venue": "lighter", "why": "add", "items": [key] }), move |_, run| {
+        run.progress(json!({ "phase": "candles", "share": 0.45, "items": [{ "market": item, "state": "running", "share": 0.45, "phase": "candles", "done": 9, "total": 20 }] }));
+        while !end.load(Ordering::Relaxed) { std::thread::sleep(std::time::Duration::from_millis(5)); }
+        Ok(json!({}))
+    });
+    while call(&w.h, "job.get", json!({ "id": job }))["progress"].is_null() { std::thread::sleep(std::time::Duration::from_millis(5)); }
+    let problem = || call(&w.h, "paper.plan", json!({ "file": "ma_cross.py" }))["problem"].clone();
+    assert!(problem().is_null(), "the last bar is an hour old: it may start");
+    w.now.store(w.all[START - 1].t + 2_000 * STEP, Ordering::Relaxed);
+    let p = problem();
+    assert_eq!(p["code"], "arriving", "{p}");
+    assert_eq!(p["message"], "SOL H1 is still downloading, 45% so far. The bot can start when it is here.");
+    assert_eq!(dispatch(&w.h, "paper.start", json!({ "file": "ma_cross.py", "cap": 10_000.0 }))["error"]["code"], "not_found");
+    go.store(true, Ordering::Relaxed);
+    while call(&w.h, "job.get", json!({ "id": job }))["state"] == "running" { std::thread::sleep(std::time::Duration::from_millis(5)); }
+    assert!(problem().is_null(), "no download runs any more: the engine itself fetches what is missing");
+    w.done();
+}
+
+/// A bot on paper runs on the code it was started with, the helper files it imports included: what it did stays what
+/// it was when one of them is changed, also after a restart.
+#[test]
+fn a_changed_helper_file_changes_no_paper_bot() {
+    let mut w = World::new("helper");
+    let bots = w.root.join("bots");
+    let code = std::fs::read_to_string(bots.join("ma_cross.py")).unwrap();
+    let code = code.replacen("from truefill import", "import my_tools\nfrom truefill import", 1).replace("ema(self.fast)", "ema(my_tools.FAST)").replace("ema(self.slow)", "ema(my_tools.SLOW)");
+    std::fs::write(bots.join("shares.py"), code).unwrap();
+    std::fs::write(bots.join("my_tools.py"), "FAST = 5\nSLOW = 40\n").unwrap();
+    let (id, t0) = start(&w, json!({ "file": "shares.py" }));
+    let (plain, _) = start(&w, json!({ "params": { "fast": 5, "slow": 40 } }));
+    w.feed_to(START + 200);
+    let before = w.bot(&id).segs[0].clone();
+    assert!(before.trades.len() >= 3, "it traded: {}", before.trades.len());
+    std::fs::write(bots.join("my_tools.py"), "FAST = 30\nSLOW = 200\n").unwrap();
+    w.feed_to(START + 300);
+    let after = w.bot(&id).segs[0].clone();
+    assert_eq!(after.trades[..before.trades.len() - 1], before.trades[..before.trades.len() - 1], "what it had done");
+    w.restart();
+    w.feed_to(START + 400);
+    std::fs::remove_file(bots.join("my_tools.py")).unwrap();
+    w.feed_to(w.all.len());
+    let (b, p) = (w.bot(&id), w.bot(&plain));
+    assert_eq!((b.state.as_str(), b.segs[0].trades.len(), cents(b.segs[0].net)), ("running", p.segs[0].trades.len(), cents(p.segs[0].net)), "{}", b.error);
+    // the bots folder holds the new file: a test of the bot is another thing from now on
+    std::fs::write(bots.join("my_tools.py"), "FAST = 30\nSLOW = 200\n").unwrap();
+    let test = call(&w.h, "test.run", json!({ "file": "shares.py", "from": t0, "cap": 10_000.0 }));
+    assert_ne!(cents(test["all"]["net"].as_f64().unwrap()), cents(b.segs[0].net));
+    // deleted, nothing of it is left
+    call(&w.h, "paper.stop", json!({ "id": id }));
+    call(&w.h, "paper.delete", json!({ "id": id }));
+    assert!(!w.root.join(format!("paper/{id}.py")).exists() && !w.root.join(format!("paper/{id}")).exists());
     w.done();
 }

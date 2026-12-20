@@ -1,0 +1,496 @@
+//! How much of a backtest's profit survives the order book (`docs/proof-2026-12.md`).
+//!
+//! Every starter bot is tested on candles and then priced trade by trade on the venue's own book of the same days, at
+//! several order sizes. Everything goes through `dispatch`, the calls the True fill screen makes: `live.past` and
+//! `live.fetch` (the venue's past days), `market.download` (the candles), `settings.set` (the deposit of a new test),
+//! `bots.new` (a starter as New bot makes it) and `fill.start` (the candle test, then every trade on the book). This
+//! file prices nothing: it adds up what `fill.start` answers.
+//!
+//! ```text
+//! cargo run --release -p truefill-host --example proof -- run --root <folder> --python .venv/bin/python \
+//!     --market okx/SOL-USDT-SWAP/15m --days 2026-12-01..2026-12-14 --sizes 1000,10000,100000,1000000 --out sol.json
+//! cargo run --release -p truefill-host --example proof -- table sol.json btc.json
+//! ```
+//!
+//! `run` uses a folder of its own (`--root`): the candles must start at the warm-up before the first day, so every
+//! test starts on the first day with the deposit given (a bot trades its whole balance). Days already in the folder
+//! are not fetched again, and a market's candles are only brought up to now. The days must be among the last 28
+//! (`live.past`). `book` prices one order at one moment (`fill.click`, the book view's click) and prints the book
+//! around it; `moments` prices the same order, a buy and a sell, at four moments of every bar of the days.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+use truefill_host::cmd::bots::TEMPLATES;
+use truefill_host::{dispatch, Config, Host};
+
+const DAY_MS: i64 = 86_400_000;
+/// The bars a test reads before its first trade (`cmd/test.rs` `Setup::read`, `warm`).
+const WARM: i64 = 300;
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("run") => run(&args[1..]),
+        Some("table") => table(&args[1..]),
+        Some("book") => book(&args[1..]),
+        Some("moments") => moments(&args[1..]),
+        _ => {
+            eprintln!("proof run --root <folder> --python <python> --market venue/symbol/tf --days yyyy-mm-dd..yyyy-mm-dd --sizes 1000,10000 --out <file.json> [--bots a,b] [--at-once 6]");
+            eprintln!("proof table <file.json>...");
+            eprintln!("proof book --root <folder> --python <python> --market venue/symbol/tf --at <ms> --side 1|-1 --usd 1000");
+            eprintln!("proof moments --root <folder> --python <python> --market venue/symbol/tf --days yyyy-mm-dd..yyyy-mm-dd --usd 100");
+            std::process::exit(2);
+        }
+    }
+}
+
+fn opt<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
+    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).map(String::as_str)
+}
+
+fn need<'a>(args: &'a [String], name: &str) -> &'a str {
+    opt(args, name).unwrap_or_else(|| { eprintln!("{name} is missing"); std::process::exit(2) })
+}
+
+/// Milliseconds at midnight UTC of `yyyy-mm-dd`.
+fn day_ms(s: &str) -> i64 {
+    let p: Vec<i64> = s.split('-').filter_map(|x| x.parse().ok()).collect();
+    assert!(p.len() == 3, "a day is yyyy-mm-dd: {s}");
+    let (y, m, d) = (if p[1] <= 2 { p[0] - 1 } else { p[0] }, p[1], p[2]);
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    (era * 146_097 + doe - 719_468) * DAY_MS
+}
+
+fn date(t: i64) -> String {
+    let z = t.div_euclid(DAY_MS) + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    format!("{:04}-{:02}-{:02}", yoe + era * 400 + if m <= 2 { 1 } else { 0 }, m, d)
+}
+
+fn call(h: &Arc<Host>, cmd: &str, args: Value) -> Value {
+    let a = dispatch(h, cmd, args.clone());
+    if a["ok"] != true { panic!("{cmd} {args}: {}", a["error"]); }
+    a["result"].clone()
+}
+
+/// Waits for a job and hands back its answer; `say` gets its progress now and then.
+fn wait(h: &Arc<Host>, id: &Value, say: &mut dyn FnMut(&Value)) -> Value {
+    let mut told = Instant::now();
+    loop {
+        let j = call(h, "job.get", json!({ "id": id }));
+        match j["state"].as_str() {
+            Some("running") => {
+                if told.elapsed() > Duration::from_secs(20) { say(&j["progress"]); told = Instant::now(); }
+                std::thread::sleep(Duration::from_millis(300));
+            }
+            Some("done") => return j["result"].clone(),
+            _ => panic!("job {id}: {j}"),
+        }
+    }
+}
+
+fn step_ms(tf: &str) -> i64 {
+    match tf { "1m" => 60_000, "5m" => 300_000, "15m" => 900_000, "1h" => 3_600_000, "4h" => 14_400_000, "1d" => DAY_MS, _ => panic!("timeframe {tf}") }
+}
+
+fn run(args: &[String]) {
+    let root = PathBuf::from(need(args, "--root"));
+    let python = PathBuf::from(need(args, "--python"));
+    let out = PathBuf::from(need(args, "--out"));
+    let m: Vec<&str> = need(args, "--market").split('/').collect();
+    assert!(m.len() == 3, "--market is venue/symbol/tf");
+    let (venue, symbol, tf) = (m[0], m[1], m[2]);
+    let (a, b) = need(args, "--days").split_once("..").expect("--days is yyyy-mm-dd..yyyy-mm-dd");
+    let days: Vec<i64> = (day_ms(a) / DAY_MS..=day_ms(b) / DAY_MS).map(|d| d * DAY_MS).collect();
+    let sizes: Vec<f64> = need(args, "--sizes").split(',').map(|s| s.parse().expect("a size is a number of USD")).collect();
+    let only: Option<Vec<&str>> = opt(args, "--bots").map(|s| s.split(',').collect());
+    let at_once: usize = opt(args, "--at-once").and_then(|s| s.parse().ok()).unwrap_or(6).max(1);
+
+    let h = Host::open(Config { root, python, pythonpath: None }).expect("the folder can be made");
+    let mk = json!({ "venue": venue, "symbol": symbol });
+    let key = json!({ "venue": venue, "symbol": symbol, "tf": tf });
+
+    // 1. the venue's own book of those days, as the True fill screen's "Past days" fetches it
+    let past = call(&h, "live.past", json!({ "market": mk, "days": days }));
+    let listed: Vec<i64> = past["days"].as_array().unwrap().iter().filter_map(|d| d["t"].as_i64()).collect();
+    let missing: Vec<&i64> = days.iter().filter(|d| !listed.contains(d)).collect();
+    assert!(missing.is_empty(), "the venue does not list {:?}", missing.iter().map(|d| date(**d)).collect::<Vec<_>>());
+    if past["plan"]["days"].as_u64().unwrap_or(0) > 0 {
+        eprintln!("fetching {} days of {symbol}'s book ({} MB served)", past["plan"]["days"], past["plan"]["bytes"].as_u64().unwrap_or(0) / 1_000_000);
+        let job = call(&h, "live.fetch", json!({ "market": mk, "days": days }));
+        let got = wait(&h, &job["job"], &mut |p| eprintln!("  book {}/{} share {:.2}", p["n"], p["days"], p["share"].as_f64().unwrap_or(0.0)));
+        assert!(got["failed"].is_null(), "a day failed: {}", got["failed"]);
+    }
+    let rec = call(&h, "live.recordings", json!({ "market": mk }));
+    let rec = &rec["list"][0];
+    eprintln!("recording {} to {} ({} events, {} MB)", rec["from"], rec["to"], rec["events"], rec["bytes"].as_u64().unwrap_or(0) / 1_000_000);
+
+    // 2. candles from the warm-up before the first day, so each test's first bar is the first day's midnight
+    let step = step_ms(tf);
+    let from = days[0] - WARM * step;
+    let job = call(&h, "market.download", json!({ "market": key, "from": from }));
+    wait(&h, &job["job"], &mut |_| {});
+    let info = call(&h, "market.info", json!({ "market": key }));
+    assert!(info["first"].as_i64() == Some(from), "the candles start at {} and should start at {from}: use a folder of its own (--root)", info["first"]);
+    assert!(info["gaps"].as_array().is_none_or(|g| g.is_empty()), "the candles have gaps: {}", info["gaps"]);
+
+    // 3. every starter, as New bot makes it
+    let bots: Vec<(&str, &str, &str)> = TEMPLATES.iter().filter(|t| t.0 != "blank").filter(|t| only.as_ref().is_none_or(|o| o.contains(&t.0))).map(|t| (t.0, t.1, t.2)).collect();
+    for (id, _, _) in &bots {
+        let file = h.path("bots").join(format!("{id}.py"));
+        let code = TEMPLATES.iter().find(|t| t.0 == *id).unwrap().4;
+        match std::fs::read_to_string(&file) {
+            Ok(c) => assert!(c == code, "{id}.py in the folder is not the starter's code"),
+            Err(_) => { let made = call(&h, "bots.new", json!({ "name": id, "template": id })); assert_eq!(made["file"], format!("{id}.py")); }
+        }
+    }
+
+    // 4. each size: the deposit of a new test, then every bot through true fill, a few at once
+    let settings = call(&h, "settings.get", json!({}));
+    let fee = settings["fees"][venue].clone();
+    let mut runs: Vec<Value> = Vec::new();
+    let started = Instant::now();
+    for &size in &sizes {
+        call(&h, "settings.set", json!({ "cash": size }));
+        let mut queue = bots.iter();
+        let mut going: Vec<(&(&str, &str, &str), Value)> = Vec::new();
+        loop {
+            while going.len() < at_once {
+                let Some(bot) = queue.next() else { break };
+                let job = call(&h, "fill.start", json!({ "file": format!("{}.py", bot.0), "market": key }));
+                going.push((bot, job["job"].clone()));
+            }
+            if going.is_empty() { break; }
+            std::thread::sleep(Duration::from_millis(200));
+            let mut k = 0;
+            while k < going.len() {
+                let j = call(&h, "job.get", json!({ "id": going[k].1 }));
+                match j["state"].as_str() {
+                    Some("running") => { k += 1; }
+                    Some("done") => {
+                        let (bot, _) = going.remove(k);
+                        // the candle test once more, the same call the Report makes, for the price each trade was
+                        // filled at on candles (its size in USD is coins at that price)
+                        let test = call(&h, "test.run", json!({ "file": format!("{}.py", bot.0), "market": key }));
+                        let r = brief(bot, size, &j["result"], &test);
+                        eprintln!("[{:>5.0}s] ${size:<9} {:<18} trades {:>4} inside {:>4} priced {:>4} skipped {:>3}  candles {:>11.2}  true {:>11.2}",
+                            started.elapsed().as_secs_f64(), bot.0, r["trades"], r["inside"], r["covered"], r["skipped"], r["candles"].as_f64().unwrap_or(0.0), r["true_net"].as_f64().unwrap_or(0.0));
+                        runs.push(r);
+                    }
+                    _ => panic!("{} at ${size}: {j}", going[k].0 .0),
+                }
+            }
+        }
+    }
+
+    let mut all = json!({
+        "venue": venue, "symbol": symbol, "tf": tf, "days": days.iter().map(|d| date(*d)).collect::<Vec<_>>(),
+        "recording": { "from": rec["from"], "to": rec["to"], "events": rec["events"], "bytes": rec["bytes"] },
+        "candles_from": from, "fee": fee, "sizes": sizes, "made": truefill_host::ctx::now_ms(), "runs": runs,
+    });
+    // the delay every check ran with: the venue's default, as the screen starts from
+    all["delay_ms"] = call(&h, "fill.state", json!({ "market": key }))["delay_ms"].clone();
+    std::fs::write(&out, serde_json::to_vec(&all).unwrap()).expect("the answer can be written");
+    eprintln!("written {} ({} runs, {:.0} s)", out.display(), all["runs"].as_array().map(|r| r.len()).unwrap_or(0), started.elapsed().as_secs_f64());
+}
+
+/// What one `fill.start` answered, with each priced trade's size, kept for the tables.
+fn brief(bot: &(&str, &str, &str), size: f64, r: &Value, test: &Value) -> Value {
+    if !r["error"].is_null() { panic!("{} did not run: {}", bot.0, r["error"]); }
+    // matched by time and side: a bar that closed since may add a trade at the end, never inside the days checked
+    let candle: Vec<&Value> = test["all"]["trades"].as_array().map(|t| t.iter().collect()).unwrap_or_default();
+    let rows: Vec<Value> = r["rows"].as_array().into_iter().flatten().map(|x| {
+        let c = candle.iter().find(|c| c["t_in"] == x["t_in"] && c["side"] == x["side"]).unwrap_or_else(|| panic!("{}: no candle trade at {}", bot.0, x["t_in"]));
+        json!({
+            "t_in": x["t_in"], "t_out": x["t_out"], "t_entry": x["t_entry"], "t_exit": x["t_exit"], "side": x["side"], "why": x["why"], "q": x["q"],
+            "inp": c["inp"], "out": c["out"], "entry": x["entry"], "exit": x["exit"],
+            "candles": x["candles"], "true_net": x["true_net"], "delay": x["delay"], "stop": x["stop"], "book": x["book"],
+        })
+    }).collect();
+    let skips: Vec<Value> = r["skips"].as_array().into_iter().flatten().map(|x| json!({ "t_in": x["t_in"], "at": x["at"], "why": x["why"] })).collect();
+    json!({
+        "bot": bot.0, "class": bot.1, "title": bot.2, "size": size, "params": r["params"], "delay_ms": r["delay_ms"], "fee": r["fee"],
+        "trades": r["trades"], "inside": r["inside"], "covered": r["covered"], "skipped": r["skipped"],
+        "candles": r["candles"], "true_net": r["true_net"], "delay": r["delay"], "stop": r["stop"], "book": r["book"],
+        "rows": rows, "skips": skips,
+    })
+}
+
+/// One order at one recorded moment (`fill.click`, the book view's click), and the best bid and ask every few
+/// seconds of the minute around it (`fill.stage`): what a worst case looked like on the book.
+fn book(args: &[String]) {
+    let h = Host::open(Config { root: PathBuf::from(need(args, "--root")), python: PathBuf::from(need(args, "--python")), pythonpath: None }).expect("the folder");
+    let m: Vec<&str> = need(args, "--market").split('/').collect();
+    let key = json!({ "venue": m[0], "symbol": m[1], "tf": m.get(2).copied().unwrap_or("1h") });
+    let at: i64 = need(args, "--at").parse().expect("--at is a time in ms");
+    let side: i64 = need(args, "--side").parse().expect("--side is 1 or -1");
+    let usd: f64 = need(args, "--usd").parse().expect("--usd is the order's size");
+    let (t0, t1) = (at - 60_000, at + 60_000);
+    let c = call(&h, "fill.click", json!({ "market": key, "t0": t0, "t1": t1, "t": at, "side": side, "usd": usd }));
+    println!("{}", serde_json::to_string_pretty(&c).unwrap());
+    let s = call(&h, "fill.stage", json!({ "market": key, "t0": t0, "t1": t1, "cols": 24, "rows": 20 }));
+    if s["empty"] == true { println!("no recording there"); return; }
+    for (k, (b, a)) in s["bid"].as_array().unwrap().iter().zip(s["ask"].as_array().unwrap()).enumerate() {
+        println!("{:>+6.1}s  bid {:<12} ask {}", (t0 + k as i64 * s["step_ms"].as_i64().unwrap_or(0) - at) as f64 / 1000.0, b, a);
+    }
+}
+
+/// The same order at every bar's open and at moments inside the bars (`fill.click`, the book view's click), buys and
+/// sells: whether a bar's open is a worse moment to meet the book than any other.
+fn moments(args: &[String]) {
+    let h = Host::open(Config { root: PathBuf::from(need(args, "--root")), python: PathBuf::from(need(args, "--python")), pythonpath: None }).expect("the folder");
+    let m: Vec<&str> = need(args, "--market").split('/').collect();
+    let key = json!({ "venue": m[0], "symbol": m[1], "tf": m[2] });
+    let step = step_ms(m[2]);
+    let (a, b) = need(args, "--days").split_once("..").expect("--days is yyyy-mm-dd..yyyy-mm-dd");
+    let usd: f64 = need(args, "--usd").parse().expect("--usd is the order's size");
+    let offsets: [(i64, &str); 4] = [(0, "the bar's open"), (2_000, "2 s after it"), (30_000, "30 s after it"), (step / 2, "the middle of the bar")];
+    // per moment kind: the cost of each order filled whole (bps of the touch), the touch's distance from the mid
+    // (bps; half the spread), and the orders the book could not fill whole
+    let mut got: Vec<(Vec<f64>, Vec<f64>, usize)> = vec![(Vec::new(), Vec::new(), 0); offsets.len()];
+    let (d0, d1) = (day_ms(a), day_ms(b) + DAY_MS);
+    let mut hour = d0;
+    while hour < d1 {
+        let (t0, t1) = (hour, hour + 3_600_000);
+        for (k, (off, _)) in offsets.iter().enumerate() {
+            let mut t = hour + off;
+            while t < t1 - 2_000 {
+                for side in [1, -1] {
+                    let c = call(&h, "fill.click", json!({ "market": key, "t0": t0, "t1": t1, "t": t, "side": side, "usd": usd }));
+                    match c["fill"]["bps"].as_f64() {
+                        Some(bps) if f(&c["fill"]["left"]) <= 1e-9 => {
+                            got[k].0.push(bps);
+                            got[k].1.push((f(&c["fill"]["saw"]) - f(&c["fill"]["mid"])) / f(&c["fill"]["mid"]) * 1e4 * side as f64);
+                        }
+                        _ if c["fill"]["left"].as_f64().is_some_and(|l| l > 1e-9) => got[k].2 += 1,
+                        _ => {}
+                    }
+                }
+                t += step;
+            }
+        }
+        hour = t1;
+    }
+    println!("| {} {} {}, ${usd} at | Orders | Too thin | Best price from the mid, bps: median | Best price over 50 bps from the mid | Walked the book over 100 bps |", venue_name(m[0]), m[1].trim_end_matches("-USDT-SWAP"), m[2]);
+    println!("|---|---|---|---|---|---|");
+    for (k, (_, name)) in offsets.iter().enumerate() {
+        let (cost, half, thin) = &got[k];
+        let n = cost.len() + thin;
+        let share = |x: usize| format!("{x} ({:.1}%)", 100.0 * x as f64 / n.max(1) as f64);
+        println!("| {name} | {n} | {thin} | {:.1} | {} | {} |", median(half), share(half.iter().filter(|b| **b > 50.0).count()), share(cost.iter().filter(|b| **b > 100.0).count()));
+    }
+}
+
+// ---- the tables
+
+fn f(v: &Value) -> f64 { v.as_f64().unwrap_or(0.0) }
+
+fn usd(x: f64) -> String {
+    let s = format!("{:.0}", x.abs());
+    let mut o = String::new();
+    for (i, c) in s.chars().enumerate() { if i > 0 && (s.len() - i) % 3 == 0 { o.push(','); } o.push(c); }
+    format!("{}${o}", if x < 0.0 && o != "0" { "-" } else { "" })
+}
+
+fn size_name(x: f64) -> String {
+    if x >= 1e6 { format!("${}M", x / 1e6) } else if x >= 1e3 { format!("${}k", x / 1e3) } else { format!("${x}") }
+}
+
+/// The trades of a set of runs: each one's gap in bps of its size (coins times the candle's entry price).
+struct Sum {
+    bots: usize,
+    trades: usize,
+    candles: f64,
+    true_net: f64,
+    delay: f64,
+    stop: f64,
+    book: f64,
+    notional: f64,
+    gaps: Vec<f64>,
+    /// Trades that lost more than [`TAIL_BPS`] to the book, and their gap in USD.
+    tail: usize,
+    tail_usd: f64,
+    skips: BTreeMap<String, usize>,
+    up: usize,
+    still_up: usize,
+    up_candles: f64,
+    up_true: f64,
+}
+
+const TAIL_BPS: f64 = 100.0;
+
+fn gap_bps(x: &Value) -> f64 { (f(&x["true_net"]) - f(&x["candles"])) / (f(&x["q"]) * f(&x["inp"])) * 1e4 }
+
+fn sum(runs: &[&Value], only: &dyn Fn(&Value) -> bool) -> Sum {
+    let mut s = Sum { bots: 0, trades: 0, candles: 0.0, true_net: 0.0, delay: 0.0, stop: 0.0, book: 0.0, notional: 0.0, gaps: Vec::new(), tail: 0, tail_usd: 0.0, skips: BTreeMap::new(), up: 0, still_up: 0, up_candles: 0.0, up_true: 0.0 };
+    for r in runs {
+        for k in r["skips"].as_array().into_iter().flatten() { *s.skips.entry(k["why"].as_str().unwrap_or("?").to_string()).or_default() += 1; }
+        let rows: Vec<&Value> = r["rows"].as_array().unwrap().iter().filter(|x| only(x)).collect();
+        if rows.is_empty() { continue; }
+        s.bots += 1;
+        let (mut c, mut t) = (0.0, 0.0);
+        for x in rows {
+            s.trades += 1;
+            c += f(&x["candles"]);
+            t += f(&x["true_net"]);
+            s.delay += f(&x["delay"]);
+            s.stop += f(&x["stop"]);
+            s.book += f(&x["book"]);
+            s.notional += f(&x["q"]) * f(&x["inp"]);
+            let g = gap_bps(x);
+            s.gaps.push(g);
+            if g < -TAIL_BPS { s.tail += 1; s.tail_usd += f(&x["true_net"]) - f(&x["candles"]); }
+        }
+        s.candles += c;
+        s.true_net += t;
+        if c > 0.0 { s.up += 1; s.up_candles += c; s.up_true += t; if t > 0.0 { s.still_up += 1; } }
+    }
+    s
+}
+
+fn all(_: &Value) -> bool { true }
+
+fn median(v: &[f64]) -> f64 {
+    if v.is_empty() { return f64::NAN; }
+    let mut v = v.to_vec();
+    v.sort_by(|a, b| a.total_cmp(b));
+    let n = v.len();
+    if n % 2 == 1 { v[n / 2] } else { (v[n / 2 - 1] + v[n / 2]) / 2.0 }
+}
+
+fn skipped(s: &Sum) -> String {
+    let n: usize = s.skips.values().sum();
+    if n == 0 { return "0".into(); }
+    format!("{n} ({})", s.skips.iter().map(|(k, v)| format!("{v} {k}")).collect::<Vec<_>>().join(", "))
+}
+
+fn market_name(set: &Value) -> String {
+    format!("{} {} {}", venue_name(set["venue"].as_str().unwrap()), set["symbol"].as_str().unwrap().trim_end_matches("-USDT-SWAP"), set["tf"].as_str().unwrap())
+}
+
+fn at_size<'a>(set: &'a Value, size: &Value) -> Vec<&'a Value> { set["runs"].as_array().unwrap().iter().filter(|r| r["size"] == *size).collect() }
+
+/// A close the bot asked for under a name of its own (`"Cross"`) is a close at the bar's open, like `Signal`. (`End`,
+/// the close of the last bar, is never inside the days: a test runs up to now.)
+fn exit_kind(why: &str) -> &str { match why { "Stop" | "Take" | "Liquidated" | "End" => why, _ => "Close" } }
+
+/// A whole number with thousands marked, never "-0".
+fn whole(x: f64) -> String { let r = x.round(); if r == 0.0 { "0".into() } else { usd(r).replacen('$', "", 1) } }
+
+/// bps with one decimal, never "-0.0".
+fn bp(x: f64) -> String { let s = format!("{x:.1}"); if s == "-0.0" { "0.0".into() } else { s } }
+
+fn table(files: &[String]) {
+    let sets: Vec<Value> = files.iter().map(|p| serde_json::from_slice(&std::fs::read(p).expect("a file of `proof run`")).expect("JSON")).collect();
+
+    println!("## The windows\n");
+    println!("| Market | Days (UTC) | Recording | Taker fee | Delay | Sizes |");
+    println!("|---|---|---|---|---|---|");
+    for set in &sets {
+        let days = set["days"].as_array().unwrap();
+        println!("| {} | {} to {} ({} days) | {:.1} M events, {} MB | {:.3}% | {} ms | {} |", market_name(set), days[0].as_str().unwrap(), days[days.len() - 1].as_str().unwrap(), days.len(),
+            f(&set["recording"]["events"]) / 1e6, set["recording"]["bytes"].as_u64().unwrap_or(0) / 1_000_000, f(&set["fee"]) * 100.0, set["delay_ms"],
+            set["sizes"].as_array().unwrap().iter().map(|x| size_name(f(x))).collect::<Vec<_>>().join(", "));
+    }
+
+    println!("\n## Every market and size\n");
+    println!("| Market | Size | Bots | Trades priced | Not priced | Candle net | True fill net | Gap | Gap per trade, bps: median / mean | Trades losing over {TAIL_BPS} bps | Bots up on candles: still up at true fill |");
+    println!("|---|---|---|---|---|---|---|---|---|---|---|");
+    for set in &sets {
+        for size in set["sizes"].as_array().unwrap() {
+            let s = sum(&at_size(set, size), &all);
+            if s.trades == 0 { println!("| {} | {} | 0 | 0 | {} | | | | | | |", market_name(set), size_name(f(size)), skipped(&s)); continue; }
+            println!("| {} | {} | {} | {} | {} | {} | {} | {} | {} / {} | {} ({}) | {} of {} ({} on candles, {} at true fill) |", market_name(set), size_name(f(size)), s.bots, s.trades, skipped(&s),
+                usd(s.candles), usd(s.true_net), usd(s.true_net - s.candles), bp(median(&s.gaps)), bp((s.true_net - s.candles) / s.notional * 1e4), s.tail, usd(s.tail_usd),
+                s.still_up, s.up, usd(s.up_candles), usd(s.up_true));
+        }
+    }
+
+    println!("\n## Where the gap went (USD; delay + stop + book and fees = gap)\n");
+    println!("| Market | Size | Delay | Stop | Book and fees | Gap |");
+    println!("|---|---|---|---|---|---|");
+    for set in &sets {
+        for size in set["sizes"].as_array().unwrap() {
+            let s = sum(&at_size(set, size), &all);
+            if s.trades == 0 { continue; }
+            println!("| {} | {} | {} | {} | {} | {} |", market_name(set), size_name(f(size)), usd(s.delay), usd(s.stop), usd(s.book), usd(s.true_net - s.candles));
+        }
+    }
+
+    println!("\n## By how the trade ended (gap per trade, bps: median, and its sum in USD)\n");
+    print!("| Market | Size |");
+    let kinds = ["Close", "Stop", "Take"];
+    for k in kinds { print!(" {k} |"); }
+    println!();
+    println!("|---|---|{}", "---|".repeat(kinds.len()));
+    for set in &sets {
+        for size in set["sizes"].as_array().unwrap() {
+            if sum(&at_size(set, size), &all).trades == 0 { continue; }
+            print!("| {} | {} |", market_name(set), size_name(f(size)));
+            for k in kinds {
+                let s = sum(&at_size(set, size), &|x: &Value| exit_kind(x["why"].as_str().unwrap_or("")) == k);
+                if s.trades == 0 { print!(" |"); } else { print!(" {} trades, {} bps, {} |", s.trades, bp(median(&s.gaps)), usd(s.true_net - s.candles)); }
+            }
+            println!();
+        }
+    }
+
+    for set in &sets {
+        let sizes = set["sizes"].as_array().unwrap();
+        let days = set["days"].as_array().unwrap();
+        println!("\n## {}, {} to {}, every starter\n", market_name(set), days[0].as_str().unwrap(), days[days.len() - 1].as_str().unwrap());
+        print!("| Bot | Trades in the days |");
+        for s in sizes { print!(" {}: candles, true fill, gap bps |", size_name(f(s))); }
+        println!();
+        println!("|---|---|{}", "---|".repeat(sizes.len()));
+        // in New bot's order, whatever order the checks finished in
+        let ids: Vec<&str> = TEMPLATES.iter().map(|t| t.0).filter(|id| set["runs"].as_array().unwrap().iter().any(|r| r["bot"] == *id)).collect();
+        for id in ids {
+            let first = set["runs"].as_array().unwrap().iter().find(|r| r["bot"] == id).unwrap();
+            print!("| {} | {} |", first["title"].as_str().unwrap(), first["inside"]);
+            for size in sizes {
+                let Some(r) = set["runs"].as_array().unwrap().iter().find(|r| r["bot"] == id && r["size"] == *size) else { print!(" |"); continue };
+                let one = sum(&[r], &all);
+                let n: usize = one.skips.values().sum();
+                let note = if n > 0 { format!(", {n} not priced") } else { String::new() };
+                if one.trades == 0 { print!(" {} |", if n > 0 { format!("{n} not priced") } else { "no trade".into() }); continue; }
+                print!(" {}, {}, {}{note} |", usd(one.candles), usd(one.true_net), whole((one.true_net - one.candles) / one.notional * 1e4));
+            }
+            println!();
+        }
+    }
+
+    println!("\n## The worst trades (gap in bps of the trade's size)\n");
+    println!("| Market | Size | Bot | Entry (UTC) | Side | Exit | Candle net | True fill net | Gap, bps |");
+    println!("|---|---|---|---|---|---|---|---|---|");
+    for set in &sets {
+        let sizes = set["sizes"].as_array().unwrap();
+        for size in [&sizes[0], &sizes[sizes.len() - 1]] {
+            let mut rows: Vec<(f64, &Value, &Value)> = Vec::new();
+            for r in at_size(set, size) { for x in r["rows"].as_array().unwrap() { rows.push((gap_bps(x), r, x)); } }
+            rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+            for (g, r, x) in rows.iter().take(3) {
+                let t = x["t_in"].as_i64().unwrap();
+                println!("| {} | {} | {} | {} {:02}:{:02} | {} | {} | {} | {} | {} |", market_name(set), size_name(f(size)), r["title"].as_str().unwrap(), date(t), t.rem_euclid(DAY_MS) / 3_600_000, t.rem_euclid(3_600_000) / 60_000,
+                    if x["side"].as_i64() == Some(1) { "long" } else { "short" }, x["why"].as_str().unwrap(), usd(f(&x["candles"])), usd(f(&x["true_net"])), whole(*g));
+            }
+        }
+    }
+}
+
+fn venue_name(id: &str) -> &str {
+    match id { "okx" => "OKX", "kuru" => "Kuru", "lighter" => "Lighter", "hyperliquid" => "Hyperliquid", "binance" => "Binance", x => x }
+}

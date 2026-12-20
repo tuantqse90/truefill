@@ -6,7 +6,7 @@ import { Bars, nums } from '../../chart/draw';
 import { tfName } from '../../fmt';
 import { A } from '../../router';
 import { Market, RpcError, useRpc } from '../../rpc';
-import { B2, Grow, Icon } from '../../ui';
+import { B2, Grow, Icon, tidy } from '../../ui';
 
 export type Prm = { key: string; label: string; value: number | string; min?: number; max?: number; step?: number; choices?: string[] };
 /** One indicator of the registry, as `ind.list` describes it. */
@@ -20,7 +20,10 @@ export const ownFile = (id: string) => (id.startsWith('own:') ? id.slice(4) : nu
 export type Spec = { id: string; p?: Record<string, number | string>; col?: Record<string, string>; lv?: number[]; tfs?: string[]; hide?: boolean };
 /** What price did after a set of bars (`ind.rs` `after`). `higher` and `move` are shares; null when nothing could be measured yet. */
 export type After = { times: number; measured: number; higher: number | null; move: number | null; days: number; ahead: number };
-export type Cross = After & { own: boolean; level: number; dir: 1 | -1; slider: { min: number; max: number; step: number } | null; unit: string; events: number[] };
+export type Cross = After & { own: boolean; /** it has a top and a bottom, and price leaves it at one of them */ edge?: boolean; /** it has several lines and the first one is watched */ first?: boolean; level: number; dir: 1 | -1; slider: { min: number; max: number; step: number } | null; unit: string; events: number[];
+  /** "Tell me when" (`cmd/tell.rs`): whether this indicator can have one, and the one it has on this market and timeframe. */
+  can_tell?: boolean; alert?: CrossAlert | null };
+export type CrossAlert = { market: Market; id: string; label: string; level: number | null; dir: 1 | -1; p: Record<string, number | string>; text: string };
 /** One computed indicator (`ind.run`, or one item of `ind.many`). */
 export type Answer = { id: string; name: string; label: string; code: string; p: Record<string, number | string>; own: boolean; range: [number, number] | null; levels: number[]; mid: number | null; unit: string;
   future: number; from: number; n: number; plots: any[]; value: (number | null)[]; vote: number[] | null; cross: Cross | null; hidden?: boolean; error?: { code: string; message: string } };
@@ -63,7 +66,7 @@ export function useBars(m: Market, last: number) {
 
 /** A price the way the chart's axis writes it. */
 export function px(v: number) { const a = Math.abs(v); return v.toFixed(a >= 1000 ? 1 : a >= 1 ? 2 : a >= 0.01 ? 4 : 6); }
-export const marketName = (m: Market) => `${m.symbol} ${tfName(m.tf)}`;
+export const marketName = (m: Market) => `${tidy(m.symbol)} ${tfName(m.tf)}`;
 
 /** A colour code of a plot as CSS (the canvas has its own `col` in draw.ts). */
 export function css(code: string): string {
@@ -89,7 +92,7 @@ export function IndBar({ on, list, right }: { on: string; list: ListAnswer | nul
       <A to="" label="Back to the chart" style={{ width: 32, height: 32, display: 'grid', placeItems: 'center', borderRadius: 8, color: 'var(--mid)' }}><Icon n="back" s={18} /></A>
       <span style={{ fontSize: 23, fontWeight: 650, letterSpacing: '-.035em', whiteSpace: 'nowrap' }}>{list ? `${list.total} indicators` : 'Indicators'}</span>
       <nav aria-label="Groups" style={{ display: 'flex', gap: 1 }}>
-        {CATS.map(([c, t]) => <A key={c} to={`ind?cat=${c}`} style={tab(c === on)}>{t}{list ? <span style={{ fontWeight: 500, opacity: 0.7 }}>{list.counts[c]}</span> : null}</A>)}
+        {CATS.map(([c, t]) => <A key={c} to={`ind?cat=${c}`} style={tab(c === on)}>{t}{list ? <span className="wide-only" style={{ fontWeight: 500, opacity: 0.7 }}>{list.counts[c]}</span> : null}</A>)}
         <A to="ind/own" style={{ ...tab(on === 'own'), padding: '0 11px' }}>My own</A>
       </nav>
       <Grow />

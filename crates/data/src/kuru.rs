@@ -9,11 +9,16 @@
 //!   USDC times 1e18 (turned into coins here with the candle's typical price). A quiet bucket comes flat at the close
 //!   before it with no volume, even before the start of the call; nothing comes before the market's first trade. 15m
 //!   and 4h are made here from 5m and 1h. Fifteen calls in a row were all answered (18 Dec 2026); a "too many" stops
-//!   the calls for ten seconds. Until 18 Dec 2026 the candles were Truefill's archive's (the token's price over every
-//!   exchange of the chain): `Store::open` drops such candles once (`store.rs` `RENEWED`).
+//!   the calls for ten seconds.
 //! * The book is read from the chain through Monad's public RPC (`https://rpc.monad.xyz`, no key): `kuru/chain.rs`.
-//! * Spot: no funding. The taker fee a match paid (`effectiveTakerFeePps` of the market's trade logs, 2.5 hours of
-//!   four markets) was 3.5, 9.5 or 20 bps by the taker's tier; 9.5 bps was the middle of the trades.
+//! * Spot: no funding. Fees are rates in parts of 10,000,000 (1 bp = 1,000), charged in USDC. The market's own
+//!   `makerFeePps()` and `takerFeePps()` (100,000 each, 1%, on all ten) are caps; what an account pays is the market's
+//!   AccountCore's `effectiveSpotMakerFeePps` / `effectiveSpotTakerFeePps` for it, which for an account with no tier of
+//!   its own is the default: 1 bp on a resting order, 2 bps on a taking one ([`Kuru::fees`], read 18 Dec 2026; Kuru's
+//!   published tier 0). The trade logs' `effectiveTakerFeePps` (3,000 blocks of four markets) were 350, 950 and
+//!   2,000: 0.35, 0.95 and 2 bps (checked against the USDC two transactions moved), and the resting orders' own maker
+//!   fee (`BookUpdatesPacked`, bytes 36 to 38) was 0 on 12,424 of 12,425 orders: the makers there have tiers of their
+//!   own. Before 18 Dec 2026 this file read those logs as ten times as much (9.5 bps).
 //! * Every request carries the generic `User-Agent` and nothing about the computer or its user.
 
 use std::collections::HashMap;
@@ -35,8 +40,13 @@ const API: &str = "https://api.mainnet.kuru.io/api/v1/markets";
 const API_PATH: &str = "/api/v1/markets";
 /// Candles in one answer of Kuru's API.
 const PAGE: i64 = 5_000;
-/// What a match paid most often (see above): the market list's taker fee.
-const TAKER_FEE: f64 = 0.00095;
+/// What a taking order of an account with no tier of its own pays (`defaultSpotTakerFeePps`, see above): the market
+/// list's taker fee, and the app's default for Kuru.
+const TAKER_FEE: f64 = 0.0002;
+/// Fee rates are parts of this.
+const PPS: f64 = 10_000_000.0;
+/// The fees read from the chain are asked again after this long.
+const FEES_MS: i64 = 3_600_000;
 
 /// Least time between two POSTs to the RPC; a "too many" that names no time stops the calls for ten seconds.
 static PACE: Limiter = Limiter::holding("kuru", 100, 10_000);
@@ -90,6 +100,21 @@ impl Scale {
 }
 
 static SCALES: Mutex<Option<HashMap<&'static str, Scale>>> = Mutex::new(None);
+
+/// What a market charges, read from the chain ([`Kuru::fees`]). Rates are shares of the trade's USDC (0.0001 = 0.01%).
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+pub struct Fees {
+    /// What an account with no fee tier of its own pays on a resting order, and on a taking one.
+    pub maker: f64,
+    pub taker: f64,
+    /// The market's own caps (`makerFeePps()`, `takerFeePps()`): no account pays more.
+    pub maker_cap: f64,
+    pub taker_cap: f64,
+    /// When it was read (ms).
+    pub t: i64,
+}
+
+static FEES: Mutex<Option<HashMap<&'static str, Fees>>> = Mutex::new(None);
 
 /// The Kuru client.
 #[derive(Default)]
@@ -348,7 +373,51 @@ fn candles_page(s: &Spot, src: &str, src_step: i64, pp: f64, a: i64, b: i64) -> 
     parse_candles(&get(&url)?, pp, a, b)
 }
 
+/// One word of a view's answer as a number that fits 64 bits.
+fn word(v: &Value, what: &str) -> Result<u64, Error> {
+    let b = hex_bytes(v)?;
+    let w = b.get(..32).ok_or_else(|| Error::Shape(format!("a Kuru market's {what} is cut short")))?;
+    if w[..24].iter().any(|c| *c != 0) {
+        return Err(Error::Shape(format!("a Kuru market's {what} is out of range")));
+    }
+    Ok(u64::from_be_bytes(w[24..].try_into().expect("8 bytes")))
+}
+
+/// `makerFeePps()`, `takerFeePps()`, `accountCore()` of a market; then its AccountCore's
+/// `effectiveSpotMakerFeePps(0, cap)` and `effectiveSpotTakerFeePps(0, cap)`. Account 0 has no tier and no
+/// referral, so the answer is the default rate held under the market's cap: what a new account pays.
+fn read_fees(s: &Spot) -> Result<Fees, Error> {
+    let got = rpc(&[view(s.market, "0x3299a291".into(), None), view(s.market, "0xeb7b683b".into(), None), view(s.market, "0x15b5b207".into(), None)])?;
+    let (maker_cap, taker_cap) = (word(&got[0], "maker fee")?, word(&got[1], "taker fee")?);
+    let core = hex_bytes(&got[2])?;
+    let core = core.get(12..32).ok_or_else(|| Error::Shape("a Kuru market names no AccountCore".into()))?;
+    let core = format!("0x{}", core.iter().map(|b| format!("{b:02x}")).collect::<String>());
+    let ask = |sel: &str, cap: u64| view(&core, format!("{sel}{:064x}{cap:064x}", 0), None);
+    let got = rpc(&[ask("0x0ad77aeb", maker_cap), ask("0xce3be2dc", taker_cap)])?;
+    let (maker, taker) = (word(&got[0], "maker fee")?, word(&got[1], "taker fee")?);
+    let share = |pps: u64| pps as f64 / PPS;
+    let f = Fees { maker: share(maker), taker: share(taker), maker_cap: share(maker_cap), taker_cap: share(taker_cap), t: crate::net::now_ms() };
+    if !(f.maker <= f.maker_cap && f.taker <= f.taker_cap && f.maker_cap <= 0.1 && f.taker_cap <= 0.1) {
+        return Err(Error::Shape(format!("the fees read from Kuru's {} market are out of range", s.symbol)));
+    }
+    Ok(f)
+}
+
 impl Kuru {
+    /// What a market charges an account with no fee tier of its own, and its caps, read from the chain (kept an
+    /// hour). Two POSTs to Monad's RPC.
+    pub fn fees(&self, symbol: &str) -> Result<Fees, Error> {
+        let s = spot(symbol)?;
+        if let Some(f) = lock(&FEES).as_ref().and_then(|m| m.get(s.symbol).copied()) {
+            if crate::net::now_ms() - f.t < FEES_MS {
+                return Ok(f);
+            }
+        }
+        let f = read_fees(&s)?;
+        lock(&FEES).get_or_insert_with(HashMap::new).insert(s.symbol, f);
+        Ok(f)
+    }
+
     /// The base token of a market (a paper bot's position handed to a trading app is named by it).
     pub fn token(&self, symbol: &str) -> Option<&'static str> {
         spot(symbol).ok().map(|s| s.token)

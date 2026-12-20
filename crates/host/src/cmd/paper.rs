@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::{json, Map, Value};
 use truefill_data as data;
 
-use crate::ctx::{bad, flag, missing, num_or, safe_name, str_of, write_atomic, Fail, Host, Key, Res};
+use crate::ctx::{bad, flag, missing, num_or, safe_name, str_of, Fail, Host, Key, Res};
 
 #[path = "paper_run.rs"]
 pub(crate) mod run;
@@ -44,7 +44,7 @@ pub fn call(h: &Arc<Host>, verb: &str, a: &Value) -> Res {
 fn f(v: &Value, k: &str) -> f64 { v[k].as_f64().unwrap_or(0.0) }
 fn venue_name(id: &str) -> &str { match id { "lighter" => "Lighter", "hyperliquid" => "Hyperliquid", "binance" => "Binance", "okx" => "OKX", "kuru" => "Kuru", super::import::VENUE => super::import::NAME, other => other } }
 /// `H1` for `1h`: the way the screens name a timeframe.
-fn tf_name(tf: &str) -> String {
+pub fn tf_name(tf: &str) -> String {
     let (n, u) = tf.split_at(tf.len().saturating_sub(1));
     if n.chars().all(|c| c.is_ascii_digit()) && !n.is_empty() { format!("{}{n}", u.to_uppercase()) } else { tf.to_string() }
 }
@@ -72,20 +72,35 @@ fn last_test(h: &Host, file: &str, key: &Key, values: Option<&Map<String, Value>
         "per_day": if days > 0.0 { Some(net / days) } else { None } })
 }
 
-/// Why a bot can not start on a market, said for the person: `{code: code | market | data, message}`.
+/// Bars behind now from which a market that is downloading is not started on yet.
+const FAR_BARS: i64 = 500;
+
+/// Why a bot can not start on a market, said for the person: `{code: code | market | data | arriving | maker, message}`.
 fn problem(h: &Host, about: &Value, bot: Option<&Value>, key: &Key) -> Option<Value> {
     if !about["error"].is_null() {
         let line = about["error"]["line"].as_u64().map(|l| format!(" on line {l}")).unwrap_or_default();
         return Some(json!({ "code": "code", "message": format!("The code stops{line}: {}", about["error"]["message"].as_str().unwrap_or("it has an error")) }));
     }
-    if bot.is_none() { return Some(json!({ "code": "code", "message": "This file has no bot in it." })); }
+    if bot.is_none() {
+        // a file of maker bots: they quote on the live book on paper, from Market making
+        if let Some(name) = about["makers"][0]["name"].as_str() {
+            return Some(json!({ "code": "maker", "message": format!("{name} is a maker bot: Market making runs it on paper, quoting on the live book.") }));
+        }
+        return Some(json!({ "code": "code", "message": "This file has no bot in it." }));
+    }
     if key.venue == super::import::VENUE { return Some(json!({ "code": "market", "message": "A paper bot needs a venue that sends it new bars. This market came from a file." })); }
     let Some(v) = data::venue(&key.venue) else { return Some(json!({ "code": "market", "message": format!("There is no venue called {}.", key.venue) })) };
     if data::step_ms(&key.tf).is_none() || !v.timeframes().contains(&key.tf.as_str()) {
         return Some(json!({ "code": "market", "message": format!("{} does not serve {} candles.", v.name(), tf_name(&key.tf)) }));
     }
-    if h.store.info(&key.venue, &key.symbol, &key.tf).is_none() {
+    let Some(held) = h.store.info(&key.venue, &key.symbol, &key.tf) else {
         return Some(json!({ "code": "data", "message": format!("{} {} on {} is not on this Mac yet.", key.symbol, tf_name(&key.tf), v.name()) }));
+    };
+    // A download hands its pages oldest first: until it ends the last bar here can be months old, and the bot's screen
+    // would show that bar's price as today's. A market that is only being brought up to date is close enough to start on.
+    let far = data::step_ms(&key.tf).is_some_and(|step| h.state::<Paper>().now() - held.last > FAR_BARS * step);
+    if let Some(share) = super::market::arriving(h, key).filter(|_| far) {
+        return Some(json!({ "code": "arriving", "message": format!("{} {} is still downloading, {:.0}% so far. The bot can start when it is here.", key.symbol, tf_name(&key.tf), share * 100.0) }));
     }
     None
 }
@@ -126,13 +141,14 @@ fn plan(h: &Arc<Host>, a: &Value) -> Res {
 fn start(h: &Arc<Host>, a: &Value) -> Res {
     let st = h.state::<Paper>();
     let file = safe_name(str_of(a, "file")?, ".py")?;
-    let code = std::fs::read_to_string(super::bots::path(h, &file)?).map_err(|_| missing(format!("there is no bot file {file}")))?;
+    let code = super::helpers::Code::read(&super::bots::path(h, &file)?);
+    if code.own.is_empty() { return Err(missing(format!("there is no bot file {file}"))); }
     let about = super::bots::describe(h, &file)?;
     let key = market_for(h, a, &file)?;
     let bot = pick(&about, a["name"].as_str());
     if let Some(p) = problem(h, &about, bot, &key) {
         let m = p["message"].as_str().unwrap_or("It can not start.").to_string();
-        return Err(if p["code"] == "data" { missing(m) } else { bad(m) });
+        return Err(if matches!(p["code"].as_str(), Some("data" | "arriving")) { missing(m) } else { bad(m) });
     }
     let bot = bot.ok_or_else(|| bad("This file has no bot in it."))?;
     let name = bot["name"].as_str().unwrap_or("Bot").to_string();
@@ -149,7 +165,7 @@ fn start(h: &Arc<Host>, a: &Value) -> Res {
     if st.bots.lock().unwrap().len() >= MOST { return Err(bad(format!("{MOST} paper bots is the most. Delete one first."))); }
 
     let id = h.id();
-    write_atomic(&h.path(&format!("paper/{id}.py")), code.as_bytes())?;
+    super::helpers::keep(&code, &h.path(&format!("paper/{id}.py")))?;
     let now = st.now();
     // it decides for the first time when the bar that is forming now has closed, and fills at the open after it
     let t0 = now.div_euclid(step) * step + step;
@@ -188,9 +204,9 @@ fn position(b: &Bot, st: &Paper) -> Option<Value> {
         "profit": side * q * (price - entry) - fee - fund, "fee": fee, "fund": fund, "stop": stop, "take": take }))
 }
 
-/// Where a paper position is handed over: Chord's ticket and its orders that run later, filled in by a link the person
-/// opens in their browser and places there themselves (Chord's `docs/seams.md` 23 (f): the link's shape may only grow
-/// there). Nothing is sent from Truefill.
+/// Where a paper position is handed over: Chord's ticket, its orders that run later and its perp ticket, filled in by a
+/// link the person opens in their browser and places there themselves (Chord's `docs/seams.md` 23 (f): the link's shape
+/// may only grow there). Nothing is sent from Truefill.
 const HAND_OFF: &str = "https://getchord.xyz/ask";
 
 /// A price as a link writes it: six significant figures, never e-notation, no trailing zeros.
@@ -200,31 +216,71 @@ fn price_text(x: f64) -> String {
     if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.').to_string() } else { s }
 }
 
-/// A running bot's long position on Kuru (spot on Monad, chain 143) as links: buy the same dollars of the token now,
-/// and its stop and take as sales that wait for their price. Kuru is spot: a short can not be held there, and gets none.
+/// A running bot's position as links to Chord, where the same trade can be placed: a LONG on Kuru (spot on Monad, chain
+/// 143: buy the same dollars of the token now, its stop and take as sales that wait for their price; a short can not be
+/// held on spot) or either side on Lighter (Chord's perps run on Lighter, on its exchange on Robinhood Chain: the same
+/// coin's market there, a book apart from the one read here; open the same side, the same dollars at the same leverage;
+/// Chord's perp ticket takes no stop or take, so none is linked). A position on Hyperliquid, Binance or OKX gets none:
+/// Chord does not trade perps on those venues, and a market of another venue would not be the same trade.
 fn hand_off(b: &Bot, pos: &Option<Value>) -> Value {
     let Some(p) = pos else { return Value::Null };
-    if b.market.venue != "kuru" || !b.running() || f(p, "side") <= 0.0 {
+    if !b.running() {
         return Value::Null;
     }
-    let Some(token) = data::Kuru::new().token(&b.market.symbol) else { return Value::Null };
-    links(token, f(p, "q") * f(p, "price"), p["stop"].as_f64(), p["take"].as_f64())
+    let (side, worth) = (f(p, "side"), f(p, "q") * f(p, "price"));
+    match b.market.venue.as_str() {
+        "kuru" if side > 0.0 => {
+            let Some(token) = data::Kuru::new().token(&b.market.symbol) else { return Value::Null };
+            links(token, worth, p["stop"].as_f64(), p["take"].as_f64())
+        }
+        "lighter" if side != 0.0 => perp_link(&b.market.symbol, side > 0.0, worth, b.lev),
+        _ => Value::Null,
+    }
 }
 
-/// The links of a long position worth `worth` dollars of `token` (Chord takes $0.01 to $100,000 in a link).
+/// Dollars as a link carries them: rounded down to the cent, or None outside what Chord takes in a link ($0.01 to $100,000).
+fn link_usd(x: f64) -> Option<f64> {
+    let usd = (x * 100.0).floor() / 100.0;
+    (0.01..=100_000.0).contains(&usd).then_some(usd)
+}
+
+/// The links of a long position worth `worth` dollars of `token`.
 fn links(token: &str, worth: f64, stop: Option<f64>, take: Option<f64>) -> Value {
-    let usd = (worth * 100.0).floor() / 100.0;
-    if !(0.01..=100_000.0).contains(&usd) {
-        return Value::Null;
-    }
+    let Some(usd) = link_usd(worth) else { return Value::Null };
     let order = |when: &str, price: Option<f64>| {
         price.filter(|x| x.is_finite() && *x > 0.0).map(|x| format!("{HAND_OFF}/orders?new=limit&chain=143&token={token}&side=sell&when={when}&price={}&usd={usd:.2}&from=truefill", price_text(x)))
     };
     json!({
+        "kind": "spot",
         "usd": usd,
-        "buy": format!("{HAND_OFF}/trade/{token}?chain=143&side=buy&usd={usd:.2}&from=truefill"),
+        "open": format!("{HAND_OFF}/trade/{token}?chain=143&side=buy&usd={usd:.2}&from=truefill"),
         "stop": order("below", stop),
         "take": order("above", take),
+    })
+}
+
+/// The link of a perp position worth `worth` dollars of `symbol` at `lev`: Chord's perp ticket opens on the market, the side,
+/// the dollars put in (the position over the leverage, what its amount means) and the leverage. Chord takes 1x to 100x in a
+/// link and picks the nearest its market offers at or under it, saying so.
+fn perp_link(symbol: &str, long: bool, worth: f64, lev: f64) -> Value {
+    let symbol_ok = !symbol.is_empty() && symbol.len() <= 20 && symbol.chars().all(|c| c.is_ascii_alphanumeric());
+    if !symbol_ok || !(1.0..=100.0).contains(&lev) {
+        return Value::Null;
+    }
+    // the link carries the dollars put in, the card shows the position too
+    let (lev, usd) = ((lev * 100.0).floor() / 100.0, (worth * 100.0).floor() / 100.0);
+    let Some(margin) = link_usd(worth / lev) else { return Value::Null };
+    let side = if long { "long" } else { "short" };
+    let lev_text = price_text(lev);
+    json!({
+        "kind": "perp",
+        "side": side,
+        "usd": usd,
+        "margin": margin,
+        "lev": lev,
+        "open": format!("{HAND_OFF}/perp/{symbol}?side={side}&usd={margin:.2}&lev={lev_text}&from=truefill"),
+        "stop": Value::Null,
+        "take": Value::Null,
     })
 }
 
@@ -242,6 +298,8 @@ fn brief(b: &Bot, st: &Paper, now: i64) -> Value {
     let (state, why, since) = match &link { Some(l) => ("waiting", l.why.clone(), Some(l.since)), None => (b.state.as_str(), b.why.clone(), None) };
     json!({
         "id": b.id, "name": b.name, "file": b.file, "market": b.market, "venue_name": venue_name(&b.market.venue), "state": state, "why": why, "since": since, "paused": b.paused(),
+        // the bars it missed come first: a press waits for them
+        "behind": b.running() && st.behind(b, st.pressed(b)), "closing": b.told("close"), "stopping": b.told("stop"),
         "cap": b.cap, "value": value, "net": value - b.cap, "limit": b.limit, "fee": b.fee, "lev": b.lev, "funding": b.funding, "created": b.created, "t0": b.segs.first().map(|s| s.t0),
         "last_bar": b.last_bar(), "bars": b.bars(), "step": step, "next_close": if b.running() { Some(now.div_euclid(step) * step + step) } else { None },
         "trades": b.closed().len(), "hand_off": hand_off(b, &pos), "position": pos, "error": b.error, "params": if b.values.is_object() { &b.values } else { &b.params },
@@ -373,7 +431,10 @@ fn versus(h: &Host, b: &Bot) -> Value {
     let net = b.value() - b.cap;
     // an average a day is said once the run is a day long: before that it would be a guess stretched out
     let paper = json!({ "net": net, "days": days, "bars": bars, "per_day": if days >= 1.0 { Some(net / days) } else { None } });
-    if b.test.is_null() { return json!({ "paper": paper, "test": null, "spread": null }); }
+    // a test saved after the bot started is its test too, when it ran with the same numbers
+    let later = if b.test.is_null() { last_test(h, &b.file, &b.market, b.values.as_object()) } else { Value::Null };
+    if b.test.is_null() && later.is_null() { return json!({ "paper": paper, "test": null, "spread": null }); }
+    let b = &if b.test.is_null() { Bot { test: later, ..b.clone() } } else { b.clone() };
     // the test's money may not be the paper money: its average a day is scaled to the paper money
     let scale = b.test["cap"].as_f64().filter(|c| *c > 0.0).map(|c| b.cap / c).unwrap_or(1.0);
     let test = json!({ "id": b.test["id"], "t": b.test["t"], "net": f(&b.test, "net") * scale, "days": b.test["days"], "n": b.test["n"], "per_day": b.test["per_day"].as_f64().map(|x| x * scale) });
@@ -488,15 +549,16 @@ fn each(h: &Arc<Host>, a: &Value, mut act: impl FnMut(&Paper, &mut Bot) -> Resul
 }
 
 /// Stop a bot (`{id}`) or every running one (`{all: true}`). What it holds is closed at the last close, the way the
-/// tester closes a test: the stretch is over.
+/// tester closes a test: the stretch is over. A bot that still has bars to take in (the app was closed, its venue was
+/// away) takes them in first, so the stretch ends when the person ended it; stopped once more it stops at once.
 fn stop(h: &Arc<Host>, a: &Value) -> Res {
     each(h, a, |st, b| {
         if !b.running() { return Ok(false); }
-        let now = st.now();
-        if let Some(s) = b.segs.last_mut() { s.end = Some(now); }
-        b.state = "stopped".into();
-        b.why = "You stopped it".into();
-        b.gen = st.next_gen();
+        let t = st.pressed(b);
+        if b.told("stop") || !st.behind(b, t) { b.stop(st); } else {
+            b.segs.last_mut().expect("it runs").hands.push((t, "stop".into()));
+            b.gen = st.next_gen();
+        }
         Ok(true)
     })
 }
@@ -504,7 +566,9 @@ fn stop(h: &Arc<Host>, a: &Value) -> Res {
 /// What a person does to a running bot by hand (`{id}`, or `{all: true}` for pause and resume). `pause`: it is
 /// shown no new bar, what it holds keeps its stop and take; `resume`: it is shown bars again from the next one;
 /// `close`: what it holds is closed at the last close and the bot goes on. The tester is run again at once on the
-/// bars already taken in, so the answer shows it.
+/// bars already taken in, so the answer shows it. A bot that is behind takes the bars it missed in first: the press
+/// counts from the last bar that has closed, never from the last one the bot had seen (a morning's Pause once held
+/// for the whole night before it).
 fn hand(h: &Arc<Host>, a: &Value, what: &str) -> Res {
     let st = h.state::<Paper>();
     let mut changed = Vec::new();
@@ -515,16 +579,16 @@ fn hand(h: &Arc<Host>, a: &Value, what: &str) -> Res {
             let one = !flag(a, "all");
             let Some(b) = g.get_mut(&id) else { if one { return Err(missing("That paper bot is gone.")); } continue };
             if !b.running() { if one { return Err(bad(format!("{} is not running.", b.name))); } continue; }
-            let (paused, holds, step) = (b.paused(), b.open().is_some(), b.step());
+            let (paused, holds, t) = (b.paused(), b.open().is_some(), st.pressed(b));
             match what {
+                _ if b.told("stop") => continue,
+                "close" if b.told("close") => continue,
                 "pause" if paused => continue,
                 "resume" if !paused => continue,
                 "close" if !holds => return Err(bad(format!("{} holds nothing now.", b.name))),
                 _ => {}
             }
             let Some(s) = b.segs.last_mut() else { continue };
-            // the bar before its first one, while it has taken none in
-            let t = s.ts.last().copied().unwrap_or(s.t0 - step);
             s.hands.push((t, what.to_string()));
             b.gen = st.next_gen();
             run::save(h, b)?;
@@ -565,10 +629,9 @@ fn delete(h: &Arc<Host>, a: &Value) -> Res {
     let st = h.state::<Paper>();
     let id = the_id(a)?;
     st.bots.lock().unwrap().remove(&id);
-    for ext in ["json", "py"] {
-        let p = h.path(&format!("paper/{id}.{ext}"));
-        if p.exists() { std::fs::remove_file(p)?; }
-    }
+    let p = h.path(&format!("paper/{id}.json"));
+    if p.exists() { std::fs::remove_file(p)?; }
+    super::helpers::forget(&h.path(&format!("paper/{id}.py")));
     h.state::<Versus>().0.lock().unwrap().remove(&id);
     h.emit("paper", json!({ "what": "state", "id": id }));
     list(h, &json!({}))
@@ -594,16 +657,40 @@ mod tests {
     fn a_long_position_becomes_chords_links() {
         let mon = "0x0000000000000000000000000000000000000000";
         let l = links(mon, 1234.5678, Some(0.0075), Some(0.0089));
-        assert_eq!(l["usd"], 1234.56);
-        assert_eq!(l["buy"], "https://getchord.xyz/ask/trade/0x0000000000000000000000000000000000000000?chain=143&side=buy&usd=1234.56&from=truefill");
+        assert_eq!((l["kind"].as_str(), l["usd"].as_f64()), (Some("spot"), Some(1234.56)));
+        assert_eq!(l["open"], "https://getchord.xyz/ask/trade/0x0000000000000000000000000000000000000000?chain=143&side=buy&usd=1234.56&from=truefill");
         assert_eq!(l["stop"], "https://getchord.xyz/ask/orders?new=limit&chain=143&token=0x0000000000000000000000000000000000000000&side=sell&when=below&price=0.0075&usd=1234.56&from=truefill");
         assert_eq!(l["take"].as_str().map(|s| s.contains("&when=above&price=0.0089&")), Some(true));
         // no stop of its own: no link for it; Chord's limits on the dollars hold
         assert!(links(mon, 50.0, None, Some(f64::NAN))["stop"].is_null() && links(mon, 50.0, None, Some(f64::NAN))["take"].is_null());
         assert!(links(mon, 0.004, None, None).is_null() && links(mon, 100_000.01, None, None).is_null());
         // every link is one the app opens
-        for k in ["buy", "stop", "take"] {
+        for k in ["open", "stop", "take"] {
             assert!(super::super::app::opens_for_test(l[k].as_str().unwrap()), "{k}");
+        }
+    }
+
+    #[test]
+    fn a_perp_position_becomes_chords_perp_link() {
+        // a short worth $1,234.5678 at 3x: $411.52 put in, as Chord's ticket counts its amount
+        let l = perp_link("SOL", false, 1234.5678, 3.0);
+        assert_eq!((l["kind"].as_str(), l["side"].as_str()), (Some("perp"), Some("short")));
+        assert_eq!((l["usd"].as_f64(), l["margin"].as_f64(), l["lev"].as_f64()), (Some(1234.56), Some(411.52), Some(3.0)));
+        assert_eq!(l["open"], "https://getchord.xyz/ask/perp/SOL?side=short&usd=411.52&lev=3&from=truefill");
+        // Chord's perp ticket takes no stop or take: none is linked
+        assert!(l["stop"].is_null() && l["take"].is_null());
+        assert!(super::super::app::opens_for_test(l["open"].as_str().unwrap()));
+        // a long at 1x: the dollars put in are the position; a leverage that is not whole is written as it is
+        assert_eq!(perp_link("BTC", true, 50.0, 1.0)["open"], "https://getchord.xyz/ask/perp/BTC?side=long&usd=50.00&lev=1&from=truefill");
+        assert_eq!(perp_link("ETH", true, 100.0, 2.5)["open"], "https://getchord.xyz/ask/perp/ETH?side=long&usd=40.00&lev=2.5&from=truefill");
+        assert_eq!(perp_link("1000PEPE", true, 100.0, 2.0)["margin"], 50.0);
+        // outside what Chord takes in a link, or a name a path should not carry: no link
+        assert!(perp_link("SOL", true, 0.004, 1.0).is_null() && perp_link("SOL", true, 300_000.0, 2.0).is_null());
+        assert_eq!(perp_link("SOL", true, 150_000.0, 3.0)["open"], "https://getchord.xyz/ask/perp/SOL?side=long&usd=50000.00&lev=3&from=truefill");
+        assert!(perp_link("SOL", true, 0.02, 3.0).is_null(), "$0.006 put in is under a cent");
+        assert!(perp_link("SOL", true, 50.0, 0.5).is_null() && perp_link("SOL", true, 50.0, 101.0).is_null());
+        for bad in ["", "SOL/USDC", "SOL-PERP", "SOL?x=1", "SOL USD", "ÉTH"] {
+            assert!(perp_link(bad, true, 50.0, 1.0).is_null(), "{bad}");
         }
     }
 

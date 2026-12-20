@@ -82,7 +82,9 @@ pub struct BookGot {
 type Print = (i64, f64, f64, i8);
 
 impl Okx {
-    /// The days of `[from, to]` whose order book the venue publishes for a market, oldest first.
+    /// The days of `[from, to]` whose order book the venue publishes for a market, oldest first. Its trades come a file
+    /// later (a day of them starts at 16:00 UTC), so the newest day is left out until they are there too: it could not be
+    /// read yet.
     pub fn book_days(&self, symbol: &str, from: i64, to: i64) -> Result<Vec<BookDay>, Error> {
         let mut out: Vec<BookDay> = Vec::new();
         for (t, url, mb) in self.daily(4, symbol, from.div_euclid(DAY) * DAY, to)? {
@@ -92,6 +94,10 @@ impl Okx {
         }
         out.sort_by_key(|d| d.day);
         out.dedup_by_key(|d| d.day);
+        if let Some(newest) = out.last().map(|d| d.day) {
+            let traded = self.daily(1, symbol, newest - 2 * DAY, to)?;
+            with_trades(&mut out, &traded.iter().map(|x| x.0).collect::<Vec<_>>());
+        }
         Ok(out)
     }
 
@@ -177,6 +183,13 @@ impl<R: Read> Read for Counted<R> {
 }
 
 /// The path of an address: no host, no query (what an error may name).
+/// Leaves out the newest days whose trades are not all published yet: `traded` = the starts of the trade files around
+/// them. With no such file at all nothing is left out (the list says nothing then, and reading the day will).
+fn with_trades(days: &mut Vec<BookDay>, traded: &[i64]) {
+    let Some(until) = traded.iter().max().map(|t| t + DAY) else { return };
+    while days.last().is_some_and(|d| d.day + DAY > until) { days.pop(); }
+}
+
 fn path_of(url: &str) -> String {
     url.split_once("://").and_then(|(_, rest)| rest.split_once('/')).map(|(_, p)| format!("/{}", p.split('?').next().unwrap_or(p))).unwrap_or_default()
 }
@@ -524,6 +537,17 @@ mod tests {
         let mut ev = Vec::new();
         let got = read_day(TAR, prints(), 1.0, steps, &mut |e| { ev.push(e); Ok(()) }, &mut |_, _| {}, &AtomicBool::new(false)).unwrap();
         (ev, got)
+    }
+
+    #[test]
+    fn the_newest_day_waits_for_its_trades() {
+        let day = |k: i64| BookDay { day: k * DAY, bytes: 1, url: String::new() };
+        let left = |traded: &[i64]| { let mut v = vec![day(1), day(2), day(3)]; with_trades(&mut v, traded); v.iter().map(|d| d.day / DAY).collect::<Vec<_>>() };
+        let at = |k: i64| k * DAY - 8 * crate::HOUR; // a file of trades starts at 16:00 the day before
+        assert_eq!(left(&[at(2), at(3)]), [1, 2], "the last 8 hours of day 3 are in a file that is not there yet");
+        assert_eq!(left(&[at(2), at(3), at(4)]), [1, 2, 3]);
+        assert_eq!(left(&[at(2)]), [1]);
+        assert_eq!(left(&[]), [1, 2, 3]);
     }
 
     #[test]

@@ -11,6 +11,7 @@ pub mod app;
 pub mod bots;
 pub mod combine;
 pub mod fill;
+pub mod helpers;
 pub mod import;
 pub mod ind;
 pub mod live;

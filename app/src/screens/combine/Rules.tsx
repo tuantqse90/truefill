@@ -199,7 +199,7 @@ export default function Rules({ query }: { params: Params; query: URLSearchParam
       const l = s.res.net / mx * sc * 0.96, c = s.res.net > 0 ? p.up : p.dn;
       g.fillStyle = i === n - 1 ? c : alpha(c, 0.45); g.beginPath(); g.roundRect(Math.min(z0, z0 + l), y - rh / 2 + 4, Math.max(2, Math.abs(l)), rh - 8, 3); g.fill();
       g.textAlign = 'right'; g.font = '650 15px ' + FONT; g.fillStyle = c; g.fillText(usd(s.res.net), w - 92, y);
-      g.font = '500 13px ' + FONT; g.fillStyle = p.mid; g.fillText(s.res.n + ' trades', w, y);
+      g.font = '500 13px ' + FONT; g.fillStyle = p.mid; g.fillText(s.res.n.toLocaleString('en-US') + ' trades', w, y);
     });
   };
 

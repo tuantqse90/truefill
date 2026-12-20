@@ -3,6 +3,8 @@
 //!
 //! A bot only ever sees closed bars. The session keeps a cursor (the bar about to open); a `Series` reads up to
 //! the bar before it, so one cached `Series` object stays correct as the test moves forward.
+//!
+//! A maker bot (`maker.rs`) runs here too: the app's quoter, asking the bot when it may act.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -18,6 +20,7 @@ use truefill_core::ind::{registry, Ind, PVal, Params, END_FIGURE};
 use truefill_core::rules::{self, Rule, Way};
 use truefill_core::{dataset, Data};
 
+mod maker;
 mod names;
 
 /// Which indicator made a series, so a rule can read it again (`above(rsi(14), 50)`).
@@ -533,6 +536,9 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Series>()?;
     m.add_class::<Lines>()?;
     m.add_class::<Bar>()?;
+    m.add_class::<maker::Book>()?;
+    m.add_class::<maker::Quote>()?;
+    m.add_class::<maker::Quoting>()?;
     m.add_function(wrap_pyfunction!(indicators, m)?)?;
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     Ok(())
