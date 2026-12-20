@@ -132,7 +132,7 @@ export default function Add({ query }: { params: Params; query: URLSearchParams 
               );
             })}
           </div>
-          {job.state === 'failed' && job.error ? <div role="alert" style={{ padding: '4px 24px 14px', fontSize: 13.5, color: 'var(--mid)', lineHeight: 1.45 }}>{job.error.message}</div> : null}
+          {job.state === 'failed' && job.error ? <div role="alert" style={{ padding: '4px 24px 14px', fontSize: 13.5, color: 'var(--mid)', lineHeight: 1.45 }}>{/os error (28|112)\b/.test(job.error.message) ? 'The disk is full. Make room on it, then try again.' : job.error.message}</div> : null}
           <div style={{ display: 'flex', alignItems: 'center', gap: 14, padding: '14px 20px 16px 24px', borderTop: '1px solid var(--ln)' }}>
             <span style={{ fontSize: 48, lineHeight: 1, fontWeight: 650, letterSpacing: '-.036em', whiteSpace: 'nowrap' }}>{running ? `${Math.round((pr?.share || 0) * 100)}%` : num(got)}</span>
             <span style={{ fontSize: 14, color: job.state === 'failed' ? 'var(--dn)' : 'var(--mid)', minWidth: 0 }}>

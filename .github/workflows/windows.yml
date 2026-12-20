@@ -1,18 +1,21 @@
 # The Windows app, unsigned: Truefill_<version>_x64-setup.exe (NSIS), Python inside like the Mac app.
 #
-# Run it by hand (Actions, Windows, Run workflow) or push a tag v<x.y.z>. Every run installs what it built on the
-# runner and runs the app's --self-check (the starter bot with the app's own Python must give the golden figure),
-# then keeps the installer as the run's artifact. On a tag it also goes onto that tag's release: next to the Mac
-# images when the release is there, or in a new DRAFT release (installed apps never read a draft), so a release is
-# only seen once its Mac images are on it too.
+# Run it by hand only (Actions, Windows, Run workflow). Every run installs what it built on the runner and runs the
+# app's --self-check (the starter bot with the app's own Python must give the golden figure), then keeps the installer
+# as the run's artifact. A tag puts nothing on a release: a file on a release says it works, and the Windows app has
+# not been opened on a Windows machine yet. Once it has, a run with `release` set to a tag (v0.1.3) builds that tag and
+# puts the installer on its release, or in a new DRAFT release when there is none (installed apps never read a draft).
 #
 # There is no signing certificate: Windows SmartScreen warns before the first start (More info, Run anyway).
 name: Windows
 
 on:
   workflow_dispatch:
-  push:
-    tags: ['v*']
+    inputs:
+      release:
+        description: "A tag (v0.1.3) to build and put the installer on, once Windows was tested by hand. Empty: the artifact only."
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -35,6 +38,8 @@ jobs:
         run: git config --global core.autocrlf false
 
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.release || github.ref }}
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -63,8 +68,8 @@ jobs:
           $setup = Get-ChildItem target/release/bundle/nsis -Filter '*_x64-setup.exe' | Select-Object -First 1
           if (-not $setup) { throw 'no installer was built' }
           '{0}  {1:N1} MB' -f $setup.Name, ($setup.Length / 1MB)
-          if ('${{ github.ref_type }}' -eq 'tag' -and $setup.Name -ne "Truefill_$('${{ github.ref_name }}'.TrimStart('v'))_x64-setup.exe") {
-            throw "the tag ${{ github.ref_name }} is not the version that was built ($($setup.Name))"
+          if ('${{ inputs.release }}' -and $setup.Name -ne "Truefill_$('${{ inputs.release }}'.TrimStart('v'))_x64-setup.exe") {
+            throw "the tag ${{ inputs.release }} is not the version that was built ($($setup.Name))"
           }
           $dir = Join-Path $env:RUNNER_TEMP 'Truefill'
           $p = Start-Process -FilePath $setup.FullName -ArgumentList '/S', "/D=$dir" -Wait -PassThru
@@ -95,10 +100,10 @@ jobs:
           compression-level: 0
 
       - name: Onto the tag's release
-        if: github.ref_type == 'tag'
+        if: inputs.release != ''
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ inputs.release }}
           SETUP: ${{ steps.check.outputs.setup }}
         run: |
           gh release view $env:TAG --repo $env:GITHUB_REPOSITORY *> $null

@@ -150,6 +150,20 @@ pub fn parse(text: &str) -> Result<Read, String> {
         if first_bad.is_none() { first_bad = Some((0, format!("{} bars do not open on a {} boundary (UTC)", before - bars.len(), STEPS.iter().find(|s| s.1 == step).map(|s| s.2).unwrap_or("")))); }
     }
     if bars.len() < 2 { return Err(format!("The bars do not open on {} boundaries of UTC.", STEPS.iter().find(|s| s.1 == step).map(|s| s.2).unwrap_or(""))); }
+    later(bars, tf, rows, skipped, first_bad, crate::ctx::now_ms())
+}
+
+/// #712 line 37: a candle that opens after `now` has not happened. Left out and said: kept, it set the time the prices
+/// reach to an hour that had not come, and a test left it out without a word.
+fn later(mut bars: Vec<Bar>, tf: &'static str, rows: usize, mut skipped: usize, mut first_bad: Option<(usize, String)>, now: i64) -> Result<Read, String> {
+    let before = bars.len();
+    bars.retain(|b| b.t <= now);
+    let n = before - bars.len();
+    if n > 0 {
+        skipped += n;
+        first_bad = Some((0, format!("{n} {} after now", if n == 1 { "candle opens" } else { "candles open" })));
+    }
+    if bars.len() < 2 { return Err("Fewer than two candles open before now: the file's times are in the future.".into()); }
     Ok(Read { bars, tf, rows, skipped, first_bad })
 }
 
@@ -242,6 +256,17 @@ mod tests {
         // seconds since 1970 and semicolons, newest first, one bar twice: sorted, the later line wins
         let r = parse("1772330400;3;4;2;3.5;9\n1772326800;2;3;1;2.5;8\n1772323200;1;2;0.5;1.5;7\n1772326800;2;3;1;2.6;8\n").unwrap();
         assert_eq!((r.tf, r.bars.iter().map(|b| b.c).collect::<Vec<_>>()), ("1h", vec![1.5, 2.6, 3.5]));
+    }
+
+    #[test]
+    fn candles_after_now_are_left_out_and_said() {
+        let csv = "time,open,high,low,close\n2026-03-01 00:00,1,2,1,2\n2026-03-01 01:00,1,2,1,2\n2026-03-01 02:00,1,2,1,2\n2026-03-01 03:00,1,2,1,2\n";
+        let r = parse(csv).unwrap();
+        let at_one = r.bars[1].t + 60_000; // 01:01 UTC: the 01:00 candle has opened, 02:00 and 03:00 have not
+        let r = later(r.bars, r.tf, r.rows, r.skipped, r.first_bad, at_one).unwrap();
+        assert_eq!((r.bars.len(), r.skipped, r.first_bad), (2, 2, Some((0, "2 candles open after now".to_string()))));
+        let r = parse(csv).unwrap();
+        assert!(later(r.bars.clone(), r.tf, r.rows, 0, None, r.bars[0].t).unwrap_err().contains("in the future"));
     }
 
     #[test]

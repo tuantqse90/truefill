@@ -645,8 +645,9 @@ hardened runtime the app's Python loads only compiled code signed with the app's
 runner: Python inside (`scripts/bundle_python.ps1`, the twin of `bundle_python.sh`), the NSIS installer, then it
 installs that on the runner and runs `--self-check`, which must give the golden figure and quote on an order book
 as pinned. Run it from Actions
-(Windows, Run workflow: the installer is the run's artifact), or push a tag `v<x.y.z>`: the installer then goes onto
-that tag's release, or into a new draft release when there is none yet. On a Windows machine:
+(Windows, Run workflow): the installer is the run's artifact. With `release` set to a tag it builds that tag and puts
+the installer on its release, or into a new draft release when there is none yet. Releases carry the Mac images only
+until the Windows app has been tested on a Windows machine. On a Windows machine:
 
 ```
 pwsh scripts/bundle_python.ps1

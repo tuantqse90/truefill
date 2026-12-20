@@ -114,7 +114,7 @@ export function Past({ market, name, venue, onClose, onGot }: { market: Market; 
           return (
             <Opt key={d.t} on={!running && picked.includes(d.t)} onc="yel" onClick={() => { if (!running) pick(picked.includes(d.t) ? picked.filter((x) => x !== d.t) : [...picked, d.t]); }} style={{ ...tile, opacity: running && !waits ? 0.5 : 1 }}>
               <span style={{ fontSize: 15, fontWeight: 650 }}>{dday(d.t)}</span>
-              <span style={{ fontSize: 12.5, fontWeight: 500, opacity: 0.75 }}>{waits ? 'Waiting' : `${chain ? '~' : ''}${bytes(d.bytes)}`}</span>
+              <span style={{ fontSize: 12.5, fontWeight: 500, opacity: 0.75 }}>{waits ? 'Waiting' : chain && !d.bytes ? 'Counting' : `${chain ? '~' : ''}${bytes(d.bytes)}`}</span>
             </Opt>
           );
         })}
