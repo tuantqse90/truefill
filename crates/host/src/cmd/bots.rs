@@ -243,6 +243,9 @@ fn error_of(about: &Value, all: &Map<String, Value>, file: &str, st: u64) -> Val
     match all.get(file).map(|m| &m["trouble"]) { Some(t) if t["stamp"].as_u64() == Some(st) => t["error"].clone(), _ => Value::Null }
 }
 
+/// How many numbers the file's first bot has for Optimise to search: none = the step is skipped.
+fn numbers(about: &Value) -> usize { about["bots"][0]["params"].as_array().map_or(0, Vec::len) }
+
 fn done_of(h: &Host, file: &str, about: &Value, error: &Value, tested: bool) -> Value {
     let stem = file.trim_end_matches(".py");
     let some = |k: &str| about[k].as_array().map(|b| !b.is_empty()).unwrap_or(false);
@@ -250,7 +253,7 @@ fn done_of(h: &Host, file: &str, about: &Value, error: &Value, tested: bool) -> 
         "optimise": h.path(&format!("optimise/{stem}.json")).exists(), "fill": h.path(&format!("fills/{stem}.json")).exists() })
 }
 
-/// Every file of the bots folder: `{file, modified, name, bots, error, market, done, last, spark, helper, used_by}`.
+/// Every file of the bots folder: `{file, modified, name, bots, error, market, done, numbers, last, spark, helper, used_by}`.
 /// `last` is the newest saved test (its line of the index), `spark` that test's equity in about 110 points. `helper` is
 /// true for a file that loads and has no bot in it: it is no bot of the person's, and no count of them holds it.
 /// `used_by` names the files that import it.
@@ -270,7 +273,7 @@ fn list(h: &Arc<Host>) -> Res {
         let helper = error.is_null() && none("bots") && none("makers");
         let used_by: Vec<&String> = if helper { code.iter().filter(|(_, c)| c.beside.iter().any(|b| b.0 == *f)).map(|(n, _)| *n).collect() } else { vec![] };
         json!({ "file": f, "modified": st as u64, "name": name, "helper": helper, "used_by": used_by, "bots": d["bots"], "makers": d["makers"], "error": error, "market": market_in(&all, h, f),
-            "done": done_of(h, f, &d, &error, last.is_some()), "last": last, "spark": last.and_then(|t| t["id"].as_str()).map(|id| spark(h, id)) })
+            "done": done_of(h, f, &d, &error, last.is_some()), "numbers": numbers(&d), "last": last, "spark": last.and_then(|t| t["id"].as_str()).map(|id| spark(h, id)) })
     }).collect()))
 }
 
@@ -388,7 +391,7 @@ fn meta(h: &Arc<Host>, a: &Value) -> Res {
     // a file of maker bots only: Market making runs it, none of the steps on candles
     let maker = about["bots"].as_array().is_some_and(|b| b.is_empty()) && about["makers"].as_array().is_some_and(|m| !m.is_empty());
     let name = if maker { about["makers"][0]["name"].clone() } else { about["bots"][0]["name"].clone() };
-    Ok(json!({ "file": file, "market": market_in(&all, h, &file), "name": name, "maker": maker, "error": error, "last": last, "done": done_of(h, &file, &about, &error, last.is_some()) }))
+    Ok(json!({ "file": file, "market": market_in(&all, h, &file), "name": name, "maker": maker, "error": error, "last": last, "done": done_of(h, &file, &about, &error, last.is_some()), "numbers": numbers(&about) }))
 }
 
 /// The file under another name. Its market goes with it; a name already taken is refused.

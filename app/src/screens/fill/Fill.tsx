@@ -49,7 +49,7 @@ function Where({ c }: { c: Check }) {
 function Trades({ c, newer, onPick }: { c: Check; newer: FillState['newer']; onPick: (t: number) => void }) {
   const out = c.trades - c.inside;
   return (
-    <Panel title={`${c.covered.toLocaleString('en-US')} ${c.covered === 1 ? 'trade' : 'trades'}${c.skipped ? `, ${c.skipped} not priced` : ''}`} style={{ ...R, flex: 1 }} bodyStyle={{ overflow: 'auto' }}
+    <Panel title={`${c.covered.toLocaleString('en-US')} ${c.covered === 1 ? 'trade' : 'trades'}${c.skipped ? `, ${c.skipped.toLocaleString('en-US')} not priced` : ''}`} style={{ ...R, flex: 1 }} bodyStyle={{ overflow: 'auto' }}
       right={<span style={{ display: 'grid', gridTemplateColumns: '72px 72px', textAlign: 'right', color: 'var(--low)', marginRight: 4, fontSize: 12 }}><span>Candles</span><span>True fill</span></span>}>
       {c.rows.slice().reverse().map((r) => (
         <button key={r.i} type="button" className="row-hover" onClick={() => onPick(r.t_entry)} title="Show this trade on the book"
@@ -61,9 +61,9 @@ function Trades({ c, newer, onPick }: { c: Check; newer: FillState['newer']; onP
       ))}
       {c.skipped || out || newer ? (
         <div style={{ padding: '10px 16px', borderTop: '1px solid var(--grid)', fontSize: 12, color: 'var(--low)', lineHeight: 1.5 }}>
-          {newer ? <div style={{ color: 'var(--tr)', marginBottom: out || c.skipped ? 6 : 0 }}>This check is older than the last test{newer.numbers ? ', which ran with other numbers' : `, which made ${newer.trades} ${newer.trades === 1 ? 'trade' : 'trades'}`}. Check again to price that one.</div> : null}
-          {out ? <div>{out} of the test's {c.trades} trades happened outside the recording.</div> : null}
-          {c.skipped ? <div>{c.skipped} could not be priced. {c.skips[0]?.message}</div> : null}
+          {newer ? <div style={{ color: 'var(--tr)', marginBottom: out || c.skipped ? 6 : 0 }}>This check is older than the last test{newer.numbers ? ', which ran with other numbers' : `, which made ${newer.trades.toLocaleString('en-US')} ${newer.trades === 1 ? 'trade' : 'trades'}`}. Check again to price that one.</div> : null}
+          {out ? <div>{out.toLocaleString('en-US')} of the test's {c.trades.toLocaleString('en-US')} trades happened outside the recording.</div> : null}
+          {c.skipped ? <div>{c.skipped.toLocaleString('en-US')} could not be priced. {c.skips[0]?.message}</div> : null}
         </div>
       ) : null}
     </Panel>
@@ -172,7 +172,7 @@ const Fill: Screen = ({ params }) => {
             <Card style={{ padding: 16, gap: 10, flex: 1 }}>
               <div style={{ fontSize: 15, fontWeight: 650 }}>{none ? 'No trade inside the recording yet' : said?.error ? 'The bot stopped with an error' : 'Check this bot at true fill'}</div>
               <div style={{ fontSize: 12.5, color: 'var(--mid)', lineHeight: 1.5 }}>
-                {none ? `The test made ${none.trades} trades on ${tfName(market.tf)} candles and none of them while ${name}'s book was being recorded. ${st.past ? 'Get more past days' : 'Keep recording'}, or test the bot on M1 for trades sooner.`
+                {none ? `The test made ${none.trades.toLocaleString('en-US')} trades on ${tfName(market.tf)} candles and none of them while ${name}'s book was being recorded. ${st.past ? 'Get more past days' : 'Keep recording'}, or test the bot on M1 for trades sooner.`
                   : said?.error ? said.error.message
                   : `Every trade of the candle test that happened while ${name}'s book was recorded is priced again on that book, ${st.delay_ms} ms after the bot decided.`}
               </div>

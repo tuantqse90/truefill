@@ -344,10 +344,14 @@ const PAST_DAYS: i64 = 28;
 const PAST_LIST_MS: i64 = 10 * 60 * 1000;
 /// The most days one call may ask for.
 const PAST_MOST: usize = 31;
-/// What a day takes on this Mac, as a share of what the venue serves, until a day of the market is here to measure
-/// it. OKX: a day of SOL was 194 MB served, 100 MB kept (a busier market keeps more of it). Kuru: what is served is
-/// JSON from the chain, about ten times what is kept.
-fn past_keeps(venue: &str) -> f64 { if venue == "kuru" { 0.1 } else { 0.6 } }
+/// What a day takes on this Mac from the size the venue serves for it, until a day of the market is here to measure
+/// it. OKX: a whole book is written every minute whatever the day held, so a day keeps about 5.8 MB, plus about half
+/// of its file. Measured on 17 Dec 2026 (MiB served, then kept): SUSHI 4.1, 8.3 · ATOM 5.2, 7.6 · AVAX 33, 24 ·
+/// LINK 69, 38 · SOL 134, 63 · BTC 526, 345; this is within a fifth of each, a share alone was 3.1 for ATOM. Kuru:
+/// what is served is JSON from the chain, about ten times what is kept.
+fn past_keeps(venue: &str, bytes: u64) -> u64 {
+    if venue == "kuru" { bytes / 10 } else { 5_800_000 + bytes / 100 * 52 }
+}
 
 /// Seconds a download of days is expected to take (only the estimate under the Download button uses it). OKX: 5 MB of
 /// its file a second (a day of SOL: 29 s on a home line, most of it unpacking). Kuru: about 150 calls a day whatever
@@ -415,8 +419,8 @@ fn past(h: &Arc<Host>, a: &Value) -> Res {
     let held = days_held(h, &m);
     // what the days of this market that are here took of their files, when any is
     let (kept, served) = listed.iter().filter_map(|d| held.get(&d.day).map(|b| (*b, d.bytes))).fold((0u64, 0u64), |a, x| (a.0 + x.0, a.1 + x.1));
-    let share = if served > 0 { kept as f64 / served as f64 } else { past_keeps(&m.venue) };
-    let keeps = |d: &BookDay| held.get(&d.day).copied().unwrap_or((d.bytes as f64 * share) as u64);
+    let share = (served > 0).then(|| kept as f64 / served as f64);
+    let keeps = |d: &BookDay| held.get(&d.day).copied().unwrap_or_else(|| share.map_or_else(|| past_keeps(&m.venue, d.bytes), |s| (d.bytes as f64 * s) as u64));
     let asked = days_asked(a);
     let picked: Vec<&BookDay> = listed.iter().filter(|d| asked.contains(&d.day) && !held.contains_key(&d.day)).collect();
     Ok(json!({
@@ -562,6 +566,17 @@ mod tests {
         let mut out = Vec::new();
         join(&mut out, vec![book(2_000, 97.0)]);
         assert_eq!(out, vec![book(2_000, 97.0)]);
+    }
+
+    #[test]
+    fn what_a_day_keeps_before_one_is_here() {
+        // OKX days measured on 17 Dec 2026, in MiB served and kept: the guess is within a fifth of each
+        const MIB: f64 = 1_048_576.0;
+        for (served, kept) in [(4.12, 8.34), (5.16, 7.55), (33.41, 23.61), (68.52, 37.57), (134.10, 63.22), (526.39, 344.70)] {
+            let guess = past_keeps("okx", (served * MIB) as u64) as f64 / MIB;
+            assert!((guess / kept - 1.0).abs() < 0.2, "{served} MiB served, {kept} kept, guessed {guess:.2}");
+        }
+        assert_eq!(past_keeps("kuru", 33_000_000), 3_300_000);
     }
 
     #[test]

@@ -13,11 +13,12 @@ const FILTERS: Filter[] = ['All', 'On paper', 'Tested', 'Not tested'];
 const COLS = 'minmax(0,1.15fr) 190px minmax(0,1fr) 190px 110px 150px 84px';
 const NONE: Record<Filter, string> = { All: 'No bots yet', 'On paper': 'No bot runs on paper', Tested: 'No bot has a saved test', 'Not tested': 'Every bot has a saved test' };
 
-/** How far a bot is: Code, Report, Replay, Optimise, True fill, each lit when it is done, and what comes next. */
+/** How far a bot is: Code, Report, Replay, Optimise, True fill, each lit when it is done, and what comes next (a bot
+ *  with no numbers has nothing to optimise: its next step is true fill). */
 function steps(b: BotRow): [boolean[], string] {
   const d = b.done, lit = [d.code, d.report, d.report, d.optimise, d.fill];
   if (makerOnly(b) && !b.error) return [[true, false, false, false, false], 'Next: Market making'];
-  return [lit, b.error || !d.code ? 'Not tested' : !d.report ? 'Next: test' : !d.optimise ? 'Next: optimise' : !d.fill ? 'Next: true fill' : 'Checked at true fill'];
+  return [lit, b.error || !d.code ? 'Not tested' : !d.report ? 'Next: test' : !d.optimise && b.numbers !== 0 ? 'Next: optimise' : !d.fill ? 'Next: true fill' : 'Checked at true fill'];
 }
 
 const iconBtn = { width: 28, height: 28, display: 'grid', placeItems: 'center', border: 0, borderRadius: 7, background: 'transparent', color: 'var(--low)', padding: 0, position: 'relative', zIndex: 1 } as const;

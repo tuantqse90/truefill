@@ -1,4 +1,4 @@
-# Truefill bot library 0.1.2
+# Truefill bot library 0.1.3
 
 Truefill tests a trading bot on past candles of a perpetual futures market, then on paper. A bot is one Python file.
 A maker bot (section "A maker bot") quotes on a recorded order book instead, and on the live book on paper.

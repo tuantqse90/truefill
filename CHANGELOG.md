@@ -4,6 +4,21 @@ What changed in Truefill, newest first. The download page (getchord.xyz/truefill
 so a new entry goes here, in the same shape: `## <version> · <day> <month> <year>`, one line that says what the version
 is, then one bullet per change.
 
+## 0.1.3 · 20 Dec 2026
+
+Small fixes found while filming 0.1.2: dates, sizes and counts that read right.
+
+- "Prices to" at the foot of the window follows the candles the Chart, a test, a paper bot or an alert adds. It kept a folder's old date while the prices were live.
+- Past days says what a day takes on your Mac within about a fifth. A quiet day on OKX said 3.2 MB and took 7.9.
+- A bot with no numbers to tune goes from the bots list and Replay to True fill, not to Optimise.
+- Export everything takes the "Tell me when" alerts too.
+- True fill writes its trade counts with the comma: 7,751 of the test's 7,754 trades.
+- Code's list of trades heads its last column Why. "Reason" was cut to "Rea…" in a narrow window.
+- With too few bars to keep any unseen, the Report says "Keep unseen: none, too few bars", not "Keep 100 days unseen".
+- Candles of a CSV that open after now are left out when you import it, and counted with the lines it skipped. "Prices to" showed an hour that had not come.
+- A download that stops on a full disk says the disk is full, not "os error 28".
+- Market Watch says it is asking while a slow venue answers. It was empty. A past day of Kuru no longer reads "~0 B" before its size is counted.
+
 ## 0.1.2 · 20 Dec 2026
 
 Alerts that ring, candles that stay, and a paper bot from the bar of every bot.

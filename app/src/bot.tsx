@@ -11,6 +11,8 @@ export type BotMeta = {
   /** `maker`: a file of maker bots only (Market making runs it), so the steps on candles are not offered. */
   file: string; market: Market; name: string | null; maker?: boolean; error: any | null; last: any | null;
   done: { code: boolean; report: boolean; optimise: boolean; fill: boolean };
+  /** How many numbers its first bot has for Optimise; 0 = nothing to optimise. */
+  numbers?: number;
 };
 export type Step = 'Code' | 'Report' | 'Replay' | 'Optimise' | 'True fill';
 

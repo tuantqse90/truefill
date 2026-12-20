@@ -213,7 +213,7 @@ const Replay: Screen = ({ params, query }) => {
     return () => { live = false; };
   }, [file, saved, turn]);
   const onMarket = async (m: Market) => { await bot.setMarket(m); if (saved) open(botPath(file, 'replay'), true); else setTurn((n) => n + 1); };
-  const bar = <BotBar file={file} on="Replay" meta={bot.meta} onMarket={(m) => void onMarket(m)} next={err || (d && isFailed(d)) ? null : ['Next: optimise', botPath(file, 'optimise'), 'cube']} />;
+  const bar = <BotBar file={file} on="Replay" meta={bot.meta} onMarket={(m) => void onMarket(m)} next={err || (d && isFailed(d)) ? null : bot.meta?.numbers === 0 ? ['Next: check true fill', botPath(file, 'fill'), 'layers'] : ['Next: optimise', botPath(file, 'optimise'), 'cube']} />;
   if (err) return <>{bar}<Problem file={file} error={err} again={() => setTurn((n) => n + 1)} /></>;
   if (d && isFailed(d)) return <>{bar}<BotTrouble file={file} error={d.error} printed={d.printed} /></>;
   if (!d) return <>{bar}<main style={{ ...GRID, gridTemplateColumns: 'minmax(0,1fr) 292px' }}><Card /><Card /></main></>;

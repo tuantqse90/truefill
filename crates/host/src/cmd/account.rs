@@ -453,7 +453,7 @@ fn local(h: &Host) -> Value {
 const EXPORTED: [&str; 7] = ["bots", "indicators", "tests", "optimise", "fills", "paper", "quotes"];
 
 /// `account.export`: the person's own work in one zip under `exports/`: bots, own indicators, tests, optimise
-/// results, true fill answers, paper bots, market making runs, the settings, and the paper journal as a CSV. `{path, name, files, bytes}`.
+/// results, true fill answers, paper bots, market making runs, the settings, both kinds of alert, and the paper journal as a CSV. `{path, name, files, bytes}`.
 fn export(h: &Arc<Host>) -> Res {
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
     for dir in EXPORTED {
@@ -463,10 +463,10 @@ fn export(h: &Arc<Host>) -> Res {
         names.sort();
         for n in names { if let Ok(b) = std::fs::read(h.path(dir).join(&n)) { files.push((format!("{dir}/{n}"), b)); } }
     }
-    for f in ["settings.json", "alerts.json"] { if let Ok(b) = std::fs::read(h.path(f)) { files.push((f.into(), b)); } }
+    for f in ["settings.json", "alerts.json", "crossings.json"] { if let Ok(b) = std::fs::read(h.path(f)) { files.push((f.into(), b)); } }
     let kept = files.len();
     files.push(("journal.csv".into(), super::paper::journal_csv(h).into_bytes()));
-    files.push(("README.txt".into(), format!("Truefill export, {} files.\n\nbots/        your bots (Python)\nindicators/  your own indicators (Python)\ntests/       saved tests\noptimise/    the last optimise run of each bot\nfills/       the last true fill check of each bot\npaper/       paper bots: their state and the code each one runs\nquotes/      market making: tests on recordings and the quote bots on paper\nsettings.json\nalerts.json  the Tell me at 80% alerts that are on\njournal.csv  every entry and exit of the paper bots, oldest first\n\nMarket data and order book recordings are not here: they download again. Nothing of the account is here.\nTo bring it back, copy the folders into Truefill's data folder (Account, Every file, Open in Finder).\n", kept).into_bytes()));
+    files.push(("README.txt".into(), format!("Truefill export, {} files.\n\nbots/        your bots (Python)\nindicators/  your own indicators (Python)\ntests/       saved tests\noptimise/    the last optimise run of each bot\nfills/       the last true fill check of each bot\npaper/       paper bots: their state and the code each one runs\nquotes/      market making: tests on recordings and the quote bots on paper\nsettings.json\nalerts.json  the Tell me at 80% alerts that are on\ncrossings.json  the Tell me when alerts: a price crossing a line or an indicator\njournal.csv  every entry and exit of the paper bots, oldest first\n\nMarket data and order book recordings are not here: they download again. Nothing of the account is here.\nTo bring it back, copy the folders into Truefill's data folder (Account, Every file, Open in Finder).\n", kept).into_bytes()));
     let now = now_ms();
     let (y, m, d, hh, mm) = super::test::civil(now);
     let zip = crate::zip::pack(&files, (y, m, d, hh, mm)).map_err(|e| failed(format!("The export could not be packed: {e}.")))?;
@@ -519,6 +519,20 @@ fn day(ms: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn export_takes_the_tell_me_when_alerts_too() {
+        let root = std::env::temp_dir().join(format!("truefill-export-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let h = Host::open(crate::ctx::Config { root: root.clone(), python: "python3".into(), pythonpath: None }).unwrap();
+        let before = export(&h).unwrap()["files"].as_u64().unwrap();
+        std::fs::write(root.join("crossings.json"), b"[]").unwrap();
+        let after = export(&h).unwrap();
+        assert_eq!(after["files"].as_u64().unwrap(), before + 1);
+        let zip = std::fs::read(after["path"].as_str().unwrap()).unwrap();
+        assert!(zip.windows(14).any(|w| w == b"crossings.json"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn a_key_reads_back_and_a_slip_is_refused() {

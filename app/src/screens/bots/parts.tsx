@@ -17,7 +17,7 @@ export type About = { bots: { name: string; params: Param[]; doc: string }[]; ma
 export type Done = { code: boolean; report: boolean; optimise: boolean; fill: boolean };
 /** The line of a saved test in the index (`test.rs` `index_add`). */
 export type Last = { id: string; t: number; market: Market; net: number; n: number; dd: number; days: number };
-export type BotRow = { file: string; modified: number; name: string | null; helper?: boolean; used_by?: string[]; bots?: { name: string }[] | null; makers?: { name: string }[] | null; error: Trouble | null; market: Market; done: Done; last: Last | null; spark: number[] | null };
+export type BotRow = { file: string; modified: number; name: string | null; helper?: boolean; used_by?: string[]; bots?: { name: string }[] | null; makers?: { name: string }[] | null; error: Trouble | null; market: Market; done: Done; numbers?: number; last: Last | null; spark: number[] | null };
 /** A file of maker bots only: Market making runs it, not a test on candles. */
 export const makerOnly = (b: { bots?: unknown[] | null; makers?: unknown[] | null }) => !b.bots?.length && !!b.makers?.length;
 export type Changed = { added: number; removed: number } | null;

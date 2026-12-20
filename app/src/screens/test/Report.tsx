@@ -267,7 +267,7 @@ const Report: Screen = ({ params, query }) => {
       </div>
       <div style={{ padding: '12px 14px', borderTop: '1px solid var(--ln)', display: 'flex', flexDirection: 'column', gap: 11 }}>
         <Tick on={setup.funding !== false} onChange={(v) => change({ funding: v })}>Charge funding</Tick>
-        <Tick on={setup.unseen} onChange={(v) => change({ unseen: v })}>{setup.unseen && res.span.unseen > 0 && res.span.unseen < setup.days - 1 ? `Keep half unseen, ${res.span.unseen < 10 ? res.span.unseen.toFixed(1) + ' days' : daysText(res.span.unseen)}` : `Keep ${setup.days} days unseen`}</Tick>
+        <Tick on={setup.unseen} onChange={(v) => change({ unseen: v })}>{setup.unseen && res.span.unseen > 0 && res.span.unseen < setup.days - 1 ? `Keep half unseen, ${res.span.unseen < 10 ? res.span.unseen.toFixed(1) + ' days' : daysText(res.span.unseen)}` : setup.unseen && !(res.span.unseen > 0) ? 'Keep unseen: none, too few bars' : `Keep ${setup.days} days unseen`}</Tick>
       </div>
       {res.numbers.some((n) => span(n)) ? (
         <div className="scroll" style={{ padding: '12px 14px', borderTop: '1px solid var(--ln)', display: 'flex', flexDirection: 'column', gap: 4, flex: '0 1 auto' }}>

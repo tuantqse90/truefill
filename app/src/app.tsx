@@ -67,6 +67,15 @@ function Foot({ venues }: { venues: Venue[] }) {
   const due = useRef<any>(null);
   useEvents((e) => { if (e.kind !== 'data' || due.current) return; due.current = setTimeout(() => { due.current = null; ask(); }, 400); });
   useEffect(() => () => clearTimeout(due.current), []);
+  // #742: the Chart, tests, paper and alerts top their candles up without a 'data' event, so the newest bar is also asked
+  // again each minute while the window is seen, and when it comes back
+  useEffect(() => {
+    const seen = () => { if (document.visibilityState === 'visible') ask(); };
+    const id = window.setInterval(seen, 60_000);
+    document.addEventListener('visibilitychange', seen);
+    window.addEventListener('focus', seen);
+    return () => { window.clearInterval(id); document.removeEventListener('visibilitychange', seen); window.removeEventListener('focus', seen); };
+  }, [ask]);
   const dot = (s: Venue['state']) => (s === 'ok' ? 'var(--up)' : s === 'unknown' ? 'var(--low)' : 'var(--dn)');
   return (
     <footer style={{ height: 26, flex: 'none', display: 'flex', alignItems: 'center', gap: 18, padding: '0 16px', borderTop: '1px solid var(--ln)', fontSize: 11.5, color: 'var(--low)' }}>

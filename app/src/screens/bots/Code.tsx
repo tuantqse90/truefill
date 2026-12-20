@@ -94,7 +94,7 @@ function Trades({ list }: { list: Trade[] }) {
   return (
     <div className="scroll" style={{ flex: 1, fontSize: 12 }}>
       <div style={{ display: 'grid', gridTemplateColumns: CELLS, gap: 7, alignItems: 'center', height: 26, padding: '0 12px', color: 'var(--low)', fontSize: 11.5, position: 'sticky', top: 0, background: 'var(--pan)' }}>
-        <span>Closed</span><span>Side</span><span style={cell()}>Entry</span><span style={cell()}>Exit</span><span style={cell(false)}>Reason</span><span style={cell()}>Profit</span>
+        <span>Closed</span><span>Side</span><span style={cell()}>Entry</span><span style={cell()}>Exit</span><span style={cell(false)}>Why</span><span style={cell()}>Profit</span>
       </div>
       {list.map((t, i) => (
         <div key={i} style={{ display: 'grid', gridTemplateColumns: CELLS, gap: 7, alignItems: 'center', height: 25, padding: '0 12px', borderTop: '1px solid var(--grid)' }}>
