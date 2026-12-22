@@ -1,8 +1,9 @@
 # The Windows app, unsigned: Truefill_<version>_x64-setup.exe (NSIS), Python inside like the Mac app.
 #
 # Run it by hand only (Actions, Windows, Run workflow). Every run installs what it built on the runner and runs the
-# app's --self-check (the starter bot with the app's own Python must give the golden figure), then keeps the installer
-# as the run's artifact. A tag puts nothing on a release: a file on a release says it works, and the Windows app has
+# app's --self-check (the starter bot with the app's own Python must give the golden figure), walks the installed window
+# as a person would (scripts/windows_walk.ts: Set up, Chart, a test and its Report, Data import, Settings, Docs, a
+# screenshot of each), then keeps the installer and the screenshots as the run's artifacts. A tag puts nothing on a release: a file on a release says it works, and the Windows app has
 # not been opened on a Windows machine yet. Once it has, a run with `release` set to a tag (v0.1.3) builds that tag and
 # puts the installer on its release, or in a new DRAFT release when there is none (installed apps never read a draft).
 #
@@ -90,7 +91,18 @@ jobs:
             throw 'not the golden figure (MaCross on the sample: +5066.73 in 118 trades)'
           }
           "setup=$($setup.FullName)" >> $env:GITHUB_OUTPUT
+          "exe=$($exe.FullName)" >> $env:GITHUB_OUTPUT
           "name=$($setup.BaseName)" >> $env:GITHUB_OUTPUT
+
+      - name: Walk the installed window, a screenshot of each screen
+        run: bun scripts/windows_walk.ts "${{ steps.check.outputs.exe }}" "${{ runner.temp }}/walk"
+
+      - uses: actions/upload-artifact@v7
+        if: always() && steps.check.outcome == 'success'
+        with:
+          name: walk-screenshots
+          path: ${{ runner.temp }}/walk
+          if-no-files-found: warn
 
       - uses: actions/upload-artifact@v7
         with:

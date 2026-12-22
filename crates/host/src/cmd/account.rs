@@ -185,7 +185,7 @@ fn vault(h: &Host) -> Vault {
 }
 
 /// Write a file only its owner can read, whole or not at all.
-fn write_private(p: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_private(p: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let tmp = p.with_extension(format!("tmp{}", std::process::id()));
     let mut o = std::fs::OpenOptions::new();

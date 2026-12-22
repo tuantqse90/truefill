@@ -5,7 +5,7 @@ function bars(pack, t0, k = 1000) { const a = dec36(pack), B = []; let p = 0;
 function emaOf(C, n) { const a = 2 / (n + 1), o = new Float64Array(C.length); let e = C[0][4]; for (let i = 0; i < C.length; i++) { e += (C[i][4] - e) * a; o[i] = e; } return o; }
 function backtest(C, R, q, i0 = 300, i1 = C.length) {
   const F = emaOf(C, q.fast), S = emaOf(C, q.slow), X = q.trend ? emaOf(C, q.trend) : null, fee = 0.00028, cap = 10000;
-  let cash = cap, pos = 0, ent = 0, n = 0, t = null, fees = 0, fund = 0, pk = 0, dd = 0; const tr = [], eq = new Float64Array(i1 - i0), dn = new Float64Array(i1 - i0);
+  let cash = cap, pos = 0, ent = 0, n = 0, t = null, fees = 0, fund = 0, pk = cap, dd = 0; const tr = [], eq = new Float64Array(i1 - i0), dn = new Float64Array(i1 - i0);
   const close = (px, i, why) => { const g = pos * n * (px - ent), f = n * px * fee; cash += g - f; fees += f; t.out = px; t.j = i; t.why = why; t.gross = g; t.fee += f; t.net = g - t.fee - t.fund; tr.push(t); t = null; pos = 0; };
   for (let i = i0; i < i1; i++) { const b = C[i], o = b[1]; let sg = 0;
     if (F[i - 1] > S[i - 1] && F[i - 2] <= S[i - 2]) sg = 1; if (F[i - 1] < S[i - 1] && F[i - 2] >= S[i - 2]) sg = -1;

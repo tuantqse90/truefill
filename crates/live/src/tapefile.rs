@@ -232,14 +232,8 @@ impl Reader {
         let blocks = &self.blocks[..n];
         // decode from the last block that begins with a whole book and is not after `from`
         let first = blocks.iter().rposition(|b| b.whole && b.t0 <= from).or_else(|| blocks.iter().position(|b| b.whole)).unwrap_or(0);
-        let (mut all, mut body): (Vec<Event>, Vec<u8>) = (Vec::new(), Vec::new());
-        for b in &blocks[first.min(blocks.len())..] {
-            body.resize(b.len as usize, 0);
-            self.file.seek(SeekFrom::Start(b.at))?;
-            self.file.read_exact(&mut body)?;
-            let raw = if b.packed { unpack(&body)? } else { std::mem::take(&mut body) };
-            all.append(&mut decode(&raw, b.t0).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?);
-        }
+        let mut all: Vec<Event> = Vec::new();
+        for b in &blocks[first.min(blocks.len())..] { all.append(&mut events_of(&mut self.file, b)?); }
         let start = all.iter().rposition(|e| matches!(e, Event::Book { .. }) && e.t() <= from).or_else(|| all.iter().position(|e| matches!(e, Event::Book { .. }))).unwrap_or(all.len());
         let end = all.partition_point(|e| e.t() <= to);
         if start >= end { return Ok(Vec::new()); }
@@ -247,6 +241,21 @@ impl Reader {
         all.drain(..start);
         Ok(all)
     }
+
+    /// Every event of the file, first to last, a block in memory at a time.
+    pub fn each(&mut self, f: &mut dyn FnMut(Event) -> io::Result<()>) -> io::Result<()> {
+        for b in &self.blocks { for e in events_of(&mut self.file, b)? { f(e)?; } }
+        Ok(())
+    }
+}
+
+/// The events of one block.
+fn events_of(file: &mut File, b: &Block) -> io::Result<Vec<Event>> {
+    let mut body = vec![0u8; b.len as usize];
+    file.seek(SeekFrom::Start(b.at))?;
+    file.read_exact(&mut body)?;
+    let raw = if b.packed { unpack(&body)? } else { body };
+    decode(&raw, b.t0).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
 }
 
 #[cfg(test)]

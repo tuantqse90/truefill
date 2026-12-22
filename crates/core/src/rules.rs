@@ -205,8 +205,7 @@ pub struct TradeCfg {
 
 /// A bot made of a signal: enter when the signal turns to a side, with the same money rules as any test.
 pub fn trade(m: Market, sig: &[i8], q: TradeCfg, i0: usize, i1: usize) -> Report {
-    let cfg = Cfg { peak0: Cfg::default().cap, ..Cfg::default() };
-    engine::run(m, cfg, i0, i1, |i, sim| {
+    engine::run(m, Cfg::default(), i0, i1, |i, sim| {
         let s = if i >= 1 { sig[i - 1] } else { 0 };
         let before = if i >= 2 { sig[i - 2] } else { 0 };
         let pos = sim.position();

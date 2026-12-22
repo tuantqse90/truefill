@@ -13,7 +13,7 @@ import { follow, Job, rpc, RpcError } from '../../rpc';
 import { alpha, FONT, P } from '../../theme';
 import { B2, baseOf, Card, Grow, Icon, Named, Panel } from '../../ui';
 import { Meter } from '../data/kit';
-import { BotTrouble, calm, daysText, isFailed, Failed, Num, numText, paramName, Problem, Say, Test, useTheme, writeNumbers } from './common';
+import { BotTrouble, calm, daysText, isFailed, Failed, Num, numText, paramName, Problem, Say, Test, useTheme, writeNumbers, yearlyText } from './common';
 
 const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const DAY = 86_400_000;
@@ -296,7 +296,7 @@ const Report: Screen = ({ params, query }) => {
   );
 
   // ---- the stage: the verdict, the figure, the curve
-  const st = (l: string, v: string) => <div style={{ whiteSpace: 'nowrap' }}><div style={{ color: 'var(--low)', fontSize: 12 }}>{l}</div><div style={{ fontSize: 20, fontWeight: 650, letterSpacing: '-.02em', marginTop: 2 }}>{v}</div></div>;
+  const st = (l: string, v: string, why?: string) => <div title={why} style={{ whiteSpace: 'nowrap' }}><div style={{ color: 'var(--low)', fontSize: 12 }}>{l}</div><div style={{ fontSize: 20, fontWeight: 650, letterSpacing: '-.02em', marginTop: 2 }}>{v}</div></div>;
   const said = (c: Test['checks'][number]) => {
     if (c.key === 'fill') return <A to={botPath(file, 'fill')} style={{ color: 'var(--ink)', textDecoration: 'underline' }}>{c.ok === null || c.value === null ? (c.made ? 'No profit to keep' : 'Not checked') : `Kept ${Math.round(c.value * 100)}%`}</A>;
     if (c.value === null) return 'None kept';
@@ -325,7 +325,7 @@ const Report: Screen = ({ params, query }) => {
           <div style={{ fontSize: `clamp(${big112 * 0.62}px, calc(${big112}px - (1440px - 100vw) * ${(big112 * 0.0019).toFixed(4)}), ${big112}px)`, lineHeight: 0.98, fontWeight: 650, letterSpacing: '-.04em', whiteSpace: 'nowrap', color: tone(r.net) }}>{netText}</div>
         </div>
         <div style={{ flex: 1, display: 'grid', gridTemplateColumns: 'repeat(3,auto)', gap: '16px clamp(14px, calc(14px + (100vw - 1240px) * .04), 22px)', justifyContent: 'center', paddingTop: 22 }}>
-          {st('Return', pct(res.ret, 1))}{st('Worst drop', (r.dd * 100).toFixed(1) + '%')}{st('Sharpe', r.sharpe.toFixed(2))}
+          {st('Return', pct(res.ret, 1))}{st('Worst drop', (r.dd * 100).toFixed(1) + '%')}{res.sharpe_was === undefined ? st('Sharpe', r.sharpe.toFixed(2)) : st(`Sharpe, was ${res.sharpe_was.toFixed(2)}`, r.sharpe.toFixed(2), 'This test was saved before 0.1.4, which counted 24 bars as a day on every timeframe. The figure is worked out again with days of 24 hours.')}
           {st('Trades', r.n.toLocaleString('en-US'))}{st('Won', (r.win * 100).toFixed(0) + '%')}{st('Profit factor', r.pf > 999 ? 'n/a' : r.pf.toFixed(2))}
         </div>
         {verdict}
@@ -335,6 +335,7 @@ const Report: Screen = ({ params, query }) => {
         {res.split < res.i1 ? <span style={{ color: 'var(--tr)', fontWeight: 600 }}>Unseen days</span> : null}
         {res.gone ? <span style={{ color: 'var(--dn)', fontWeight: 600 }}>The whole balance was lost on {dfull(res.gone)}</span> : null}
         {res.larger ? <span style={{ color: 'var(--dn)', fontWeight: 600 }} title="They are filled as asked. A venue would want leverage for them: set Leverage, or ask for 100% or less.">{res.larger.n === 1 ? `1 order of ${res.larger.most}x the balance` : `${res.larger.n} orders larger than the balance, up to ${res.larger.most}x`}</span> : null}
+        {res.yearly?.length ? <span style={{ color: 'var(--dn)', fontWeight: 600 }} title="It is a yearly figure, and before 0.1.4 it was right on 1h candles only. Check the numbers this bot compares it with.">{yearlyText(res.yearly, res.step, res.market)}</span> : null}
         <Grow /><span ref={hov} style={{ whiteSpace: 'pre', color: 'var(--ink)' }} />
       </div>
       <div style={{ flex: 1, minHeight: 0, padding: '0 0 4px 20px' }}><Equity key={res.times[0] + ':' + res.times.length} res={res} onHover={(t) => { if (hov.current) hov.current.textContent = t; }} /></div>

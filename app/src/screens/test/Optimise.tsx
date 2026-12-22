@@ -288,6 +288,7 @@ const Optimise: Screen = ({ params }) => {
               <div>
                 <div style={{ fontSize: 30, fontWeight: 650, letterSpacing: '-.03em', lineHeight: 1.1 }}>{two ? `${res.both} of ${res.cells} made money in both periods` : `${res.cells} tested, no days kept unseen`}</div>
                 <div style={{ display: 'flex', gap: 6, marginTop: 12 }}>{chip('Best in the search', res.best)}{chip('Best on both', res.honest)}</div>
+                {two && res.honest !== null && sel === res.honest ? <div style={{ fontSize: 12.5, color: 'var(--mid)', marginTop: 8 }}>Picked with the unseen days, so for this setting they are no longer unseen</div> : null}
               </div>
               <Grow />
               {two ? <div style={{ pointerEvents: 'auto' }}><Pills list={['Searched', 'Unseen'] as const} value={mode} onChange={setMode} h={38} onBg={mode === 'Unseen' ? 'var(--yel)' : 'var(--ink)'} onFg={mode === 'Unseen' ? '#060708' : 'var(--app)'} label="Which days" /></div> : null}

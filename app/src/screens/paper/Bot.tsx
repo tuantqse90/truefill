@@ -6,11 +6,12 @@ import { botPath } from '../../bot';
 import { Bars, Item, nums, StackOut } from '../../chart/draw';
 import { StackChart } from '../../chart/StackChart';
 import { drawTrades, Trade } from '../../chart/trades';
-import { dtime, fix, money, p2, pct, span, tone } from '../../fmt';
+import { dtime, fix, money, p2, pct, span, tfName, tone } from '../../fmt';
 import { A, go } from '../../router';
 import { rpc } from '../../rpc';
 import { FONT, P } from '../../theme';
 import { B2, baseOf, Card, Coin, Confirm, Icon, Named, Note, Panel } from '../../ui';
+import Publish from './Publish';
 import { BotRow, fillName, FillRow, HandOff, marketName, OfflineBar, Offline, px, stateName, TradeRow, usePaper } from './parts';
 
 type Spread = { rank: number; lo: number; hi: number; bins: number[]; me: number; n: number; bars: number; days: number };
@@ -124,6 +125,7 @@ function Versus({ b, v }: { b: BotRow; v: Answer['versus'] }) {
 export default function Bot({ params }: { params: Record<string, string> }) {
   const id = params.id;
   const { data, error, reload } = usePaper<Answer>('paper.get', { id, live: true });
+  const [pub, setPub] = useState(false);
   const [tab, setTab] = useState(0), [ask, setAsk] = useState<'stop' | 'delete' | 'close' | null>(null), [busy, setBusy] = useState(''), [fail, setFail] = useState<string | null>(null);
   const bars = data?.bars || null;
   const d: Bars | null = useMemo(() => (bars && bars.n ? { n: bars.n, t: bars.t, o: nums(bars.o), h: nums(bars.h), l: nums(bars.l), c: nums(bars.c) } : null), [bars]);
@@ -150,6 +152,7 @@ export default function Bot({ params }: { params: Record<string, string> }) {
       </span>
       <span style={{ flex: 1 }} />
       <B2 kind="ghost" icon="code" to={botPath(b.file, 'code')} title="The file as it is now. This paper bot runs the copy saved when it started.">Code</B2>
+      <B2 kind="ghost" icon="up" onClick={() => setPub(true)} title="Its own page on getchord.xyz: the code and its paper trades from now on, for anyone to read">Publish</B2>
       {alive ? <>
         {b.paused ? <B2 icon="play" disabled={!!busy || b.stopping} onClick={() => void act('resume', 'paper.resume')} title="It is shown bars again from the next one">Resume</B2>
           : <B2 icon="pause" disabled={!!busy || b.stopping} onClick={() => void act('pause', 'paper.pause')} title="It is shown no new bar. What it holds keeps its stop and take.">Pause</B2>}
@@ -231,6 +234,7 @@ export default function Bot({ params }: { params: Record<string, string> }) {
           <Panel tabs={tabs} tab={tabs[tab]} onTab={(t) => setTab(tabs.indexOf(t))} style={R}><div className="scroll" style={{ flex: 1, display: 'flex', flexDirection: 'column' }}>{list}</div></Panel>
         </div>
       </main>
+      {pub ? <Publish id={id} market={`${baseOf(b.market.symbol)} ${tfName(b.market.tf)}`} onClose={() => setPub(false)} /> : null}
       {ask === 'stop' ? (
         <Confirm title={b.stopping ? `Stop ${b.name} without the bars it missed?` : `Stop ${b.name}?`} yes={b.stopping ? 'Stop now' : 'Stop bot'} onNo={() => setAsk(null)} onYes={async () => { setAsk(null); await act('stop', 'paper.stop'); }}>{b.behind && !b.stopping ? `It takes in the bars it missed since ${b.last_bar ? dtime(b.last_bar + b.step) + ' UTC' : 'it started'} first.` : o ? 'It closes its position at the last close and takes no more bars in.' : 'It takes no more bars in.'} You can start it again.</Confirm>
       ) : ask === 'close' ? (

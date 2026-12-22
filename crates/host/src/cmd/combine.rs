@@ -57,15 +57,16 @@ impl Ctx {
         let i1 = super::test::closed(&d, step);
         if i1 < 60 { return Err(failed(format!("{} {} has too few bars to test rules on. Download more history.", key.symbol, key.tf))); }
         let set = super::app::settings(h);
-        // the same range, deposit, fee and unseen days as a bot's test, so a rule bot tests to the figure shown here
+        // the same range, deposit, fee, leverage and unseen days as a bot's test, so a rule bot tests to the figure shown here
         let i0 = WARM.min(i1 - 2);
         let days = set["unseen_days"].as_f64().unwrap_or(100.0).max(0.0);
         let unseen = ((days * 86_400_000.0) / step as f64).round() as usize;
         let split = if unseen == 0 || i1 - i0 < 40 { i1 } else { i1 - unseen.min((i1 - i0) / 2) };
         let cap = set["cash"].as_f64().unwrap_or(10_000.0);
         let fee = set["fees"][&key.venue].as_f64().unwrap_or(0.00028);
+        let lev = super::test::lev_of(&Value::Null, &set)?;
         let fund = d.x.get("f").cloned().unwrap_or_else(|| vec![0.0; d.n]);
-        Ok(Ctx { key, d, fund, cfg: Cfg { cap, fee, peak0: cap, ..Cfg::default() }, i0, i1, split, step })
+        Ok(Ctx { key, d, fund, cfg: Cfg { cap, fee, lev, ..Cfg::default() }, i0, i1, split, step })
     }
     fn open(h: &Host, a: &Value) -> Result<Ctx, Fail> {
         let (key, d) = h.market(a)?;
@@ -83,7 +84,7 @@ impl Ctx {
     fn days(&self, bars: usize) -> f64 { bars as f64 * self.step as f64 / 86_400_000.0 }
     /// What decides every figure here: the bars, the money rules, the split.
     fn stamp(&self) -> String {
-        format!("{}:{}:{}:{}:{}:{}:{}:{}", self.key.id(), self.d.n, self.i1, self.d.t.last().copied().unwrap_or(0), self.d.c.last().copied().unwrap_or(0.0), self.cfg.cap, self.cfg.fee, self.split)
+        format!("{}:{}:{}:{}:{}:{}:{}:{}:{}", self.key.id(), self.d.n, self.i1, self.d.t.last().copied().unwrap_or(0), self.d.c.last().copied().unwrap_or(0.0), self.cfg.cap, self.cfg.fee, self.cfg.lev, self.split)
     }
     fn frame(&self) -> Value {
         json!({ "market": self.key, "n": self.d.n, "i0": self.i0, "i1": self.i1, "split": self.split, "cap": self.cfg.cap, "step": self.step,
@@ -408,7 +409,9 @@ fn pair_sig(v: &[Vec<i8>], i: usize, j: usize, n: usize) -> Vec<i8> {
 }
 
 /// The 16 x 16 table: every pair traded together (the diagonal is one rule alone). A cell is
-/// `[i, j, net, trades, unseen net, unseen trades, percent of bars they say the same]`.
+/// `[i, j, net, trades, unseen net, unseen trades, percent of bars they say the same]`. `best` picks each rule's
+/// partners on the searched stretch alone: picked on the whole range they had seen the unseen days, and earned $1,071
+/// there on average where an honest pick earns $401 (the sample, #846).
 fn pairs(h: &Host, a: &Value) -> Res {
     let c = Ctx::open(h, a)?;
     kept(h, format!("pairs:{}", c.key.id()), c.stamp(), || {
@@ -417,7 +420,8 @@ fn pairs(h: &Host, a: &Value) -> Res {
         let n = k.len();
         let unseen = c.split < c.i1 && c.split > c.i0;
         let mut cells = Vec::new();
-        let mut net = vec![vec![0.0f64; n]; n];
+        // what each pair earned where a choice may look
+        let mut seen = vec![vec![0.0f64; n]; n];
         // the largest result of the table, either way: what the deepest colour stands for
         let (mut top, mut top_u) = (0.0f64, 0.0f64);
         for i in 0..n {
@@ -426,13 +430,14 @@ fn pairs(h: &Host, a: &Value) -> Res {
                 let all = c.trade(&s, c.i0, c.i1);
                 top = top.max(all.net.abs());
                 let (un, unn) = if unseen { let u = c.trade(&s, c.split, c.i1); top_u = top_u.max(u.net.abs()); (json!(u.net), json!(u.n)) } else { (Value::Null, Value::Null) };
-                net[i][j] = all.net;
-                net[j][i] = all.net;
+                let s = if unseen { c.trade(&s, c.i0, c.split).net } else { all.net };
+                seen[i][j] = s;
+                seen[j][i] = s;
                 cells.push(json!([i, j, all.net, all.n, un, unn, rules::same(&v[i], &v[j]) * 100.0]));
             }
         }
-        // for each rule, the five partners it does best with
-        let best: Vec<Vec<usize>> = (0..n).map(|i| { let mut o: Vec<usize> = (0..n).filter(|j| *j != i).collect(); o.sort_by(|x, y| net[i][*y].total_cmp(&net[i][*x])); o.truncate(5); o }).collect();
+        // for each rule, the five partners it did best with before the unseen days
+        let best: Vec<Vec<usize>> = (0..n).map(|i| { let mut o: Vec<usize> = (0..n).filter(|j| *j != i).collect(); o.sort_by(|x, y| seen[i][*y].total_cmp(&seen[i][*x])); o.truncate(5); o }).collect();
         let mut o = c.frame();
         o["rules"] = json!(k.iter().map(|r| { let mut s = spec(r, true); s["name"] = json!(part(r)); s }).collect::<Vec<_>>());
         o["cells"] = json!(cells);

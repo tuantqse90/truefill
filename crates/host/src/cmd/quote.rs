@@ -96,6 +96,10 @@ pub struct Run {
     #[serde(default)]
     pub why: Option<String>,
     pub answer: Quoted,
+    /// The Truefill that made it. A Kuru run made before 0.1.4 was priced on a book that already showed the next
+    /// change at each minute mark (#846); a run saved before 0.1.4 has none.
+    #[serde(default)]
+    pub made_by: Option<String>,
 }
 
 /// A maker bot of a run: its file (a bare name in the bots folder), its class, what it says it does, and the values
@@ -371,7 +375,7 @@ fn test(h: &Arc<Host>, a: &Value) -> Res {
             }
         };
         if job.cancelled() { return Err(Fail::new("cancelled", "stopped")); }
-        let run = Run { id: id2, kind: "test".into(), market: m, cfg, fee_from, bot, printed, error: None, t: now_ms(), on: false, stopped: None, line: None, why: None, answer };
+        let run = Run { id: id2, kind: "test".into(), market: m, cfg, fee_from, bot, printed, error: None, t: now_ms(), on: false, stopped: None, line: None, why: None, answer, made_by: Some(super::update::VERSION.into()) };
         // a stretch with no book that could be quoted on says nothing: it is shown, not kept
         if run.answer.covered_ms > 0 {
             save(h, &run)?;
@@ -416,7 +420,7 @@ fn start(h: &Arc<Host>, a: &Value) -> Res {
     // first whole book, as a recording started now does)
     let f = live::feed(h, &m)?;
     let tap = f.tap();
-    let run = Run { id, kind: "live".into(), market: m, cfg, fee_from, bot, printed: String::new(), error: None, t: now_ms(), on: true, stopped: None, line: Some("connecting".into()), why: None, answer: Quoted::default() };
+    let run = Run { id, kind: "live".into(), market: m, cfg, fee_from, bot, printed: String::new(), error: None, t: now_ms(), on: true, stopped: None, line: Some("connecting".into()), why: None, answer: Quoted::default(), made_by: Some(super::update::VERSION.into()) };
     save(h, &run)?;
     go(h, run.clone(), Some((f, tap)));
     Ok(json!(run))
@@ -689,6 +693,15 @@ mod tests {
         let got = call(&h, "get", &json!({ "id": id })).unwrap();
         assert_eq!(got["answer"], r["answer"]);
         assert_eq!(call(&h, "list", &json!({})).unwrap()["list"][0]["id"], id);
+        // the Truefill that made it is kept; a run saved before 0.1.4 has none and still opens whole (#879)
+        assert_eq!(got["made_by"], super::super::update::VERSION);
+        let mut old: Value = serde_json::from_slice(&std::fs::read(root.join(format!("quotes/{id}.json"))).unwrap()).unwrap();
+        assert!(old.as_object_mut().unwrap().remove("made_by").is_some());
+        old["id"] = json!("old1");
+        std::fs::write(root.join("quotes/old1.json"), serde_json::to_vec(&old).unwrap()).unwrap();
+        let back = call(&h, "get", &json!({ "id": "old1" })).unwrap();
+        assert!(back["made_by"].is_null(), "{back}");
+        assert_eq!(back["answer"], r["answer"]);
         // a fee set by hand says so
         let job = call(&h, "test", &json!({ "market": m, "rule": rule, "maker_fee": -0.0001 })).unwrap();
         let jid = job["job"].as_str().unwrap().to_string();

@@ -1,6 +1,6 @@
 [package]
 name = "truefill-host"
-version = "0.1.3"
+version = "0.1.4"
 edition.workspace = true
 rust-version.workspace = true
 license = "Apache-2.0"
@@ -20,4 +20,6 @@ serde_json = { workspace = true }
 flate2 = "1"
 getrandom = "0.3"
 sha2 = "0.11"
+# The secret rules a bot is checked against before it is published (cmd/secrets.rs). Already in the build.
+regex = "1"
 keyring = { version = "3", default-features = false, features = ["apple-native", "windows-native"] }

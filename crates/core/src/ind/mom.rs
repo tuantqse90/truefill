@@ -144,9 +144,10 @@ pub fn register(r: &mut Registry) {
         let mut o = nul(d.n);
         let (mut v, mut f) = (0.0_f64, 0.0_f64);
         for i in beg(&a)..d.n {
-            // where the middle price sits in its range, smoothed and kept inside (-1, 1), then stretched by atanh
-            let w = max(a[i] - b[i], 0.001);
-            v = 0.66 * ((m[i] - b[i]) / w - 0.5) + 0.67 * v;
+            // where the middle price sits in its range, smoothed and kept inside (-1, 1), then stretched by atanh. No range
+            // at all is the middle; a smallest range in dollars would leave a coin of $0.0001 at the bottom for good (#846)
+            let w = a[i] - b[i];
+            v = 0.66 * (if w > 0.0 { (m[i] - b[i]) / w - 0.5 } else { 0.0 }) + 0.67 * v;
             if v > 0.99 { v = 0.999; }
             if v < -0.99 { v = -0.999; }
             f = 0.5 * (((1.0 + v) / (1.0 - v)).ln() + f);

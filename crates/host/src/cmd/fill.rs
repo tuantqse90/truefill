@@ -269,6 +269,8 @@ fn start(h: &Arc<Host>, a: &Value) -> Res {
             "from": first, "to": last, "trades": trades.len(), "inside": inside.len(), "covered": rows.len(), "skipped": skips.len(),
             "candles": candles, "true_net": true_net, "kept": kept, "delay": delay, "stop": stop, "book": book,
             "rows": rows, "skips": skips, "days": days,
+            // the Truefill that made it: a Kuru result made before 0.1.4 used a book that showed the next change (#846)
+            "made_by": super::update::VERSION,
         });
         // a check that priced nothing says nothing about the bot: it is shown, not kept
         if !rows.is_empty() {

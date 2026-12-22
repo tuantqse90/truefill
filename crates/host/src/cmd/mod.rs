@@ -17,7 +17,9 @@ pub mod ind;
 pub mod live;
 pub mod market;
 pub mod paper;
+pub mod publish;
 pub mod quote;
+pub mod secrets;
 pub mod tell;
 pub mod test;
 pub mod update;
@@ -32,6 +34,7 @@ pub fn route(h: &Arc<Host>, cmd: &str, a: &Value) -> Res {
         "bots" => bots::call(h, verb, a),
         "test" => test::call(h, verb, a),
         "paper" => paper::call(h, verb, a),
+        "publish" => publish::call(h, verb, a),
         "fill" => fill::call(h, verb, a),
         "live" => live::call(h, verb, a),
         "quote" => quote::call(h, verb, a),

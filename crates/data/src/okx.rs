@@ -40,6 +40,8 @@ use crate::net::{busiest_first, fig, int, json_of, lock, now_ms, num, patient, q
 use crate::{ceil_to, floor_to, hyperliquid::filed_under, step_ms, Bar, Error, Market, Venue, DAY, HOUR, MINUTE};
 
 mod book;
+#[cfg(test)]
+mod made;
 pub use book::{BookDay, BookGot, BookProgress};
 
 const BASE: &str = "https://www.okx.com";
@@ -619,15 +621,17 @@ mod tests {
 
     #[test]
     fn a_month_of_funding_from_the_venue_file() {
-        // the file as the venue serves it (1,254 bytes): SOL, November 2026
-        let zip = include_bytes!("../tests/fixtures/okx_SOL-USDT-SWAP_fundingrates_2026-11.zip");
-        let csv = unzip(zip).unwrap();
+        // a made-up month in the form of the venue's file (okx/made.rs)
+        let zip = made::zip("MADE-USDT-SWAP-fundingrates-2026-11.csv", made::funding_csv().as_bytes());
+        let csv = unzip(&zip).unwrap();
+        assert_eq!(csv, made::funding_csv().as_bytes());
         assert!(csv.starts_with(b"instrument_name,funding_rate,funding_time"));
-        let rows = parse_file(&csv, "SOL-USDT-SWAP").unwrap();
+        let rows = parse_file(&csv, made::SYMBOL).unwrap();
         assert_eq!(rows.len(), 90, "three settlements a day for 30 days");
         // the month starts at 16:00 UTC of 31 Oct and ends before 16:00 UTC of 30 Nov
         assert_eq!((rows[0].0, rows[89].0), (1_793_462_400_000, 1_796_025_600_000));
-        assert!((rows[0].1 - 0.01).abs() < 1e-15 && (rows[1].1 - 0.00584236354066).abs() < 1e-15);
+        assert!((rows[0].1 - 0.01).abs() < 1e-15 && (rows[1].1 - 0.00123456789012).abs() < 1e-15);
+        assert!(rows.iter().any(|r| r.1 < 0.0));
         assert!(rows.windows(2).all(|w| w[1].0 - w[0].0 == 8 * HOUR));
         // another market's rows are left out, a file without the columns is refused, and so is a broken zip
         assert!(parse_file(&csv, "ETH-USDT-SWAP").unwrap().is_empty());

@@ -33,7 +33,7 @@ use crate::{ceil_to, floor_to, step_ms, Bar, Error, Market, Venue, DAY, HOUR};
 
 mod chain;
 
-pub use chain::Replay;
+pub use chain::{Replay, Taker};
 
 const RPC: &str = "https://rpc.monad.xyz";
 const API: &str = "https://api.mainnet.kuru.io/api/v1/markets";

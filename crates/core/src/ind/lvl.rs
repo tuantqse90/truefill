@@ -79,7 +79,7 @@ fn orng_f(d: &Data, n: usize) -> (Vec<FBox>, S, S) {
 fn sess_f(d: &Data) -> Vec<FBox> {
     const S3: [(i64, i64, &str, &str); 3] = [(0, 8, "t", "Asia"), (8, 14, "v", "Europe"), (14, 21, "y", "US")];
     let mut b: Vec<FBox> = Vec::new();
-    if d.n > 1 && d.t[1] - d.t[0] > 7_200_000 { return b; }
+    if d.step_ms() > 7_200_000 { return b; }
     // the last bar of the box being built, None between sessions
     let mut cur: Option<usize> = None;
     for i in 0..d.n {

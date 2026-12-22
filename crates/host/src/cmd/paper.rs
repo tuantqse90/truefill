@@ -24,6 +24,8 @@ const MOST: usize = 50;
 pub fn call(h: &Arc<Host>, verb: &str, a: &Value) -> Res {
     // the loop starts with the first question when the app's owner has not started it
     run::resume(h);
+    // a bot published from here sends its paper trades from a thread of its own (`publish.rs`)
+    super::publish::wake(h);
     match verb {
         "plan" => plan(h, a),
         "start" => start(h, a),
@@ -190,7 +192,7 @@ fn share(v: &Value) -> Option<f64> { v.as_f64().filter(|x| *x > 0.0 && *x < 1.0)
 
 /// The open position, valued at the venue's price when one was heard since the last close, else at the last close.
 /// Its profit is after the entry fee and the funding paid so far (the exit fee is paid when it closes).
-fn position(b: &Bot, st: &Paper) -> Option<Value> {
+pub(crate) fn position(b: &Bot, st: &Paper) -> Option<Value> {
     let t = b.open()?;
     let (side, q, entry, last) = (t["side"].as_i64()? as f64, f(t, "q"), f(t, "inp"), f(t, "out"));
     let last_t = b.last_bar().map(|x| x + b.step()).unwrap_or(0);

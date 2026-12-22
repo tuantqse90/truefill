@@ -23,6 +23,11 @@ use crate::ctx::{bad, failed, flag, int_or, missing, now_ms, num_or, safe_name, 
 static WRITES: Mutex<()> = Mutex::new(());
 
 const DAY: f64 = 86_400_000.0;
+/// The way a saved test's figures were worked out. 2 (0.1.4): a day of the Sharpe ratio is 24 hours, no longer 24 bars.
+/// A test saved before has none.
+const REV: u64 = 2;
+/// Volatilities that say they are yearly, and were so on 1h candles only before `REV` 2.
+const YEARLY: [&str; 4] = ["hist_vol", "parkinson", "garman_klass", "yang_zhang"];
 
 pub fn call(h: &Arc<Host>, verb: &str, a: &Value) -> Res {
     match verb {
@@ -104,7 +109,7 @@ pub fn lev_of(a: &Value, set: &Value) -> Result<f64, Fail> {
 
 /// Milliseconds one bar lasts.
 pub fn step_of(key: &Key, d: &Data) -> i64 {
-    truefill_data::step_ms(&key.tf).unwrap_or_else(|| d.t.get(1).copied().unwrap_or(3_600_000) - d.t.first().copied().unwrap_or(0)).max(1)
+    truefill_data::step_ms(&key.tf).unwrap_or_else(|| match d.step_ms() { 0 => 3_600_000, s => s })
 }
 
 /// How many bars have closed. One that has not is not history yet (a download may have stored it half made): no test
@@ -211,7 +216,11 @@ pub fn run(h: &Arc<Host>, (s, d): &(Setup, Arc<Data>), limit: Duration, cancel: 
     let days = |a: usize, b: usize| b.saturating_sub(a) as f64 * step as f64 / DAY;
 
     let about = match bot.copy()? { Some(p) => super::bots::describe_at(h, &p), None => super::bots::describe(h, &s.file).unwrap_or(Value::Null) };
+    // the first test since those four are yearly on every timeframe: a bot that compares one with a number reads another
+    let before = step != 3_600_000 && index(h).iter().find(|t| t["file"] == s.file && t["market"] == json!(s.key)).is_some_and(|t| t["rev"].is_null());
+    let yearly: Vec<&str> = if before { YEARLY.into_iter().filter(|n| reads(&bot.code, n)).collect() } else { vec![] };
     let mut out = json!({
+        "rev": REV, "yearly": yearly,
         "bot": { "file": s.file, "name": r["bot"] }, "market": s.key, "params": r["params"], "numbers": numbers(about, &r["bot"], Some(&r["params"])), "cap": s.cap, "fee": s.fee,
         "lev": s.lev, "funding": s.funding,
         "i0": s.i0, "i1": s.i1, "split": s.split, "t0": d.t[s.i0], "t1": d.t[s.i1 - 1], "t_split": d.t.get(s.split).copied(), "step": step,
@@ -252,6 +261,12 @@ fn larger(trades: &[Value], cap: f64, lev: f64) -> (Value, Value) {
         if t["why"] == "Liquidated" { gone = t["t_out"].clone(); }
     }
     (if n > 0 { json!({ "n": n, "most": (most * 100.0).round() / 100.0 }) } else { Value::Null }, gone)
+}
+
+/// Whether a bot's code, or a helper file it imports, names this function.
+fn reads(code: &Code, name: &str) -> bool {
+    std::iter::once(&code.own).chain(code.beside.iter().map(|b| &b.1))
+        .any(|c| String::from_utf8_lossy(c).split(|x: char| !(x.is_alphanumeric() || x == '_')).any(|w| w == name))
 }
 
 /// Whether a line of the list of saved tests has the figures of this one.
@@ -398,7 +413,21 @@ fn optimise(h: &Arc<Host>, a: &Value) -> Res {
 
 fn saved(h: &Host, id: &Value) -> Res {
     let id = safe_name(id.as_str().ok_or_else(|| bad("say which test"))?, "")?;
-    h.read::<Value>(&format!("tests/{id}.json")).ok_or_else(|| missing("that test is gone"))
+    h.read::<Value>(&format!("tests/{id}.json")).map(again).ok_or_else(|| missing("that test is gone"))
+}
+
+/// A test saved before `REV` 2 has the Sharpe ratio of a day of 24 bars: right on 1h, five times too large on 1d. It is
+/// worked out again from the account it saved, and `sharpe_was` keeps the old one so the screen can say so. The file
+/// stays as it is.
+fn again(mut t: Value) -> Value {
+    if !t["rev"].is_null() { return t; }
+    let eq: Vec<f64> = t["all"]["eq"].as_array().map(|a| a.iter().filter_map(|x| x.as_f64()).collect()).unwrap_or_default();
+    let at: Vec<i64> = t["times"].as_array().map(|a| a.iter().filter_map(|x| x.as_i64()).collect()).unwrap_or_default();
+    let Some(was) = t["all"]["sharpe"].as_f64() else { return t };
+    if eq.len() < 2 || eq.len() != at.len() { return t; }
+    let now = truefill_core::engine::sharpe(&eq, &at);
+    if (now - was).abs() >= 0.005 { t["all"]["sharpe"] = json!(now); t["sharpe_was"] = json!(was); }
+    t
 }
 
 /// What Replay plays: one test (`test` = a saved one's id, else the bot as its file is now, run once), the bars it
@@ -567,14 +596,19 @@ pub fn gone(h: &Host, file: &str) -> Result<(), Fail> {
 }
 
 // ---- the list of saved tests: one small file, newest first
-fn index(h: &Host) -> Vec<Value> { h.read::<Vec<Value>>("tests/index.json").unwrap_or_default() }
+fn index(h: &Host) -> Vec<Value> {
+    let mut v = h.read::<Vec<Value>>("tests/index.json").unwrap_or_default();
+    // lines written before 0.1.4 hold a Sharpe ratio that was right on 1h only; no screen reads it there
+    for t in v.iter_mut() { if let Some(o) = t.as_object_mut() { o.remove("sharpe"); } }
+    v
+}
 
 fn index_add(h: &Host, t: &Value) -> Result<(), Fail> {
     let mut v: Vec<Value> = index(h).into_iter().filter(|x| x["id"] != t["id"]).collect();
     // which of the numbers are shares, so a list can write 0.02 as 2%
     let percent: Vec<&Value> = t["numbers"].as_array().map(|n| n.iter().filter(|p| p["percent"] == true).map(|p| &p["name"]).collect()).unwrap_or_default();
     v.insert(0, json!({ "id": t["id"], "t": t["t"], "file": t["bot"]["file"], "name": t["bot"]["name"], "market": t["market"], "params": t["params"], "net": t["all"]["net"], "n": t["all"]["n"],
-        "dd": t["all"]["dd"], "sharpe": t["all"]["sharpe"], "win": t["all"]["win"], "unseen": t["unseen"]["net"], "days": t["days"], "score": t["score"], "of": t["of"],
+        "dd": t["all"]["dd"], "win": t["all"]["win"], "unseen": t["unseen"]["net"], "rev": t["rev"], "days": t["days"], "score": t["score"], "of": t["of"],
         "sig": t["sig"], "t0": t["t0"], "t1": t["t1"], "cap": t["cap"], "percent": percent }));
     // keep the newest 500; older result files go with their lines
     for old in v.drain(500.min(v.len())..).collect::<Vec<_>>() { if let Some(id) = old["id"].as_str() { let _ = std::fs::remove_file(h.path(&format!("tests/{id}.json"))); } }

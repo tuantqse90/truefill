@@ -493,21 +493,28 @@ mod tests {
     use crate::HOUR;
     use truefill_core::tape::Book;
 
-    const TAR: &[u8] = include_bytes!("../../tests/fixtures/okx_SOL-USDT-SWAP_book_2026-12-09_first_seconds.tar.gz");
-    const TRADES: &[u8] = include_bytes!("../../tests/fixtures/okx_SOL-USDT-SWAP_trades_2026-12-09_first_seconds.csv");
-    /// 9 Dec 2026 00:00 UTC.
-    const DAY0: i64 = 1_796_774_400_000;
+    use super::super::made::{self, DAY0};
+
+    /// Eight seconds of a made-up market in the venue's form (`made.rs`): the day's file, and its trades.
+    fn files() -> &'static (Vec<u8>, String) {
+        static FILES: std::sync::OnceLock<(Vec<u8>, String)> = std::sync::OnceLock::new();
+        FILES.get_or_init(|| {
+            let (book, trades) = made::book_and_trades();
+            (made::gz(&made::tar("MADE-USDT-SWAP-L2orderbook-400lv-2026-12-09.data", book.as_bytes())), trades)
+        })
+    }
+    fn tar() -> &'static [u8] { &files().0 }
 
     fn prints() -> Vec<Print> {
         let mut out = Vec::new();
-        read_prints(TRADES, DAY0, DAY0 + DAY, 1.0, &mut out).unwrap();
+        read_prints(files().1.as_bytes(), DAY0, DAY0 + DAY, 1.0, &mut out).unwrap();
         out
     }
 
-    /// The fixture's lines, unpacked.
+    /// The file's lines, unpacked.
     fn lines() -> Vec<Vec<u8>> {
         let mut text = Vec::new();
-        tar_first(flate2::read::MultiGzDecoder::new(TAR)).unwrap().read_to_end(&mut text).unwrap();
+        tar_first(flate2::read::MultiGzDecoder::new(tar())).unwrap().read_to_end(&mut text).unwrap();
         text.split(|b| *b == b'\n').filter(|l| !l.is_empty()).map(|l| l.to_vec()).collect()
     }
 
@@ -535,7 +542,7 @@ mod tests {
 
     fn day(steps: (i64, i64)) -> (Vec<Event>, BookGot) {
         let mut ev = Vec::new();
-        let got = read_day(TAR, prints(), 1.0, steps, &mut |e| { ev.push(e); Ok(()) }, &mut |_, _| {}, &AtomicBool::new(false)).unwrap();
+        let got = read_day(tar(), prints(), 1.0, steps, &mut |e| { ev.push(e); Ok(()) }, &mut |_, _| {}, &AtomicBool::new(false)).unwrap();
         (ev, got)
     }
 
@@ -555,11 +562,15 @@ mod tests {
         let lines = lines();
         assert!(lines.len() > 400, "{}", lines.len());
         let (ev, got) = day((STEP, WHOLE_EVERY));
-        // it begins with the whole book of midnight: 400 levels a side, three milliseconds in
+        // the file begins with 400 levels a side, three milliseconds after midnight
+        let (first_bids, first_asks) = plain(&lines, DAY0 + 3);
+        assert_eq!((first_bids.len(), first_asks.len()), (400, 400));
+        // the recording begins with the whole book of its first moment: levels that left in that moment are not in it
         let Event::Book { t, bids, asks } = &ev[0] else { panic!("the first event is not a book") };
         // the snapshot is 3 ms after midnight; the moment it opens is stamped with its last line, inside 100 ms
         assert!(*t >= DAY0 + 3 && *t < DAY0 + 100, "{t}");
-        assert_eq!((bids.len(), asks.len()), (400, 400));
+        let (then_bids, then_asks) = plain(&lines, *t);
+        assert_eq!((bids, asks), (&then_bids, &then_asks));
         assert!(bids[0].0 > bids[1].0 && asks[0].0 < asks[1].0 && bids[0].0 < asks[0].0);
         assert_eq!((got.from, got.events, got.cancelled), (*t, ev.len() as u64, false));
         // times never go back
@@ -578,7 +589,7 @@ mod tests {
             }
         }
         // the file's lines come every 10 or 20 ms: far fewer moments than lines, one every 100 ms
-assert!(moments * 3 < lines.len() && moments > 30, "{moments} moments of {} lines", lines.len());
+        assert!(moments * 3 < lines.len() && moments > 30, "{moments} moments of {} lines", lines.len());
         // a level that changed and came back inside one moment is not written at all
         let levels = ev.iter().filter(|e| matches!(e, Event::Level { .. })).count();
         let written: usize = lines.iter().skip(1).map(|l| { let v: Value = serde_json::from_slice(l).unwrap(); v["asks"].as_array().unwrap().len() + v["bids"].as_array().unwrap().len() }).sum();
@@ -629,7 +640,7 @@ assert!(moments * 3 < lines.len() && moments > 30, "{moments} moments of {} line
         }
         // a contract of 0.01 coins: every size is a hundredth
         let mut small = Vec::new();
-        read_day(TAR, Vec::new(), 0.01, (STEP, WHOLE_EVERY), &mut |e| { small.push(e); Ok(()) }, &mut |_, _| {}, &AtomicBool::new(false)).unwrap();
+        read_day(tar(), Vec::new(), 0.01, (STEP, WHOLE_EVERY), &mut |e| { small.push(e); Ok(()) }, &mut |_, _| {}, &AtomicBool::new(false)).unwrap();
         let (one, _) = day((STEP, WHOLE_EVERY));
         let (Event::Book { bids: a, .. }, Event::Book { bids: b, .. }) = (&one[0], &small[0]) else { panic!() };
         assert!((a[0].1 * 0.01 - b[0].1).abs() < 1e-12 && a[0].0 == b[0].0);
@@ -638,13 +649,13 @@ assert!(moments * 3 < lines.len() && moments > 30, "{moments} moments of {} line
     #[test]
     fn a_file_that_is_cut_or_stopped_says_so() {
         // the connection breaks in the middle: not a day, and not "the venue's file is wrong"
-        let cut = read_day(&TAR[..TAR.len() / 2], Vec::new(), 1.0, (STEP, WHOLE_EVERY), &mut |_| Ok(()), &mut |_, _| {}, &AtomicBool::new(false));
+        let cut = read_day(&tar()[..tar().len() / 2], Vec::new(), 1.0, (STEP, WHOLE_EVERY), &mut |_| Ok(()), &mut |_, _| {}, &AtomicBool::new(false));
         assert!(matches!(cut, Err(Error::Offline(_))), "{cut:?}");
         // not an archive at all
         let junk = read_day(&b"hello"[..], Vec::new(), 1.0, (STEP, WHOLE_EVERY), &mut |_| Ok(()), &mut |_, _| {}, &AtomicBool::new(false));
         assert!(matches!(junk, Err(Error::Shape(_)) | Err(Error::Offline(_))), "{junk:?}");
         // the disk is full: the failure is the disk's
-        let full = read_day(TAR, Vec::new(), 1.0, (STEP, WHOLE_EVERY), &mut |_| Err(std::io::Error::other("no space")), &mut |_, _| {}, &AtomicBool::new(false));
+        let full = read_day(tar(), Vec::new(), 1.0, (STEP, WHOLE_EVERY), &mut |_| Err(std::io::Error::other("no space")), &mut |_, _| {}, &AtomicBool::new(false));
         assert!(matches!(full, Err(Error::Io(_))), "{full:?}");
     }
 

@@ -129,3 +129,29 @@ fn hours_mean_hours_on_a_shorter_timeframe() {
     }
     assert!(boxes > 200, "{boxes} edges compared");
 }
+
+/// #846: the four yearly volatilities counted 8,760 bars a year on every timeframe: 79 % on 1h read 362 % on 1d.
+#[test]
+fn a_yearly_volatility_is_yearly_on_every_timeframe() {
+    let d = hourly(24 * 200);
+    let year = |d: &Data, id: &str, bars: f64| figure(d, id, bars, d.n - 1);
+    for id in ["hv", "park", "gk", "yz"] {
+        let (h1, h4, d1) = (year(&d, id, 150.0), year(&longer(&d, 4), id, 150.0), year(&longer(&d, 24), id, 150.0));
+        assert!(h1 > 10.0, "{id}: {h1}");
+        for (tf, x) in [("4h", h4), ("1d", d1)] { assert!((x / h1 - 1.0).abs() < 0.3, "{id}: {h1:.1} % on 1h and {x:.1} % on {tf}"); }
+    }
+}
+
+/// #846: the timeframe was read off the first two bars, so a market with a hole right after its first one was 6h, not 1h.
+#[test]
+fn a_hole_after_the_first_bar_does_not_change_the_timeframe() {
+    let d = hourly(24 * 40);
+    let keep: Vec<usize> = (0..d.n).filter(|i| *i == 0 || *i > 5).collect();
+    let pick = |s: &Vec<f64>| -> Vec<f64> { keep.iter().map(|i| s[*i]).collect() };
+    let mut h = Data::new(keep.iter().map(|i| d.t[*i]).collect(), pick(&d.o), pick(&d.h), pick(&d.l), pick(&d.c), pick(&d.v));
+    for key in ["f", "f2", "oi", "buy", "sell", "pr"] { h = h.with(key, pick(&d.x[key])); }
+    assert_eq!((h.step_ms(), h.bars_in(24)), (H, 24));
+    for (id, hours) in [("fcum", 168.0), ("fyr", 24.0), ("oic", 24.0), ("taker", 12.0), ("prem", 4.0)] {
+        assert!(near(figure(&d, id, hours, d.n - 1), figure(&h, id, hours, h.n - 1)), "{id}");
+    }
+}

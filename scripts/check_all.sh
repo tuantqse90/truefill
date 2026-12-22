@@ -62,6 +62,7 @@ step "Rust: host (commands, paper, self-check)" cargo test -p truefill-host
 step "Python: the library against the design" "$PY" python/tests/test_golden.py
 step "Python: the library describes itself" "$PY" python/tests/test_api.py
 step "Python: a bot or a helper file of any name" "$PY" python/tests/test_names.py
+step "Python: every figure worked out twice" "$PY" python/tests/test_second.py
 step "python/DOCS.md is the library's page" docs_current
 step "screens type-check" screens_types
 if [ "$NETWORK" = 1 ]; then

@@ -17,9 +17,18 @@
 //! are not fetched again, and a market's candles are only brought up to now. The days must be among the last 28
 //! (`live.past`). `book` prices one order at one moment (`fill.click`, the book view's click) and prints the book
 //! around it; `moments` prices the same order, a buy and a sell, at four moments of every bar of the days.
+//!
+//! `real` sets true fill against orders that really happened (`docs/real-orders.md`). A Kuru order is a transaction
+//! hash: what it filled is read from its receipt, the market's book from the chain up to the block before it, and
+//! the same order is priced on that book. It needs no folder and no Python.
+//!
+//! ```text
+//! cargo run --release -p truefill-host --example proof -- real --orders orders.txt --out real.json
+//! ```
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -38,11 +47,13 @@ fn main() {
         Some("table") => table(&args[1..]),
         Some("book") => book(&args[1..]),
         Some("moments") => moments(&args[1..]),
+        Some("real") => real(&args[1..]),
         _ => {
             eprintln!("proof run --root <folder> --python <python> --market venue/symbol/tf --days yyyy-mm-dd..yyyy-mm-dd --sizes 1000,10000 --out <file.json> [--bots a,b] [--at-once 6]");
             eprintln!("proof table <file.json>...");
             eprintln!("proof book --root <folder> --python <python> --market venue/symbol/tf --at <ms> --side 1|-1 --usd 1000");
             eprintln!("proof moments --root <folder> --python <python> --market venue/symbol/tf --days yyyy-mm-dd..yyyy-mm-dd --usd 100");
+            eprintln!("proof real --orders <file> [--blocks 2000] [--fee 0.0002] --out <file.json>");
             std::process::exit(2);
         }
     }
@@ -493,4 +504,74 @@ fn table(files: &[String]) {
 
 fn venue_name(id: &str) -> &str {
     match id { "okx" => "OKX", "kuru" => "Kuru", "lighter" => "Lighter", "hyperliquid" => "Hyperliquid", "binance" => "Binance", x => x }
+}
+
+// ---- real orders (docs/real-orders.md)
+
+/// What a gap is in bps of the real price.
+fn bps(x: f64, real: f64) -> f64 { (x - real).abs() / real * 1e4 }
+
+/// `real --orders <file> [--blocks 2000] [--fee 0.0002] --out <file.json>`. One order a line, `#` starts a note:
+/// `kuru,<transaction hash>`. Each is priced on the book of the block before it, read from `--blocks` blocks earlier
+/// (2,000 blocks: about ten minutes), with no delay: the chain says when the venue acted, so only the book is tested.
+/// The candle price is the last public trade before that block, the price a test on one-minute candles would see.
+fn real(args: &[String]) {
+    use truefill_core::tape::Event;
+    use truefill_fill::Cfg;
+    let text = std::fs::read_to_string(need(args, "--orders")).expect("the orders file");
+    let blocks: u64 = opt(args, "--blocks").map_or(2_000, |b| b.parse().expect("--blocks is a number"));
+    let fee: f64 = opt(args, "--fee").map_or(0.0002, |f| f.parse().expect("--fee is a share, 0.0002 = 2 bps"));
+    let out = need(args, "--out");
+    let kuru = truefill_data::Kuru::new();
+    let cancel = AtomicBool::new(false);
+    let mut rows: Vec<Value> = Vec::new();
+    println!("{:>3}  {:<5} {:>4} {:>12} {:>12} {:>12} {:>12} {:>8} {:>8}  note", "n", "mkt", "side", "usd", "real", "true fill", "candle", "true bp", "cand bp");
+    for (n, line) in text.lines().enumerate().map(|(i, l)| (i + 1, l.split('#').next().unwrap_or("").trim())) {
+        if line.is_empty() { continue; }
+        let parts: Vec<&str> = line.split(',').map(str::trim).collect();
+        let row = match parts[..] {
+            ["kuru", tx] => (|| -> Result<Value, String> {
+                let tk = kuru.taker(tx).map_err(|e| e.to_string())?;
+                let (first, last) = (tk.block.saturating_sub(blocks).max(2), tk.block + 1);
+                let mut ev: Vec<Event> = Vec::new();
+                kuru.replay_blocks(tk.symbol, first, last, None, &mut |e| { ev.push(e); Ok(()) }, &mut |_, _, _, _| {}, &cancel).map_err(|e| e.to_string())?;
+                let t = kuru.block_ms(first, last, tk.block).map_err(|e| e.to_string())?;
+                // the replay's own prints of this block: with nothing before it in the block, they are this order's fills
+                let printed: f64 = ev.iter().filter_map(|e| match e { Event::Trade { t: at, size, .. } if *at == t => Some(*size), _ => None }).sum();
+                let cfg = Cfg { gap_ms: 65_000, ..Cfg::new(0, fee) };
+                let f = truefill_fill::market(&ev, t - 1, tk.side, tk.coins, &cfg).map_err(|e| e.to_string())?;
+                let candle = ev.iter().rev().find_map(|e| match e { Event::Trade { t: at, price, .. } if *at < t => Some(*price), _ => None });
+                let (tb, cb) = (bps(f.avg, tk.avg), candle.map(|c| bps(c, tk.avg)));
+                let mut note = Vec::new();
+                if !tk.others.is_empty() { note.push(format!("{} other contract(s): not one book's order", tk.others.len())); }
+                if tk.before > 0 { note.push(format!("{} log(s) of others earlier in its block", tk.before)); }
+                if f.left > 0.0 { note.push("the book ran out".to_string()); }
+                if tk.before == 0 && (printed - tk.coins).abs() > tk.coins * 1e-9 { note.push(format!("the replay printed {printed} coins at its block, the receipt {}", tk.coins)); }
+                let counted = tk.others.is_empty() && tk.before == 0;
+                Ok(json!({ "n": n, "venue": "kuru", "symbol": tk.symbol, "tx": tx, "block": tk.block, "t": t, "side": tk.side, "coins": tk.coins,
+                    "usd": tk.coins * tk.avg, "fills": tk.fills, "real": tk.avg, "true_fill": f.avg, "levels": f.levels, "touch": f.touch, "mid": f.mid_before,
+                    "candle": candle, "true_bps": tb, "candle_bps": cb, "closer": cb.map(|c| tb < c), "counted": counted, "note": note }))
+            })(),
+            _ => Err(format!("line {n}: only `kuru,<transaction hash>` is read so far")),
+        };
+        match row {
+            Ok(r) => {
+                let f = |k: &str| r[k].as_f64().map_or("-".to_string(), |x| format!("{x:.6}"));
+                let b = |k: &str| r[k].as_f64().map_or("-".to_string(), |x| format!("{x:.2}"));
+                let notes: Vec<&str> = r["note"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+                println!("{n:>3}  {:<5} {:>4} {:>12.2} {:>12} {:>12} {:>12} {:>8} {:>8}  {}", r["symbol"].as_str().unwrap_or(""), if r["side"] == 1 { "buy" } else { "sell" },
+                    r["usd"].as_f64().unwrap_or(0.0), f("real"), f("true_fill"), f("candle"), b("true_bps"), b("candle_bps"), notes.join("; "));
+                rows.push(r);
+            }
+            Err(e) => { println!("{n:>3}  {e}"); rows.push(json!({ "n": n, "error": e })); }
+        }
+    }
+    let counted: Vec<&Value> = rows.iter().filter(|r| r["counted"] == true).collect();
+    let closer = counted.iter().filter(|r| r["closer"] == true).count();
+    let mut gaps: Vec<f64> = counted.iter().filter_map(|r| r["true_bps"].as_f64()).collect();
+    gaps.sort_by(f64::total_cmp);
+    let median = if gaps.is_empty() { None } else { Some(gaps[gaps.len() / 2]) };
+    println!("\ncounted {} of {} (one book, first in its block): true fill closer than the candle on {closer}; median true fill gap {} bps",
+        counted.len(), rows.len(), median.map_or("-".to_string(), |m| format!("{m:.2}")));
+    std::fs::write(out, serde_json::to_string_pretty(&json!({ "rows": rows, "counted": counted.len(), "closer": closer, "median_true_bps": median })).unwrap()).expect("the out file");
 }

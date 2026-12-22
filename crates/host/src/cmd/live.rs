@@ -8,8 +8,8 @@
 //! gives a recording of the past too: `live.past` lists the days, `live.fetch` reads the ones asked for into
 //! `<day>.day.tape`, the same kind of file, so everything that reads a recording reads them.
 
-use std::collections::HashMap;
-use std::path::PathBuf;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -178,7 +178,7 @@ fn remove(h: &Arc<Host>, a: &Value) -> Res {
     if dir.starts_with(h.cfg.root.join("tapes")) && dir.is_dir() {
         for e in std::fs::read_dir(&dir)?.flatten() {
             let p = e.path();
-if p.extension().is_some_and(|x| x == "tape" || x == "part") || p.file_name().is_some_and(|x| x == "market") { std::fs::remove_file(&p)?; }
+if p.extension().is_some_and(|x| x == "tape" || x == "part") || p.file_name().is_some_and(|x| x == "market" || x == MENDED) { std::fs::remove_file(&p)?; }
         }
         let _ = std::fs::remove_dir(&dir);
     }
@@ -191,6 +191,7 @@ fn start_recording(h: &Arc<Host>, m: &Mk) -> Result<(), Fail> {
     if f.recording().is_some() { return Ok(()); }
     name_dir(h, m);
     let path = m.dir(h).join(format!("{}.tape", now_ms()));
+    if m.venue == "kuru" { is_right(&path)?; }
     f.record(&path).map_err(|e| Fail::from(std::io::Error::new(e.kind(), format!("the recording could not be written: {e}"))))
 }
 
@@ -207,10 +208,13 @@ pub fn lines(h: &Host) -> Vec<(String, String, bool)> {
 /// that does not answer must not hold the window.
 pub fn resume(h: &Arc<Host>) {
     let list = on_list(h);
-    if list.is_empty() { return; }
+    let kuru = h.cfg.root.join("tapes").join("kuru");
+    let old: Vec<PathBuf> = names(&kuru).into_iter().map(|s| kuru.join(s)).collect();
+    if list.is_empty() && old.is_empty() { return; }
     let h = h.clone();
     let _ = std::thread::Builder::new().name("truefill-record".into()).spawn(move || {
         for m in list { let _ = start_recording(&h, &m); }
+        for d in old { mend(&d); }
     });
 }
 
@@ -289,7 +293,10 @@ pub struct Source {
 }
 
 pub fn source(h: &Host, m: &Mk) -> Source {
-    Source { files: files(h, Some(m)).into_iter().filter_map(|(_, p, _)| truefill_live::Reader::open(&p).ok()).collect() }
+    // a file that could not be put right prices nothing: better no recording than a wrong book
+    let right = (m.venue == "kuru").then(|| mend(&m.dir(h)));
+    let ok = |p: &Path| right.as_ref().is_none_or(|r| p.file_name().is_some_and(|n| r.contains(n.to_string_lossy().as_ref())));
+    Source { files: files(h, Some(m)).into_iter().filter(|(_, p, _)| ok(p)).filter_map(|(_, p, _)| truefill_live::Reader::open(&p).ok()).collect() }
 }
 
 impl Source {
@@ -331,6 +338,79 @@ fn join(out: &mut Vec<Event>, ev: Vec<Event>) {
 fn name_dir(h: &Host, m: &Mk) {
     let d = m.dir(h);
     if std::fs::create_dir_all(&d).is_ok() && !d.join("market").exists() { let _ = std::fs::write(d.join("market"), &m.symbol); }
+}
+
+// ---- Kuru recordings made before 0.1.4
+
+/// The recordings of a Kuru market whose minute books are right, by file name, a line each. This version writes the
+/// name of every file it makes; a file that is not named here is older.
+const MENDED: &str = "minutes";
+
+fn mended(dir: &Path) -> HashSet<String> { std::fs::read_to_string(dir.join(MENDED)).unwrap_or_default().lines().map(str::to_string).collect() }
+
+fn is_right(path: &Path) -> std::io::Result<()> {
+    use std::io::Write;
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else { return Ok(()) };
+    std::fs::OpenOptions::new().create(true).append(true).open(dir.join(MENDED))?.write_all(format!("{}\n", name.to_string_lossy()).as_bytes())
+}
+
+fn tapes_in(dir: &Path) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "tape")).collect();
+    v.sort();
+    v
+}
+
+/// Up to 0.1.3 the whole book that a Kuru recording holds at every minute mark already had the next change of the
+/// book in it, also when that came much later: an order sent on the minute met a book of the future. Every change
+/// is in the file on its own too, so the right book of a minute is the one that everything before it adds up to:
+/// nothing is read from the chain again. Each older file is put right once, in the background after the start or
+/// when a recording of its market is used. Gives the names of the files that are right: one that could not be
+/// written or read stays as it was, prices nothing, and is tried again the next time.
+fn mend(dir: &Path) -> HashSet<String> {
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    // the files first, then the names: a recording that starts between the two is named before it is there
+    let tapes = tapes_in(dir);
+    let known = mended(dir);
+    let mut all = known.clone();
+    for p in tapes {
+        let name = p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        if !known.contains(&name) && mend_tape(&p).and_then(|_| is_right(&p)).is_ok() { all.insert(name); }
+    }
+    all
+}
+
+/// The file is written anew beside its place, read back, and only then moved there.
+fn mend_tape(path: &Path) -> std::io::Result<()> {
+    let part = path.with_extension("tape.part");
+    let made = mended_copy(path, &part);
+    if let Err(e) = made.and_then(|_| std::fs::rename(&part, path)) { let _ = std::fs::remove_file(&part); return Err(e); }
+    Ok(())
+}
+
+fn mended_copy(path: &Path, part: &Path) -> std::io::Result<()> {
+    // what a quit left half written is no start
+    if part.exists() { std::fs::remove_file(part)?; }
+    let mut w = Writer::open(part)?.blocks_of(1 << 16);
+    let (mut book, mut whole, mut last, mut n) = (Book::default(), false, None::<i64>, 0u64);
+    truefill_live::Reader::open(path)?.each(&mut |e| {
+        let t = e.t();
+        // a book after a hole, or off the minute, is one the chain gave when the market was followed anew: it stays
+        let e = match e {
+            Event::Book { .. } if whole && t.rem_euclid(60_000) == 0 && last.is_some_and(|l| t - l <= 65_000) => Event::Book { t, bids: book.bids(usize::MAX), asks: book.asks(usize::MAX) },
+            e => e,
+        };
+        book.apply(&e);
+        whole |= matches!(e, Event::Book { .. });
+        (last, n) = (Some(t), n + 1);
+        w.push(e)
+    })?;
+    w.finish()?;
+    std::fs::File::open(part)?.sync_all()?;
+    let mut back = 0u64;
+    truefill_live::Reader::open(part)?.each(&mut |_| { back += 1; Ok(()) })?;
+    if back != n { return Err(std::io::Error::other("the recording did not read back whole")); }
+    Ok(())
 }
 
 // ---- the venue's own record of its order book
@@ -477,6 +557,7 @@ fn fetch(h: &Arc<Host>, a: &Value) -> Res {
                 }
             };
             let Some((got, rec)) = got else { break };
+            if m.venue == "kuru" { is_right(&path)?; }
             std::fs::rename(&part, &path)?;
             before += d.bytes;
             done.push(json!({ "t": d.day, "from": got.from, "to": got.to, "events": got.events, "trades": got.trades, "bytes": rec.bytes }));
@@ -539,6 +620,52 @@ mod tests {
     fn book(t: i64, bid: f64) -> Event { Event::Book { t, bids: vec![(bid, 1.0)], asks: vec![(bid + 1.0, 1.0)] } }
     fn level(t: i64, price: f64, size: f64) -> Event { Event::Level { t, side: 1, price, size } }
     fn trade(t: i64) -> Event { Event::Trade { t, price: 100.0, size: 1.0, side: 1 } }
+
+    #[test]
+    fn an_old_kuru_recording_gets_its_minute_books_right_once() {
+        let dir = std::env::temp_dir().join(format!("truefill-mend-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("1800000000000.day.tape");
+        // as 0.1.3 wrote it: nothing changes for two minutes, then at 150 s the bid of 99 goes and 98 comes, and the
+        // books of 60 s and 120 s show that already. At 400 s, after a hole, the market was followed anew.
+        let both = |t: i64, bids: &[(f64, f64)]| Event::Book { t, bids: bids.to_vec(), asks: vec![(101.0, 3.0)] };
+        let (old, new) = ([(99.0, 5.0), (97.0, 1.0)], [(98.0, 2.0), (97.0, 1.0)]);
+        let rest = [level(150_000, 99.0, 0.0), level(150_000, 98.0, 2.0), both(180_000, &new), trade(200_000), both(400_000, &old), level(410_000, 99.0, 1.0)];
+        let tape = |a: Event, b: Event| -> Vec<Event> { [both(1_000, &old), a, b].into_iter().chain(rest.iter().cloned()).collect() };
+        let write = |ev: &[Event]| { let _ = std::fs::remove_file(&file); let mut w = Writer::open(&file).unwrap(); for e in ev { w.push(e.clone()).unwrap(); } w.finish().unwrap(); };
+        let read = || truefill_live::read(&file, 0, i64::MAX).unwrap();
+        // `read` starts at the last whole book at or before its start: from 0 that is the first
+        let (wrong, right) = (tape(both(60_000, &new), both(120_000, &new)), tape(both(60_000, &old), both(120_000, &old)));
+        let name = "1800000000000.day.tape".to_string();
+        let beside = || { let mut v: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect(); v.sort(); v };
+        write(&wrong);
+        assert_eq!(read(), wrong);
+        // it can not be written (a folder stands in its way, as a full disk would): the old file stays whole, unnamed
+        let part = dir.join("1800000000000.day.tape.part");
+        std::fs::create_dir_all(part.join("x")).unwrap();
+        assert!(mend(&dir).is_empty());
+        assert_eq!(read(), wrong);
+        std::fs::remove_dir_all(&part).unwrap();
+        // the app was quit half way: the half written file is thrown away, the old one is the start again
+        std::fs::write(&part, b"TFTAPE1\nhalf").unwrap();
+        assert_eq!(mend(&dir), HashSet::from([name.clone()]));
+        assert_eq!(read(), right);
+        assert_eq!(beside(), [name.clone(), MENDED.to_string()], "nothing is left beside the recording");
+        // a damaged recording stays as it was and is not named, the others are
+        let bad = dir.join("1800086400000.day.tape");
+        let mut bytes = std::fs::read(&file).unwrap();
+        bytes[8 + 16] ^= 0xff;
+        std::fs::write(&bad, &bytes).unwrap();
+        assert_eq!(mend(&dir), HashSet::from([name.clone()]));
+        assert_eq!(std::fs::read(&bad).unwrap(), bytes);
+        std::fs::remove_file(&bad).unwrap();
+        // once: a file that is named is not gone through again
+        write(&wrong);
+        assert_eq!(mend(&dir), HashSet::from([name]));
+        assert_eq!(read(), wrong);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_later_file_goes_on_where_the_earlier_one_ends() {

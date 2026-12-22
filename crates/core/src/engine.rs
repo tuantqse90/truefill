@@ -12,8 +12,10 @@
 //! * leverage: every order is `lev` times the size the bot asked for;
 //! * a position whose loss, with the fee of closing it, reaches the whole balance is closed by the venue at that
 //!   price (`Liquidated`) and the balance is gone: nothing is opened after it. Inside a bar it comes after the stop
-//!   and before the take, and a stop that fills beyond that price fills at it. (A real venue closes earlier, at its
-//!   maintenance margin, so this is the kindest reading of a liquidation.)
+//!   and before the take, and a stop that fills beyond that price fills at it. A bar that opens beyond it is that too,
+//!   before anything the bot placed for that open, and so is funding that takes the last of the account. An order whose
+//!   two fees the balance can not pay is not opened. So no account ends below zero. (A real venue closes earlier, at
+//!   its maintenance margin, so this is the kindest reading of a liquidation.)
 
 use serde::Serialize;
 
@@ -42,10 +44,6 @@ pub struct Cfg {
     pub cap: f64,
     /// Taker fee as a share of notional (0.00028 = 0.028 %).
     pub fee: f64,
-    /// Where the peak of the worst-drop measure starts: 0 for a bot test (the design's report), `cap` for rules.
-    pub peak0: f64,
-    /// Bars in a day, for the Sharpe ratio.
-    pub day: usize,
     /// Every order is this many times the size the bot asked for (1.0 = as asked).
     pub lev: f64,
     /// Funding is charged. Off = holding a position costs nothing.
@@ -53,7 +51,7 @@ pub struct Cfg {
 }
 
 impl Default for Cfg {
-    fn default() -> Self { Cfg { cap: 10_000.0, fee: 0.00028, peak0: 0.0, day: 24, lev: 1.0, funding: true } }
+    fn default() -> Self { Cfg { cap: 10_000.0, fee: 0.00028, lev: 1.0, funding: true } }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -101,7 +99,7 @@ pub struct Trade {
 #[derive(Clone, Debug, Serialize)]
 pub struct Report {
     pub net: f64,
-    /// Worst drop from a peak, as a share.
+    /// Worst drop from a peak, as a share. The deposit is the first peak.
     pub dd: f64,
     pub sharpe: f64,
     /// Profit factor: money won over money lost.
@@ -145,7 +143,7 @@ pub struct Sim<'a> {
 impl<'a> Sim<'a> {
     pub fn new(m: Market<'a>, cfg: Cfg, i0: usize) -> Self {
         Sim { m, cfg, i0, cash: cfg.cap, pos: 0, ent: 0.0, qty: 0.0, stop: None, take: None, open: None, trades: Vec::new(), eq: Vec::new(), dn: Vec::new(),
-            fees: 0.0, fund: 0.0, pk: cfg.peak0, dd: 0.0, queue: Vec::new(), last: None }
+            fees: 0.0, fund: 0.0, pk: cfg.cap, dd: 0.0, queue: Vec::new(), last: None }
     }
     /// 1 long, -1 short, 0 flat.
     pub fn position(&self) -> i8 { self.pos }
@@ -180,6 +178,12 @@ impl<'a> Sim<'a> {
         self.take = None;
     }
 
+    /// The price where closing the position leaves nothing: balance + side * q * (x - entry) - q * x * fee = 0.
+    fn ruin(&self) -> f64 {
+        let p = self.pos as f64;
+        (self.qty * self.ent - p * self.cash) / (self.qty * (1.0 - p * self.cfg.fee))
+    }
+
     /// The venue closes the position at the price that leaves nothing.
     fn wiped(&mut self, px: f64, i: usize) {
         self.close(px, i, "Liquidated");
@@ -191,6 +195,11 @@ impl<'a> Sim<'a> {
     pub fn step(&mut self, i: usize) {
         let (o, h, l, c) = (self.m.o[i], self.m.h[i], self.m.l[i], self.m.c[i]);
         let queue = std::mem::take(&mut self.queue);
+        // the bar opens beyond the price that leaves nothing: the position was gone before any order could fill there
+        if self.pos != 0 {
+            let liq = self.ruin();
+            if liq > 0.0 && ((self.pos > 0 && o <= liq) || (self.pos < 0 && o >= liq)) { self.wiped(liq, i); }
+        }
         for a in queue {
             match a {
                 Act::Close { why } => { if self.pos != 0 { self.close(o, i, &why); } }
@@ -201,6 +210,8 @@ impl<'a> Sim<'a> {
                     if !(self.cash > 0.0) { continue; }
                     let notional = match size { Size::Usd(x) => x, Size::Share(s) => s * self.cash } * self.cfg.lev;
                     if !(notional > 0.0) || !(o > 0.0) { continue; }
+                    // nor does one that can not pay for getting in and out ($30,000 at 5x on a balance of $45)
+                    if notional * self.cfg.fee * 2.0 >= self.cash { continue; }
                     self.pos = side;
                     self.ent = o;
                     self.qty = notional / o;
@@ -221,8 +232,7 @@ impl<'a> Sim<'a> {
             let tp = self.take.map(|s| self.ent * (1.0 + p * s));
             let hit_stop = sl.map(|sl| (self.pos > 0 && l <= sl) || (self.pos < 0 && h >= sl)).unwrap_or(false);
             let hit_take = tp.map(|tp| (self.pos > 0 && h >= tp) || (self.pos < 0 && l <= tp)).unwrap_or(false);
-            // where closing the position leaves nothing: balance + side * q * (x - entry) - q * x * fee = 0
-            let liq = (self.qty * self.ent - p * self.cash) / (self.qty * (1.0 - p * self.cfg.fee));
+            let liq = self.ruin();
             let gone = |x: f64| liq > 0.0 && ((p > 0.0 && x <= liq) || (p < 0.0 && x >= liq));
             if hit_stop {
                 let sl = sl.unwrap();
@@ -240,6 +250,8 @@ impl<'a> Sim<'a> {
             self.cash -= p;
             self.fund += p;
             if let Some(t) = self.open.as_mut() { t.fund += p; }
+            let liq = self.ruin();
+            if liq > 0.0 && ((self.pos > 0 && c <= liq) || (self.pos < 0 && c >= liq)) { self.wiped(liq, i); }
         }
         let e = self.cash + if self.pos != 0 { self.pos as f64 * self.qty * (c - self.ent) } else { 0.0 };
         self.eq.push(e);
@@ -264,17 +276,31 @@ impl<'a> Sim<'a> {
     pub fn finish(mut self) -> Report {
         let i1 = self.last.map(|i| i + 1).unwrap_or(self.i0);
         if i1 > 0 { self.close_now(i1 - 1, "End"); } // the account ends at its balance, closing fee paid: start + net
-        stats(self.cash, &self.cfg, self.trades, self.eq, self.dn, self.dd, self.fees, self.fund, self.i0, i1)
+        let sharpe = sharpe(&self.eq, self.m.t.get(self.i0..).unwrap_or(&[]));
+        stats(self.cash, &self.cfg, sharpe, self.trades, self.eq, self.dn, self.dd, self.fees, self.fund, self.i0, i1)
     }
 }
 
-/// Sharpe from the account taken once a day, counted from the first bar. What is left after the last whole day counts as
-/// the part of a day it is: left out, the same trades gave 1.38 or 1.49 by the hour the test ended (#733), and counted as
-/// a whole day the figure would jump at each new one. With whole days alone this is mean / deviation of the days.
-fn sharpe(eq: &[f64], day: usize) -> f64 {
-    let Some(last) = eq.len().checked_sub(1) else { return 0.0 };
-    let part = |a: usize, b: usize| (eq[b] / eq[a] - 1.0, (b - a) as f64 / day as f64);
-    let d: Vec<(f64, f64)> = (0..last).step_by(day).map(|a| part(a, (a + day).min(last))).collect();
+/// Sharpe from the account taken once a day by the clock, counted from the first bar (`t`: when each bar opened), 365 days
+/// a year. A day without candles (a weekend, a hole) is a day the account did not move, so it is a year on every
+/// timeframe and on a market that rests. What is left after the last whole day counts as the part of a day it is: left
+/// out, the same trades gave 1.38 or 1.49 by the hour the test ended (#733), and counted as a whole day the figure would
+/// jump at each new one. With whole days alone this is mean / deviation of the days.
+pub fn sharpe(eq: &[f64], t: &[i64]) -> f64 {
+    const DAY: i64 = 86_400_000;
+    let last = eq.len().min(t.len()).saturating_sub(1);
+    if last == 0 { return 0.0; }
+    let mut d: Vec<(f64, f64)> = Vec::new();
+    let (mut a, mut at) = (0usize, t[0]);
+    while at < t[last] {
+        let to = (at + DAY).min(t[last]);
+        // the newest bar that had opened by then
+        let mut b = a;
+        while b < last && t[b + 1] <= to { b += 1; }
+        // an account that is gone stays where it is
+        d.push((if eq[a] > 0.0 { eq[b] / eq[a] - 1.0 } else { 0.0 }, (to - at) as f64 / DAY as f64));
+        (a, at) = (b, to);
+    }
     if d.len() < 2 { return 0.0; }
     let days: f64 = d.iter().map(|x| x.1).sum();
     let m = d.iter().map(|x| x.0).sum::<f64>() / days;
@@ -283,8 +309,7 @@ fn sharpe(eq: &[f64], day: usize) -> f64 {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn stats(cash: f64, cfg: &Cfg, trades: Vec<Trade>, eq: Vec<f64>, dn: Vec<f64>, dd: f64, fees: f64, fund: f64, i0: usize, i1: usize) -> Report {
-    let sharpe = sharpe(&eq, cfg.day.max(1));
+fn stats(cash: f64, cfg: &Cfg, sharpe: f64, trades: Vec<Trade>, eq: Vec<f64>, dn: Vec<f64>, dd: f64, fees: f64, fund: f64, i0: usize, i1: usize) -> Report {
     let won: f64 = trades.iter().filter(|t| t.net > 0.0).map(|t| t.net).sum();
     let lost: f64 = trades.iter().filter(|t| !(t.net > 0.0)).map(|t| t.net).sum();
     let wins = trades.iter().filter(|t| t.net > 0.0).count();

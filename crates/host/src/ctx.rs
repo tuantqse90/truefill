@@ -288,6 +288,7 @@ fn what_is(rel: &str) -> String {
         "tests/index.json" => "The list of saved tests".into(),
         "bots/.meta.json" => "The notes on your bots".into(),
         "account.json" | "account.known.json" => "Your account on this Mac".into(),
+        "published.json" => "The list of your published bots".into(),
         r if r.starts_with("tests/") => "A saved test".into(),
         r if r.starts_with("paper/") => "A paper bot".into(),
         r if r.starts_with("quotes/") => "A market making run".into(),

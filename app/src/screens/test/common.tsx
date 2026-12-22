@@ -25,12 +25,21 @@ export type Test = {
   checks: Check[]; score: number; of: number; t: number; error?: undefined;
   /** Orders larger than the balance at this leverage, and when a loss took the whole balance (a test saved by 0.1.1 has neither). */
   larger?: { n: number; most: number } | null; gone?: number | null;
+  /** The Sharpe ratio this test was saved with, when 0.1.4 works out another one from the same account. */
+  sharpe_was?: number;
+  /** Yearly volatilities the bot reads whose figure is another since its last test (0.1.4, off 1h only). */
+  yearly?: string[];
 };
 
 export const isFailed = (x: unknown): x is Failed => !!x && typeof x === 'object' && !!(x as Failed).error;
 
 /** "SOL H1, Lighter" */
 export const marketName = (m: Market) => `${baseOf(m.symbol)} ${tfName(m.tf)}, ${VENUE[m.venue] || m.venue}`;
+/** "hist_vol now reads 2x lower on H4": what the yearly volatilities of a bot do since 0.1.4 on this timeframe. */
+export const yearlyText = (names: string[], step: number, m: Market) => {
+  const k = Math.sqrt(step / 3_600_000), x = k > 1 ? k : 1 / k;
+  return `${names.join(' and ')} now ${names.length > 1 ? 'read' : 'reads'} ${+x.toFixed(1)}x ${k > 1 ? 'lower' : 'higher'} on ${tfName(m.tf)}`;
+};
 /** A parameter's name as a label: "fast" -> "Fast", "take_profit" -> "Take profit". */
 export const paramName = (s: string) => { const t = s.replace(/_/g, ' '); return t.charAt(0).toUpperCase() + t.slice(1); };
 const trim = (x: number, d = 6) => String(+x.toFixed(d));

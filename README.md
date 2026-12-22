@@ -111,28 +111,9 @@ python -m truefill docs          # the whole library as one Markdown page
 
 ## How much of a backtest survives the book
 
-| Market (days of Dec 2026) | Order size | Gap per trade, median | Profit kept by the bots that made money on candles | Trades the book could not fill whole |
-|---|---|---|---|---|
-| OKX BTC swap, 15m (8 to 14) | $1k · $10k · $100k · $1M | 0.0 · 0.0 · 0.0 · 3.3 bps | 98% · 97% · 96% · 77% | none |
-| OKX SOL swap, 15m (1 to 14) | $1k · $10k · $100k · $1M | 1.7 · 1.7 · 3.0 · 18.9 bps | 94% · 94% · 88% · 21% | none |
-| OKX SOL swap, 5m (1 to 14) | $1k · $10k · $100k · $1M | 1.7 · 1.7 · 2.9 · 17.8 bps | 88% · 87% · 76% · became a loss | none |
-| Kuru WETH on Monad, 5m (8 to 14) | $100 · $1k · $10k · $100k | 8.1 · 8.9 · 8.5 · 7,089 bps | a loss at every size | 0% · 6% · 87% · 99% |
-| Kuru MON on Monad, 5m (8 to 14) | $100 · $1k · $10k · $100k | 31 · 31 · 2,876 · 9,822 bps | a loss at every size | 0% · 8% · 99% · over 99% |
-
-Every starter bot that traded was tested on candles, then again with true fill on the venue's own order book of
-the same seconds, with the same fee (0.05% a side on OKX, 0.02% on Kuru) and its whole deposit in each order. On
-OKX's deep books the median trade lost 0 to 3 bps up to $100k and the bots that made money kept most of it, while
-on Kuru's thin book a few orders met a side that had emptied and cost more than all the others, and above $1k most
-orders could not be filled whole. True fill cannot see hidden orders or anyone reacting to yours, so the largest
-sizes are the least certain; the method, every bot and the worst trades are in
-[docs/proof-2026-12.md](docs/proof-2026-12.md).
-
-```
-# the days must be among the last 28, the ones the app lists
-cargo run --release -p truefill-host --example proof -- run --root <empty folder> --python .venv/bin/python \
-  --market okx/SOL-USDT-SWAP/15m --days 2026-12-01..2026-12-14 --sizes 1000,10000,100000,1000000 --out sol.json
-cargo run --release -p truefill-host --example proof -- table sol.json
-```
+We are measuring this study again: long trades only, and with a 1% price limit on every order. The earlier table
+counted short trades, which a spot market does not offer, used orders without a price limit, and at each minute
+read Kuru's book just after its next change. It comes back with 0.1.5, with the code to run it yourself.
 
 ## Built on Monte
 
@@ -285,7 +266,12 @@ Every test, every optimise run and every paper bot moves money through one file,
 - funding is paid at the close of every bar a position is open, on the notional at that close;
 - a position still open at the end is closed at the last close;
 - leverage and "charge funding" are settings of a test, not of a bot (1x and on by default). A loss that reaches
-  the whole balance is a `Liquidated` trade, and nothing opens after it.
+  the whole balance is a `Liquidated` trade, and nothing opens after it: also when a bar opens far beyond that price
+  and the bot had a close waiting there, and when funding takes the last of it. An order whose two fees the balance can
+  not pay is not opened. So an account never ends below zero;
+- the worst drop is counted from the highest the account has been, and the deposit is its first high;
+- the Sharpe ratio looks at the account every 24 hours by the clock from the first bar on, 365 days a year, on every
+  timeframe. A day without a candle is a day without a change.
 
 ### How true fill works
 
@@ -326,13 +312,23 @@ day of a Kuru market becomes a recording like any other (`crates/data/src/kuru/c
    where that is caught.
 4. The book is written whole at every minute mark. A quiet minute has no event at all: every block was read and
    nothing changed. So true fill calls a recording from the chain broken only after 65 seconds without an event,
-   where a venue's stream is broken after 5.
+   where a venue's stream is broken after 5. The book of a mark is written before any change that comes after it.
 
 Measured on 17 Dec 2026: rebuilt this way the book was the chain's own at every check over 15 minutes of WETH and a
 whole quiet day of MON (288 checks, 31,500 logs, not one level off); on a busy day of MON in November (1.34 million
 logs) 110 levels were set in 286 checks. A block's time is its second from the chain and its place in that second
 from Monad's steady pace (about 302 ms a block), so a time is off by less than a block. A quiet day takes about a
 minute and a half to read, a busy one under three.
+
+**Before 0.1.4** (0.1.0 to 0.1.3) the book of a minute mark was written after the next change of the book had been
+applied, so an order sent on the minute, as the first order of every bar is, met the book of just after that change:
+seconds later on a busy market, minutes on a quiet one. Found on 22 Dec 2026 with a public EWYx buy of $4,358: true
+fill said 128.0025, the order paid 127.8115, the price of the contract's own book of the block before. At the 96 opens
+of 15 minute bars of 21 Dec 2026, a $1,000 buy or sell was priced wrong on MON 156 times of 192, by a median of 6.2
+bps (15.7 at most), on WETH 17 of 192 (0.4, 1.2 at most), on cbBTC 38 of 192 (0.7, 2.0 at most) and on EWYx 91 of
+184 (3.1, 10.0 at most), too good about as often as too bad. A day kept on the Mac before then is written again once
+from its own events (a file `minutes` in the market's folder names the days that are right); nothing is read from
+the chain again.
 
 **Live.** Recording a Kuru market follows the same steps on the chain's newest finalized block (about two blocks
 behind the newest, so no log read is ever taken back): its book read whole, then about once a second the logs of
@@ -536,6 +532,9 @@ people keep their data.
 | What | Where | What it holds |
 | --- | --- | --- |
 | Golden figures | `cargo test -p truefill-core` | Every indicator, the engine, the 12 ready-made sets and the 136 pairs equal the design's reference maths to 1e-9. MaCross 15 / 140, stop 2%, take 4% on the sample is +$5,066.73 in 118 trades |
+| Worked out twice | `python/tests/test_second.py`, `second.py` | A second engine, written from the contract above and sharing no code with the first, gives the same trades, account, worst drop and Sharpe: every starter, 160 bots that do anything at any time, on 1h, 4h and 1d, with holes in the candles. Candles cut off at some bar change nothing before it. Every indicator reads the same at a price a million times smaller (15 s) |
+| True fill, twice | `crates/fill/tests/second.rs` | 2,000 random orders against a book kept apart: never better than the book of the moment, never more than was there, the whole delay counted, dearer only by the coins trades had just taken |
+| Unseen days | `crates/host/tests/unseen.rs` | Optimise's search, the searched part of a test and the partners Pairs names are the same when the candles end where the unseen days begin; a test saved before 0.1.4 says what changed |
 | No future | `crates/core/tests/no_future.rs` | Every indicator a bot may call, computed on the whole data and on its first bars only, gives a bot the same lines, figure and direction |
 | Hours are hours | `crates/core/tests/hours.rs` | A value an indicator calls "Hours" is the same on 15m, 1h and 4h bars at the same close |
 | Starters | `crates/host/tests/starters.rs` | Each of the 37 starter bots runs on the sample without a mistake and trades |
@@ -563,7 +562,7 @@ Or one by one:
 ```
 node golden/export.mjs                 # writes the golden files the Rust tests read
 cargo test -p truefill-core -p truefill-data -p truefill-fill -p truefill-live -p truefill-host
-.venv/bin/python python/tests/test_golden.py && .venv/bin/python python/tests/test_api.py && .venv/bin/python python/tests/test_names.py
+.venv/bin/python python/tests/test_golden.py && .venv/bin/python python/tests/test_api.py && .venv/bin/python python/tests/test_names.py && .venv/bin/python python/tests/test_second.py
 bun scripts/screens.ts [folder]        # every screen, both themes; screenshots into the folder (default target/screens)
 ```
 
@@ -711,7 +710,7 @@ golden/       the reference maths the tests compare against
 scripts/      packing the sample market, bundling Python (macOS and Windows), making and signing the disk image,
               every test in one command, every screen in headless Chrome
 .github/      the Windows app and the Python library's wheels, built on GitHub
-docs/         the pictures of this page (img/) and the study of how much of a backtest survives the book
+docs/         the pictures of this page (img/), and the study of how much of a backtest survives the book (back with 0.1.5)
 ```
 
 ## Network and privacy
@@ -722,7 +721,8 @@ docs/         the pictures of this page (img/) and the study of how much of a ba
   view and their fee views), to Kuru's data API for its markets and candles
   (`https://api.mainnet.kuru.io/api/v1/markets`, no key), and to
   Truefill's archive for old Hyperliquid candles (`GET https://api.getchord.xyz/v1/hl/candles`, no key), and to
-  GitHub to see whether a newer Truefill is out (below). Nothing else.
+  GitHub to see whether a newer Truefill is out (below), and, only for a bot you publish, to
+  `https://api.getchord.xyz/v1/published` (below). Nothing else.
 - Once a day, and when you press Check now in What's new, the app reads this repository's list of releases
   (`https://api.github.com/repos/tuantqse90/truefill/releases`) and, when one is newer, its `CHANGELOG.md`
   (`https://raw.githubusercontent.com/tuantqse90/truefill/main/CHANGELOG.md`). The same bare request as the venues':
@@ -733,6 +733,13 @@ docs/         the pictures of this page (img/) and the study of how much of a ba
   your own browser, with the order filled in: Truefill writes the link and asks the system to open it, sends nothing
   itself, and places nothing.
   Only Chord addresses and this repository's release pages are opened this way.
+- **Publish** (a paper bot's bar) puts the bot on a page of its own at getchord.xyz, for anyone to read: its code, its
+  market and inputs, its saved test, and its paper trades from then on. Before anything leaves, the app looks through
+  what would be sent for keys, wallet phrases, emails and paths with your name, and refuses if it finds one. Continue
+  sends the draft (`POST /v1/published/drafts`) and opens its link; nothing is public until you press Publish there,
+  signed in. The app then collects the page's own key (kept in `published.json`, readable by you only) and posts
+  that bot's paper trades as they happen, and every 5 minutes that it is there. Exchange keys, real trades, other
+  bots and where the file is never go. Take it down deletes the page at once.
 - No account is needed and no key is ever asked for. An account, if you make one, is a name and a key kept in the
   keychain of your Mac (Credential Manager on Windows); nothing is sent anywhere.
 - No telemetry. Bots, tests, data and recordings stay in the app's folder, and "Export everything" hands you your

@@ -59,9 +59,10 @@ impl Data {
         Data { n, t: self.t[..n].to_vec(), o: cut(&self.o), h: cut(&self.h), l: cut(&self.l), c: cut(&self.c), v: cut(&self.v),
             x: self.x.iter().map(|(k, s)| (k.clone(), cut(s))).collect(), line: self.line }
     }
-    /// Milliseconds between two bars (0 when there are fewer than two).
+    /// Milliseconds between two bars (0 when there are fewer than two): the shortest time between any two of them. The
+    /// first two may have a hole between them (a coin nobody traded in its second hour), and 1h candles were read as 6h.
     pub fn step_ms(&self) -> i64 {
-        if self.n > 1 { self.t[1] - self.t[0] } else { 0 }
+        self.t.windows(2).map(|w| w[1] - w[0]).filter(|x| *x > 0).min().unwrap_or(0)
     }
     /// How many bars `hours` hours are on this timeframe: 24 on 1h, 6 on 4h, 96 on 15m. At least one bar; the
     /// hours themselves when the timeframe is not known. A value an indicator calls "Hours" goes through here,

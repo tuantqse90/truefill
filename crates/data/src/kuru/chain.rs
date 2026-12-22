@@ -21,7 +21,7 @@
 //! **What is written is the stream kind of recording**: the book read at the day's start, then for each log its
 //! trades and the new size of every level it changed, at its block's time; a whole book every minute.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -469,12 +469,9 @@ impl Out<'_> {
         Ok(())
     }
 
-    /// The whole books of the minute marks passed, then the trades, then the new size of every level changed.
+    /// The trades of one moment, then the new size of every level changed. The caller wrote the minute marks up to
+    /// `t` before it changed `book`: a whole book of an earlier minute must not hold what happened after it.
     fn moment(&mut self, book: &Rebuilt, t: i64, prints: Vec<Event>, changed: &mut Vec<(i8, u32)>) -> Result<(), Error> {
-        if prints.is_empty() && changed.is_empty() {
-            return Ok(());
-        }
-        self.marks(book, t)?;
         for e in prints {
             self.push(e)?;
         }
@@ -497,6 +494,7 @@ fn apply_checks(out: &mut Out, book: &mut Rebuilt, images: &mut BTreeMap<u64, (I
         let (c, (img, regular)) = entry.remove_entry();
         let sec = secs.get(&c).copied().or_else(|| clock.sec(c)).unwrap_or(out.r.got.to / 1000);
         let t = clock.ms(c, sec).max(out.r.got.to);
+        out.marks(book, t)?;
         let mut changed = Vec::new();
         let n = book.set_to(&img, &mut changed);
         if regular {
@@ -529,7 +527,7 @@ impl<'a> Follower<'a> {
     /// The logs of `[a, b]` (at most `SPAN * CALLS` blocks), the chain's book read at the blocks of `checks` and
     /// at every block where a passive band moved.
     fn stretch(&mut self, a: u64, b: u64, checks: &[u64], clock: &Clock) -> Result<(), Error> {
-        let (s, sc) = (self.s, self.out.sc);
+        let s = self.s;
         let pages: Vec<(u64, u64)> = (a..=b).step_by(SPAN as usize).map(|x| (x, (x + SPAN - 1).min(b))).collect();
         // two POSTs: in one with book reads, the logs of an older stretch fail ("error getting block header from
         // triedb and archive" for 31 of 40 calls, November's blocks, 17 Dec 2026); apart, both are served
@@ -552,13 +550,21 @@ impl<'a> Follower<'a> {
                 self.out.r.bands += 1;
             }
         }
+        self.apply(&logs, images, b, clock)
+    }
+
+    /// The logs of a stretch that ends at block `b`, and the chain's books read in it, turned into events.
+    fn apply(&mut self, logs: &[Log], mut images: BTreeMap<u64, (Image, bool)>, b: u64, clock: &Clock) -> Result<(), Error> {
+        let sc = self.out.sc;
         let secs: HashMap<u64, i64> = logs.iter().map(|l| (l.block, l.sec)).collect();
         let (out, book) = (&mut self.out, &mut self.book);
         let mut changed = Vec::new();
-        for l in &logs {
+        for l in logs {
             apply_checks(out, book, &mut images, l.block, &secs, clock)?;
             out.r.logs += 1;
             let t = clock.ms(l.block, l.sec).max(out.r.got.to);
+            // the minutes before this log are written from the book as it was, before the log changes it
+            out.marks(book, t)?;
             let mut prints = Vec::new();
             if l.topic == T_BOOK {
                 for rec in book_records(&l.data).map_err(not_understood)? {
@@ -762,15 +768,127 @@ impl Kuru {
         if last < first || first < 2 {
             return Err(Error::Unknown("That stretch of blocks is empty.".into()));
         }
-        let mut marks: Vec<u64> = vec![first - 1, first];
-        marks.extend((first.div_ceil(CHECK_EVERY) * CHECK_EVERY..=last).step_by(CHECK_EVERY as usize));
-        marks.push(last);
-        marks.sort();
-        marks.dedup();
-        let clock = Clock::new(times(&marks)?);
+        let clock = Clock::new(times(&marks(first, last))?);
         let t0 = t0.unwrap_or_else(|| clock.ms(first, clock.sec(first).unwrap_or(0)));
         let all = last - first + 1;
         replay(&s, sc, first, last, &clock, t0, on, &mut |done, t, ev| progress(done, all, t, ev), cancel)
+    }
+}
+
+/// The blocks whose times a stretch's clock is drawn from: the block before it, its first, every 1,000th and its last.
+fn marks(first: u64, last: u64) -> Vec<u64> {
+    let mut marks: Vec<u64> = vec![first - 1, first];
+    marks.extend((first.div_ceil(CHECK_EVERY) * CHECK_EVERY..=last).step_by(CHECK_EVERY as usize));
+    marks.push(last);
+    marks.sort();
+    marks.dedup();
+    marks
+}
+
+// ---- one real order (`proof real`, docs/real-orders.md)
+
+/// Kuru's own contracts on Monad (docs.kuru.io, mainnet deployment of 15 Oct 2026): AccountCore holds what a trader
+/// deposited, the WithdrawalLimiter sits beside it, and USDC is every market's quote. WMON wraps the native MON a MON
+/// order pays or gets (on 22 Dec 2026 the simplest MON trades wrote only its Deposit, Withdrawal and Transfer). With
+/// the market and its base token, they are all a trade on one book writes logs from.
+const KURU_OWN: [&str; 4] = [
+    "0x264123a9b96cc1193944cc25c188f1bd3dfa670e",
+    "0xf059f4aab49bd3afb62134145eeaf38fe103f0ea",
+    "0x754704bc059f8c67012fed69bc8a327a5aafb603",
+    "0x3bd359c1119da7da1d913d1c4d2b7c461115433a",
+];
+
+/// A transaction that took liquidity from a Kuru market, as the chain recorded it.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct Taker {
+    pub symbol: &'static str,
+    pub block: u64,
+    /// The block's second on the chain.
+    pub sec: i64,
+    /// 1 bought, -1 sold.
+    pub side: i8,
+    /// Coins filled, and their average price before the fee.
+    pub coins: f64,
+    pub avg: f64,
+    pub fills: usize,
+    /// Contracts that wrote a log in the transaction and are none of the market, its base token, Kuru's own
+    /// contracts or the sender: a router or another pool took part, so the order was not one book's alone.
+    pub others: Vec<String>,
+    /// Logs the market wrote earlier in the same block, from other transactions: the book had moved inside it.
+    pub before: usize,
+}
+
+/// The taker side and the size of the fills of one transaction on `market`, out of its receipt's logs.
+fn taken(logs: &[Value], market: &str, sc: Scale) -> Result<(i8, f64, f64, usize), Error> {
+    let (mut side, mut coins, mut cost, mut n) = (0i8, 0.0, 0.0, 0usize);
+    for l in logs {
+        let addr = l["address"].as_str().unwrap_or("").to_lowercase();
+        if addr.as_str() != market || l["topics"][0].as_str().map(str::to_lowercase).as_deref() != Some(T_TRADES) {
+            continue;
+        }
+        for f in fills(&hex_bytes(&l["data"])?).map_err(not_understood)?.1 {
+            // the resting order is the maker's: the taker is on the other side
+            let s = if f.maker_buy { -1 } else { 1 };
+            if side != 0 && s != side {
+                return Err(Error::Unknown("That transaction both bought and sold on one market: it is not one order.".into()));
+            }
+            side = s;
+            let q = sc.size(f.size);
+            coins += q;
+            cost += q * sc.price(f.price);
+            n += 1;
+        }
+    }
+    if n == 0 || !(coins > 0.0) {
+        return Err(Error::Unknown("That transaction took nothing from a Kuru book.".into()));
+    }
+    Ok((side, coins, cost / coins, n))
+}
+
+impl Kuru {
+    /// The time `replay_blocks(symbol, first, last, ..)` gives the events of `block`, in ms: the same clock.
+    pub fn block_ms(&self, first: u64, last: u64, block: u64) -> Result<i64, Error> {
+        let clock = Clock::new(times(&marks(first, last))?);
+        let sec = match clock.sec(block) {
+            Some(s) => s,
+            None => times(&[block])?[0].1,
+        };
+        Ok(clock.ms(block, sec))
+    }
+
+    /// One transaction that took from a Kuru market: which market, its block, its side, what it filled and at what
+    /// average price, and whether anything but that one book took part. Three POSTs to Monad's RPC.
+    pub fn taker(&self, tx: &str) -> Result<Taker, Error> {
+        let r = rpc(&[("eth_getTransactionReceipt", json!([tx]))])?.remove(0);
+        if r.is_null() {
+            return Err(Error::Unknown(format!("Monad has no transaction {tx}.")));
+        }
+        if r["status"].as_str() != Some("0x1") {
+            return Err(Error::Unknown(format!("The transaction {tx} failed on the chain.")));
+        }
+        let logs = r["logs"].as_array().cloned().unwrap_or_default();
+        let addr = |l: &Value| l["address"].as_str().unwrap_or("").to_lowercase();
+        let books: BTreeSet<String> = logs.iter().filter(|l| l["topics"][0].as_str().map(str::to_lowercase).as_deref() == Some(T_TRADES)).map(addr).collect();
+        let s = match books.iter().filter_map(|a| super::SPOTS.iter().find(|s| s.market == a.as_str())).collect::<Vec<_>>()[..] {
+            [one] => *one,
+            [] => return Err(Error::Unknown(format!("The transaction {tx} took nothing from a Kuru market this app knows."))),
+            _ => return Err(Error::Unknown(format!("The transaction {tx} took from more than one Kuru market: it is not one order."))),
+        };
+        let (side, coins, avg, fills) = taken(&logs, s.market, scale(&s)?)?;
+        let from = r["from"].as_str().unwrap_or("").to_lowercase();
+        let others: Vec<String> = logs
+            .iter()
+            .map(addr)
+            .filter(|a| a.as_str() != s.market && a.as_str() != s.token && *a != from && !KURU_OWN.contains(&a.as_str()))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let (Some(block), Some(index)) = (hex_u64(&r["blockNumber"]), hex_u64(&r["transactionIndex"])) else {
+            return Err(Error::Shape("a receipt of Monad's RPC lacks its block".into()));
+        };
+        let same = rpc(&[logs_call(s.market, block, block)])?.remove(0);
+        let before = same.as_array().map_or(0, |a| a.iter().filter(|l| hex_u64(&l["transactionIndex"]).is_some_and(|i| i < index)).count());
+        Ok(Taker { symbol: s.symbol, block, sec: times(&[block])?[0].1, side, coins, avg, fills, others, before })
     }
 }
 
@@ -854,6 +972,36 @@ mod tests {
         let n = b.set_to(&Image { bids: vec![(100, 21)], asks: vec![(110, 25), (112, 3)], levels: 2 }, &mut ch);
         assert_eq!(n, 3, "100 differs, 99 is gone, 112 is new; the asks were read two deep");
         assert_eq!((b.size(1, 100), b.size(1, 99), b.size(-1, 112)), (21, 0, 3));
+    }
+
+    #[test]
+    fn a_whole_book_of_a_minute_holds_nothing_that_came_after_it() {
+        // a block a second, block 100 in the 60th
+        let clock = Clock::new(vec![(100, 60), (300, 260), (400, 360)]);
+        let log = |block: u64, recs: &[Vec<u8>]| Log { block, sec: block as i64 - 40, topic: T_BOOK.into(), data: book_log(recs) };
+        let (gone, new) = (book_rec(7, false, false, 110, 40, 5), book_rec(7, true, false, 105, 9, 6));
+        let mut ev: Vec<Event> = Vec::new();
+        {
+            let mut on = |e: Event| -> io::Result<()> { ev.push(e); Ok(()) };
+            let sc = Scale { price: 1, size: 1, tick: 1 };
+            let book = Rebuilt::seeded(&Image { bids: vec![(100, 50)], asks: vec![(110, 40), (120, 80)], levels: 400 });
+            let mut f = Follower { s: spot("MON").unwrap(), book, out: Out { on: &mut on, sc, r: Replay::default(), next_whole: 0 } };
+            f.out.whole(&f.book, 60_500).unwrap();
+            // nothing for more than two minutes, then the best ask goes; the chain's own book a while later says 7 at 120
+            let img = Image { bids: vec![(100, 50)], asks: vec![(105, 9), (120, 7)], levels: 64 };
+            f.apply(&[log(230, &[gone]), log(240, &[new])], BTreeMap::from([(300, (img, true))]), 300, &clock).unwrap();
+        }
+        let best = |t0: i64, t1: i64| -> Vec<(i64, Vec<(f64, f64)>)> {
+            ev.iter().filter_map(|e| match e { Event::Book { t, asks, .. } if (t0..t1).contains(t) => Some((*t, asks.clone())), _ => None }).collect()
+        };
+        let before = vec![(110.0, 40.0), (120.0, 80.0)];
+        assert_eq!(best(60_000, 190_000), vec![(60_500, before.clone()), (120_000, before.clone()), (180_000, before)], "quiet minutes: the book did not change yet");
+        // an order sent right on the third minute, ten seconds before the change: it takes the ask of 110
+        let mut book = truefill_core::tape::Book::default();
+        ev.iter().take_while(|e| e.t() <= 180_000).for_each(|e| book.apply(e));
+        assert_eq!(book.walk(1, 10.0).avg, 110.0);
+        assert_eq!(best(190_000, 300_000), vec![(240_000, vec![(105.0, 9.0), (120.0, 80.0)])], "after both logs, before the chain's book was read");
+        assert!(ev.windows(2).all(|w| w[0].t() <= w[1].t()));
     }
 
     #[test]

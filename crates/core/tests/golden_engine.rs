@@ -91,3 +91,90 @@ fn the_last_part_of_a_day_counts_in_the_sharpe_ratio() {
     }
     println!("{still} hours without a move; {:.4} .. {:.4}", runs[0].sharpe, runs[240].sharpe);
 }
+
+/// Bars an even step apart (or at the times given), flat unless told otherwise: (open, high, low, close).
+fn made(t: Vec<i64>, b: &[(f64, f64, f64, f64)]) -> Data {
+    let col = |f: fn(&(f64, f64, f64, f64)) -> f64| b.iter().map(f).collect::<Vec<f64>>();
+    Data::new(t, col(|x| x.0), col(|x| x.1), col(|x| x.2), col(|x| x.3), vec![1.0; b.len()])
+}
+fn long(share: f64) -> Act { Act::Open { side: 1, size: Size::Share(share), stop: None, take: None } }
+
+/// #846: a bot closed (or turned) at an open far beyond the price that leaves nothing, and the account ended at -$5,000.
+#[test]
+fn no_order_loses_more_than_the_account_has() {
+    let flat = (100.0, 100.0, 100.0, 100.0);
+    let d = made((0..5).map(|i| i * 3_600_000).collect(), &[flat, flat, flat, (85.0, 85.0, 85.0, 85.0), flat]);
+    let short = Act::Open { side: -1, size: Size::Share(1.0), stop: None, take: None };
+    for (name, act) in [("close", Act::Close { why: "Out".into() }), ("turn", short)] {
+        let r = engine::run(Market::of(&d, &[0.0; 5]), Cfg { fee: 0.0, lev: 10.0, ..Cfg::default() }, 1, 5, |i, sim| {
+            if i == 2 { sim.place(long(1.0)); }
+            if i == 3 { sim.place(act.clone()); }
+        });
+        assert_eq!((r.n, r.trades[0].why.as_str()), (1, "Liquidated"), "{name}");
+        assert!(close(r.net, -10_000.0) && close(r.dd, 1.0) && close(r.eq[3], 0.0), "{name}: net {} drop {} account {}", r.net, r.dd, r.eq[3]);
+        assert!(close(r.trades[0].out, 90.0), "{name}: gone at 90, not at the open of 85: {}", r.trades[0].out);
+        assert!(r.sharpe.is_finite());
+    }
+}
+
+/// #846: $30,000 at 5x on a balance of $45 was opened, and its two fees alone left the account at -$255. And funding took
+/// what an account no longer had.
+#[test]
+fn fees_and_funding_do_not_take_an_account_below_zero() {
+    let flat = (100.0, 100.0, 100.0, 100.0);
+    let d = made((0..5).map(|i| i * 3_600_000).collect(), &[flat; 5]);
+    let usd = |x: f64| Act::Open { side: 1, size: Size::Usd(x), stop: None, take: None };
+    let run = |cap: f64, fee: f64, lev: f64, fund: f64, x: f64| engine::run(Market::of(&d, &[fund; 5]), Cfg { cap, fee, lev, ..Cfg::default() }, 1, 5, |i, sim| {
+        if i == 2 { sim.place(usd(x)); }
+        if i == 3 { sim.place(Act::Close { why: "Out".into() }); }
+    });
+    let r = run(45.0, 0.001, 5.0, 0.0, 30_000.0);
+    assert_eq!((r.n, r.net), (0, 0.0), "it can not pay for getting in and out");
+    // 3 % of a position fifty times the balance: the first charge takes it all
+    let r = run(1_000.0, 0.0, 50.0, 3.0, 1_000.0);
+    assert_eq!((r.n, r.trades[0].why.as_str()), (1, "Liquidated"));
+    assert!(close(r.net, -1_000.0) && close(r.dd, 1.0) && r.eq.iter().all(|e| *e >= 0.0), "net {} drop {}", r.net, r.dd);
+}
+
+/// #846: the high the worst drop is counted from began at the first bar's close, so a loss on the first bar was not in it.
+#[test]
+fn the_worst_drop_counts_from_the_deposit() {
+    let flat = (100.0, 100.0, 100.0, 100.0);
+    let d = made((0..5).map(|i| i * 3_600_000).collect(), &[flat, flat, (100.0, 100.0, 90.0, 90.0), (90.0, 90.0, 90.0, 90.0), (90.0, 90.0, 90.0, 90.0)]);
+    let r = engine::run(Market::of(&d, &[0.0; 5]), Cfg { fee: 0.0, ..Cfg::default() }, 2, 5, |i, sim| if i == 2 { sim.place(long(1.0)); });
+    assert!(close(r.net, -1_000.0) && close(r.dd, 0.1) && close(r.dn[0], -0.1), "net {} drop {} {}", r.net, r.dd, r.dn[0]);
+}
+
+/// #846: a day was 24 bars on every timeframe, so 1d candles gave a Sharpe about five times too large and 1m ones a
+/// tenth of it. The same account must read about the same, whatever the candles it is looked at through.
+#[test]
+fn the_sharpe_ratio_is_the_same_on_every_timeframe() {
+    const H: i64 = 3_600_000;
+    // a price known every quarter of an hour, held from the first bar: 200 days
+    let mut seed = 7u64;
+    let mut px = 100.0;
+    let q: Vec<f64> = (0..200 * 96).map(|_| { seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648; px *= 1.0 + (seed as f64 / 2_147_483_648.0 - 0.495) * 0.01; px }).collect();
+    let held = |k: usize, keep: fn(i64) -> bool| {
+        let (mut t, mut b, mut last) = (Vec::new(), Vec::new(), 100.0);
+        for (j, w) in q.chunks(k).enumerate() {
+            let at = 1_699_833_600_000 + (j * k) as i64 * H / 4; // a Monday, 00:00 UTC
+            if !keep(at) { continue; }
+            let c = w[w.len() - 1];
+            t.push(at);
+            b.push((last, f64::max(last, c), f64::min(last, c), c));
+            last = c;
+        }
+        let (d, n) = (made(t, &b), b.len());
+        engine::run(Market::of(&d, &vec![0.0; n]), Cfg { fee: 0.0, ..Cfg::default() }, 0, n, |i, sim| if i == 0 { sim.place(long(1.0)); }).sharpe
+    };
+    let day = held(96, |_| true);
+    for k in [1usize, 2, 4, 16] {
+        let s = held(k, |_| true);
+        assert!((s - day).abs() < 0.12 * day.abs(), "bars of {} minutes: {s:.3}, days: {day:.3}", k * 15);
+    }
+    // candles that rest at the weekend (a file of currencies or stocks): the days they rest are days of the year too
+    let week = |t: i64| (t / (24 * H) + 3).rem_euclid(7) < 5;
+    let (hours, days) = (held(4, week), held(96, week));
+    assert!((hours - days).abs() < 0.12 * days.abs(), "weekdays only, on hours {hours:.3}, on days {days:.3}");
+    assert!((days - day).abs() < 0.12 * day.abs(), "a weekend's move comes on Monday: {days:.3}, every day {day:.3}");
+}

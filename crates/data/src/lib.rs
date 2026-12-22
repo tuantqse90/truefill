@@ -19,6 +19,7 @@ mod kuru;
 mod lighter;
 mod net;
 mod okx;
+pub mod publish;
 pub mod release;
 mod store;
 
@@ -28,7 +29,7 @@ pub use binance::Binance;
 pub use error::Error;
 pub use fetch::{download, fill_gaps, Progress, Summary};
 pub use hyperliquid::Hyperliquid;
-pub use kuru::{Fees as KuruFees, Kuru, Replay};
+pub use kuru::{Fees as KuruFees, Kuru, Replay, Taker as KuruTaker};
 pub use lighter::Lighter;
 pub use net::banned_until;
 pub use okx::{BookDay, BookGot, BookProgress, Okx};

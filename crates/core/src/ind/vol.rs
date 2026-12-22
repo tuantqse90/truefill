@@ -7,9 +7,6 @@ use crate::data::Data;
 use crate::plot::{ar, dt, fl, hs, ln, lnc, Plot};
 use crate::series::*;
 
-/// Bars in a year. The reference turns every estimate into a yearly figure as if each bar were one hour.
-const YEAR: f64 = 8760.0;
-
 /// `W(v)` of the reference: a band's width, in deviations or in ranges.
 pub(super) fn width(v: f64) -> PSpec { pf("k", "Width", v, 0.5, 5.0, 0.5) }
 
@@ -76,19 +73,24 @@ pub fn register(r: &mut Registry) {
         |d, p| vec![ar(m2(&atr(d, p.u("n")), &d.c, |x, y, _| 100.0 * x / y)).c("v")], "The same range as a percent of price.", Opts::new().own().no_vote().u("%"));
     r.add("vol", "trng", "True range", "true_range", vec![], |d, _| vec![hs(tr(d)).c("v")], "The full travel of each bar, gaps included.", Opts::new().own().no_vote());
     r.add("vol", "std", "Standard deviation", "stdev", vec![pn(20.0)], |d, p| vec![ar(dev(&d.c, p.u("n"), 0)).c("v")], "How spread out the last closes are.", Opts::new().own().no_vote());
+    // yearly figures count the bars a year of the timeframe has; the reference knows 1h only, where that is 8,760
     r.add("vol", "hv", "Historical volatility", "hist_vol", vec![pn(20.0)], |d, p| {
+        let year = d.bars_a_year();
         let ret = mk(d.n, |i| if i > 0 { (d.c[i] / d.c[i - 1]).ln() } else { f64::NAN });
-        vec![ar(m1(&dev(&ret, p.u("n"), 1), |x, _| x * sq(YEAR) * 100.0)).c("v")]
+        vec![ar(m1(&dev(&ret, p.u("n"), 1), |x, _| x * sq(year) * 100.0)).c("v")]
     }, "Yearly volatility from closes.", Opts::new().own().no_vote().u("%"));
     r.add("vol", "park", "Parkinson", "parkinson", vec![pn(20.0)], |d, p| {
+        let year = d.bars_a_year();
         let q = mk(d.n, |i| (d.h[i] / d.l[i]).ln().powi(2));
-        vec![ar(m1(&sma(&q, p.u("n")), |x, _| sq(x / (4.0 * LN_2) * YEAR) * 100.0)).c("v")]
+        vec![ar(m1(&sma(&q, p.u("n")), |x, _| sq(x / (4.0 * LN_2) * year) * 100.0)).c("v")]
     }, "Yearly volatility from highs and lows.", Opts::new().own().no_vote().u("%"));
     r.add("vol", "gk", "Garman Klass", "garman_klass", vec![pn(20.0)], |d, p| {
+        let year = d.bars_a_year();
         let q = mk(d.n, |i| 0.5 * (d.h[i] / d.l[i]).ln().powi(2) - (2.0 * LN_2 - 1.0) * (d.c[i] / d.o[i]).ln().powi(2));
-        vec![ar(m1(&sma(&q, p.u("n")), |x, _| sq(max(x, 0.0) * YEAR) * 100.0)).c("v")]
+        vec![ar(m1(&sma(&q, p.u("n")), |x, _| sq(max(x, 0.0) * year) * 100.0)).c("v")]
     }, "Yearly volatility from all four prices.", Opts::new().own().no_vote().u("%"));
     r.add("vol", "yz", "Yang Zhang", "yang_zhang", vec![pn(20.0)], |d, p| {
+        let year = d.bars_a_year();
         let n = p.u("n");
         let nf = n as f64;
         // overnight gaps, open to close moves, and the Rogers Satchell term of each bar
@@ -97,7 +99,7 @@ pub fn register(r: &mut Registry) {
         let rs = sma(&mk(d.n, |i| if i > 0 { (d.h[i] / d.o[i]).ln() * (d.h[i] / d.c[i]).ln() + (d.l[i] / d.o[i]).ln() * (d.l[i] / d.c[i]).ln() } else { f64::NAN }), n);
         let (so, sc) = (dev(&o, n, 1), dev(&c, n, 1));
         let k = 0.34 / (1.34 + (nf + 1.0) / (nf - 1.0));
-        vec![ar(mk(d.n, |i| sq((so[i].powi(2) + k * sc[i].powi(2) + (1.0 - k) * rs[i]) * YEAR) * 100.0)).c("v")]
+        vec![ar(mk(d.n, |i| sq((so[i].powi(2) + k * sc[i].powi(2) + (1.0 - k) * rs[i]) * year) * 100.0)).c("v")]
     }, "The steadiest yearly estimate, counts gaps too.", Opts::new().own().no_vote().u("%"));
     r.add("vol", "chv", "Chaikin volatility", "chaikin_vol", vec![pn(10.0), pf("r", "Change", 10.0, 2.0, 60.0, 1.0)],
         |d, p| vec![ar(roc(&ema(&sub(&d.h, &d.l), p.u("n")), p.u("r"))).c("ud")], "Is the range growing or shrinking?", Opts::new().own().lv(&[0.0]).no_vote().u("%"));

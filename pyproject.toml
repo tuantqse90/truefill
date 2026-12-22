@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "truefill"
-version = "0.1.3"
+version = "0.1.4"
 description = "Write a trading bot in Python and test it on past candles. The library behind the Truefill app."
 requires-python = ">=3.10"
 license = "Apache-2.0"
