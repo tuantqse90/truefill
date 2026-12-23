@@ -4,7 +4,8 @@
 //! 1. the starter bot MaCross on the sample, run by the app's own Python: the golden figure (+5,066.73 in 118 trades);
 //! 2. the order book path: a written recording (the same twelve minutes every time, `book_stream`) quoted by the
 //!    built-in rule and by a Python maker bot, through the same simulator as true fill. Their answers are pinned
-//!    (`RULE`, `MAKER`): a build whose library, worker or simulator moved gives another answer and fails.
+//!    (`RULE`, `MAKER`): a build whose library, worker or simulator moved gives another answer and fails;
+//! 3. a feature that is off is off: Bring trades answers only when its switch is on (`cmd::bring_switch`).
 //!
 //! `crates/host/tests/check.rs` runs it with the package's environment, so the pinned figures are checked by
 //! `cargo test` before any release is built.
@@ -139,9 +140,12 @@ pub fn self_check(h: &Arc<Host>, root: &Path) -> Value {
             json!({ "ok": rule["ok"] == true && maker["ok"] == true, "rule": rule, "maker": maker })
         }
     };
+    // a feature that is off answers nothing: Bring trades (#844) is refused unless its switch is on
+    let answers = dispatch(h, "bring.list", json!({}))["ok"] == true;
+    let bring = json!({ "ok": answers == crate::cmd::bring_switch(), "switch": crate::cmd::bring_switch(), "answers": answers });
     json!({
-        "ok": golden && book["ok"] == true,
+        "ok": golden && book["ok"] == true && bring["ok"] == true,
         "bot": "ma_cross.py", "net": net, "trades": trades, "golden": golden, "error": a["error"],
-        "book": book,
+        "book": book, "bring": bring,
     })
 }

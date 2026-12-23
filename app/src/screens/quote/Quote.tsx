@@ -13,6 +13,7 @@ import { A, go, Screen } from '../../router';
 import { rpc, useEvents, useJob } from '../../rpc';
 import { alpha, FONT, P } from '../../theme';
 import { B2, baseOf, Card, Coin, Confirm, Grow, Icon, Named, Note, Panel, Pills } from '../../ui';
+import { OldNote, oldSaid } from '../fill/Old';
 import { px } from '../paper/parts';
 import { Maker, Mk, Point, Prog, QFill, Quoted, QuoteState, Rule, Run, RunRow, Sides } from './types';
 
@@ -121,7 +122,7 @@ function Runs({ rows, at }: { rows: RunRow[]; at: string | null }) {
           style={{ display: 'grid', gridTemplateColumns: '18px minmax(0,1fr) auto', gap: 9, alignItems: 'center', height: 44, flex: 'none', padding: '0 14px', border: 0, borderTop: '1px solid var(--grid)', background: r.id === at ? 'var(--rai)' : 'transparent', color: 'var(--ink)', textAlign: 'left', width: '100%' }}>
           <Coin s={r.market.symbol} z={18} />
           <span style={{ minWidth: 0 }}>
-            <span style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600, fontSize: 13, whiteSpace: 'nowrap' }}>{mkName(r.market)}{r.on ? <span aria-label="running" style={{ width: 7, height: 7, borderRadius: 4, background: 'var(--up)' }} /> : null}</span>
+            <span style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600, fontSize: 13, whiteSpace: 'nowrap' }}>{mkName(r.market)}{r.on ? <span aria-label="running" style={{ width: 7, height: 7, borderRadius: 4, background: 'var(--up)' }} /> : null}{r.old ? <span title={oldSaid(r.old, r.market.venue)} style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--tr)' }}>Out of date</span> : null}</span>
             <span style={{ display: 'block', color: r.error ? 'var(--dn)' : 'var(--low)', fontSize: 12, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{r.bot ? r.bot + ', ' : ''}{r.kind === 'live' ? (r.on ? 'live, since ' + dtime(r.t) : r.error ? 'stopped on a mistake' : 'quoted live on paper') : 'test, ' + dtime(r.from)}, {r.fills_n} fills</span>
           </span>
           <span style={{ fontWeight: 650, fontSize: 13.5, color: tone(r.pnl) }}>{r.pnl === null ? '' : money(r.pnl, 2)}</span>
@@ -262,8 +263,11 @@ function Fills({ list, total }: { list: QFill[]; total: number }) {
   );
 }
 
+/** Made by a Truefill that took a quiet Hyperliquid market for a lost line (no version: 0.1.3 or older). */
+const before015 = (v?: string | null) => !v || v.localeCompare('0.1.5', 'en', { numeric: true }) < 0;
+
 /** One run whole: what it is, the answer, the line, the markouts, the fills. */
-function Shown({ run, onStop, onDelete }: { run: Run; onStop: () => void; onDelete: () => void }) {
+function Shown({ run, onStop, onDelete, onAgain }: { run: Run; onStop: () => void; onDelete: () => void; onAgain: () => void }) {
   const q = run.answer, c = run.cfg, r = c.rule, m = run.market, b = run.bot;
   const by = b ? `Quoted by ${b.name} (${b.file})${q.looks ? `, asked ${q.looks.toLocaleString('en-US')} times` : ''}`
     : `${'bps' in r.spread ? r.spread.bps + ' bps' : r.spread.ticks + (r.spread.ticks === 1 ? ' tick' : ' ticks')} from the mid, ${'usd' in r.size ? money(r.size.usd, 0, false) : coins(r.size.coins) + ' ' + baseOf(m.symbol)} a quote${r.sides === 'both' ? '' : r.sides === 'bid' ? ', bid only' : ', ask only'}`;
@@ -284,6 +288,7 @@ function Shown({ run, onStop, onDelete }: { run: Run; onStop: () => void; onDele
         <Grow />
         {run.on ? <B2 icon="stop" onClick={onStop}>Stop</B2> : <B2 kind="ghost" icon="trash" onClick={onDelete}>Delete</B2>}
       </Card>
+      {run.old ? <OldNote old={run.old} venue={m.venue} onAgain={onAgain} /> : null}
       {run.error ? (
         <Card style={{ padding: '12px 18px', gap: 4, flex: 'none', background: 'var(--dn)', color: 'var(--inkon)' }}>
           <div style={{ fontSize: 14, fontWeight: 650 }}>{run.error.title || 'Stopped'}{run.error.here && run.error.line ? `, line ${run.error.line}` : ''}: {run.error.short}</div>
@@ -305,10 +310,11 @@ function Shown({ run, onStop, onDelete }: { run: Run; onStop: () => void; onDele
           <Markouts q={q} />
           <Card style={{ padding: '12px 16px', gap: 6, fontSize: 12.5, color: 'var(--mid)', lineHeight: 1.5, flex: 'none' }}>
             <div style={{ color: 'var(--ink)', fontWeight: 600 }}>How it was filled</div>
-            <div>Each quote joined the back of its price's queue and filled only when trades took what was ahead of it, or when the book moved through it. A quote reached the book {c.submit_ms} ms after it was decided and a cancel took {c.cancel_ms} ms; a quote that would have taken was refused. Prices are on the book's step of {q.tick === null ? 'the book' : q.tick}.</div>
+            <div>Each quote joined the back of its price's queue and filled only when trades took what was ahead of it, or when the book moved through it. A quote reached the book {c.submit_ms} ms after it was decided and a cancel took {c.cancel_ms} ms; a quote that would have taken was refused. The public book shows how much waits at a price, not who leaves, so the place in the queue is an estimate: a real order can fill sooner or later. Prices are on the book's step of {q.tick === null ? 'the book' : q.tick}.</div>
             {b ? <div>{b.name} was asked every so often, when one of its quotes filled and when the best price moved, and chose the quotes; a quote at a price it already had kept its place.</div>
               : <div>The most to hold stops a quote that would add to what is held, valued at the mid when the quote is sent. It never sells what is held.</div>}
-            {q.holes ? <div>A gap of more than {c.gap_ms / 1000} s with no word from the venue is a hole: every quote is taken as gone, and its time is left out.</div> : null}
+            {q.holes ? <div>A gap of more than {c.gap_ms / 1000} s with no word from the venue is a hole: every quote is taken as gone, and its time is left out.{m.venue === 'hyperliquid' && run.kind === 'test' ? ' A recording made before Truefill 0.1.5 can not tell a cut line from a market where nothing changed, so some of these holes may be a quiet market.' : ''}</div> : null}
+            {run.kind === 'live' && m.venue === 'hyperliquid' && before015(run.made_by) ? <div>This bot was started with Truefill {run.made_by || '0.1.3 or older'}. Up to 0.1.4, minutes in which nothing changed were left out, as if the line was lost. Since 0.1.5 they count as trading time. Start a new bot for a result counted one way.</div> : null}
           </Card>
           {run.printed ? (
             <Panel title="Printed" style={{ ...R, flex: '0 1 auto', minHeight: 0 }} bodyStyle={{ overflow: 'auto', maxHeight: 220 }}>
@@ -395,6 +401,17 @@ const Quote: Screen = ({ params, query }) => {
     } catch (e) { setErr((e as Error).message); }
     clear();
   };
+  // a test an older Truefill made, run once more as it was set up (#879); the old one stays in the list until deleted
+  const again = async () => {
+    if (!run) return;
+    setErr(null);
+    try {
+      const j = await start('quote.again', { id: run.id });
+      if (j.state === 'done' && j.result) { setRun(j.result); void load(st!.market, true); go('quote/' + j.result.id); }
+      else if (j.state === 'failed') setErr(j.error?.message || 'The test failed.');
+    } catch (e) { setErr((e as Error).message); }
+    clear();
+  };
   const live = async () => {
     const a = args();
     if (!a) return;
@@ -424,7 +441,7 @@ const Quote: Screen = ({ params, query }) => {
   }
   const running = job?.state === 'running', shown = run && (!id || run.id === id) ? run : null;
   const right = running ? <Running p={job.progress} onStop={stop} />
-    : shown ? <Shown run={shown} onStop={() => setAsk('stop')} onDelete={() => setAsk('delete')} />
+    : shown ? <Shown run={shown} onStop={() => setAsk('stop')} onDelete={() => setAsk('delete')} onAgain={() => void again()} />
     : (
       <Card style={{ padding: 28, gap: 10, alignSelf: 'start' }}>
         <Named s={st.market.symbol} z={24} gap={10} style={{ fontSize: 20, fontWeight: 650, letterSpacing: '-.02em' }}>Test a quoting rule on {mkName(st.market)}</Named>

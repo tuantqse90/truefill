@@ -1,5 +1,6 @@
 // What the host answers for paper market making (`crates/host/src/cmd/quote.rs`, the figures from
 // `crates/fill/src/quote.rs`). A new field there = a new field here.
+import type { Old } from '../fill/types';
 
 export type Mk = { venue: string; symbol: string };
 /** How far each quote is from the centre: bps of the mid, or price steps of the book. */
@@ -36,10 +37,14 @@ export type Trouble = { type?: string; message?: string; line?: number | null; f
 export type Run = {
   id: string; kind: 'test' | 'live'; market: Mk; cfg: Cfg; fee_from: 'venue' | 'chain' | 'set' | 'unknown'; t: number; on: boolean; stopped: number | null;
   line: string | null; why: string | null; answer: Quoted; bot?: Maker | null; printed?: string; error?: Trouble | null;
+  /** A test made by a Truefill that priced its venue another way: not today's answer (#879). */
+  old?: Old | null;
+  /** The Truefill that made it (none: 0.1.3 or older). */
+  made_by?: string | null;
 };
 export type RunRow = {
   id: string; kind: 'test' | 'live'; market: Mk; t: number; on: boolean; stopped: number | null; line: string | null; rule: Rule; bot?: string | null; error?: string | null;
-  from: number; to: number; covered_ms: number; fills_n: number; volume: number; inv: number; pnl: number | null; pnl_bps: number | null;
+  from: number; to: number; covered_ms: number; fills_n: number; volume: number; inv: number; pnl: number | null; pnl_bps: number | null; old?: Old | null;
 };
 /** A market with a recording: its stretches `[from, to]`, oldest first. */
 export type Recorded = Mk & { events: number; bytes: number; stretches: [number, number][] };

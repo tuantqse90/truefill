@@ -238,6 +238,21 @@ fn over_top(book: &Book, t: i64, bids: &[(f64, f64)], asks: &[(f64, f64)]) -> Ve
     out
 }
 
+/// How long a recording may say nothing while the venue goes on sending the same book.
+const STILL_MS: i64 = 1_000;
+
+/// The events of a short book over the one held. A book that changed nothing is news too: after a second of it the
+/// best price is written once more, as it is. So a quiet market is no hole in a recording, and a cut line, which
+/// sends no book at all, still is one.
+fn short_book(book: &Book, t: i64, bids: &[(f64, f64)], asks: &[(f64, f64)]) -> Vec<Event> {
+    let mut out = over_top(book, t, bids, asks);
+    if out.is_empty() && t - book.t >= STILL_MS {
+        let best = book.bid().map(|x| (1, x)).or_else(|| book.ask().map(|x| (-1, x)));
+        out.extend(best.map(|(side, (price, size))| Event::Level { t, side, price, size }));
+    }
+    out
+}
+
 fn num(v: &Value) -> Option<f64> {
     match v { Value::String(s) => s.parse().ok(), Value::Number(n) => n.as_f64(), _ => None }.filter(|x: &f64| x.is_finite())
 }
@@ -532,7 +547,7 @@ impl Feed {
                 events.into_iter().flat_map(|e| match &e {
                     Event::Book { t, bids, asks } if bids.len() <= HL_FAST && asks.len() <= HL_FAST => {
                         top = Some((*t, bids.clone(), asks.clone()));
-                        if g.whole { over_top(&g.book, *t, bids, asks) } else { Vec::new() }
+                        if g.whole { short_book(&g.book, *t, bids, asks) } else { Vec::new() }
                     }
                     // the deep book can be older than the short one already shown: keep the fresher top on it
                     Event::Book { t, .. } => match &top {
@@ -731,6 +746,31 @@ mod tests {
         // a side shorter than the venue shows is the whole side
         for e in over_top(&book, 3, &[(90.0, 1.0)], &na) { book.apply(&e); }
         assert_eq!(book.bids(usize::MAX), vec![(90.0, 1.0)]);
+    }
+
+    /// A quiet market: the venue goes on sending the same short book, and the recording says so once a second. A cut
+    /// line sends none, so the recording is silent and its reader takes that for a hole.
+    #[test]
+    fn a_quiet_market_is_no_hole_and_a_cut_line_is_one() {
+        let (bids, asks): (Vec<_>, Vec<_>) = ((0..5).map(|i| (100.0 - i as f64, 1.0)).collect(), (0..5).map(|i| (101.0 + i as f64, 1.0)).collect());
+        let mut book = Book::default();
+        book.apply(&Event::Book { t: 0, bids: bids.clone(), asks: asks.clone() });
+        let mut times = vec![0i64];
+        // a book every half second for a minute, then nothing for six seconds, then the line is back
+        for t in (500..=60_000).step_by(500).chain([66_000]) {
+            for e in short_book(&book, t, &bids, &asks) {
+                assert_eq!(e, Event::Level { t, side: 1, price: 100.0, size: 1.0 }, "it changes nothing");
+                book.apply(&e);
+                times.push(t);
+            }
+        }
+        let gaps: Vec<i64> = times.windows(2).map(|w| w[1] - w[0]).collect();
+        assert_eq!((times.len(), gaps.iter().filter(|g| **g > 5_000).count(), gaps.last()), (62, 1, Some(&6_000)), "{times:?}");
+        assert!(gaps[..gaps.len() - 1].iter().all(|g| *g == 1_000));
+        // a book that changed says what changed and nothing more
+        let mut new = bids.clone();
+        new[0].1 = 2.0;
+        assert_eq!(short_book(&book, 70_000, &new, &asks), vec![Event::Level { t: 70_000, side: 1, price: 100.0, size: 2.0 }]);
     }
 
     #[test]

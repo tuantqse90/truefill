@@ -4,7 +4,29 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
+
+
+def _dataset(path: str):
+    """The market a test runs on, or what is wrong with the file: the bot has nothing to do with it."""
+    import truefill as tf
+
+    if not os.path.isfile(path):
+        raise SystemExit(f"There is no file {path}")
+    try:
+        return tf.Session.load(path)
+    except (RuntimeError, ValueError) as e:
+        raise SystemExit(f"{path}: {e}\nA dataset is a .tfd file. The app keeps one for each market you tested, in cache/ inside its data folder.") from None
+
+
+def _tiny(r: dict, cash: float, lev: float) -> int:
+    """Orders of a dollar or less while there was more than $100: a plain number is dollars, not a share."""
+    n = 0
+    for t in r["trades"]:
+        n += 0 < t["q"] * t["inp"] / lev <= 1.001 and cash > 100
+        cash += t["net"]
+    return n
 
 
 def main(argv=None) -> int:
@@ -43,6 +65,7 @@ def main(argv=None) -> int:
             args = ", ".join(str(p["default"]) for p in x["params"])
             print(f'{x["py"] + "(" + args + ")":44} {x["name"]}')
         return 0
+    data = _dataset(a.data) if a.cmd == "test" else None
     try:
         if a.cmd == "describe":
             print(json.dumps(_run.describe(a.file), indent=2))
@@ -51,11 +74,11 @@ def main(argv=None) -> int:
         for kv in a.set:
             k, _, v = kv.partition("=")
             params[k] = tf._share(v) if v.endswith("%") else (int(v) if v.lstrip("-").isdigit() else float(v))
-        r = _run.test(a.file, a.data, params, a.i0, a.i1, a.cash, float(tf._share(a.fee)), a.name, lev=a.leverage, funding=not a.no_funding)
+        r = _run.test(a.file, data, params, a.i0, a.i1, a.cash, float(tf._share(a.fee)), a.name, lev=a.leverage, funding=not a.no_funding)
     except Exception as e:  # noqa: BLE001
         x = _run.explain(e, getattr(a, "file", None))
         print(f'{x["type"]}: {x["message"]}', file=sys.stderr)
-        if x.get("file"):
+        if x.get("file") and x.get("line"):
             print(f'  {x["file"]}, line {x["line"]}' + (f', in {x["function"]}' if x.get("function") else ""), file=sys.stderr)
         return 1
     if a.json:
@@ -64,6 +87,9 @@ def main(argv=None) -> int:
     sign = "+" if r["net"] >= 0 else "-"
     print(f'{r["bot"]}  {sign}${abs(r["net"]):,.2f}  {r["n"]} trades')
     print(f'won {r["win"] * 100:.0f}%   worst drop {r["dd"] * 100:.1f}%   Sharpe {r["sharpe"]:.2f}   fees ${r["fees"]:,.2f}   funding ${r["fund"]:,.2f}')
+    small = _tiny(r, a.cash, a.leverage)
+    if small:
+        print(f'{small:,} {"order" if small == 1 else "orders"} of $1 or less. A plain number is dollars: buy(0.5) buys half a dollar. Half the balance is buy("50%").')
     return 0
 
 

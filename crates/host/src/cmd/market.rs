@@ -1302,12 +1302,12 @@ mod tests {
         let h = host("rows");
         let o = overview(&h);
         let kinds: Vec<&str> = o["rows"].as_array().unwrap().iter().map(|r| r["kind"].as_str().unwrap()).collect();
-        assert_eq!(kinds, ["candles", "funding", "perp"]);
+        // the sample carries its own candles and funding only (#904): no row of other figures
+        assert_eq!(kinds, ["candles", "funding"]);
         assert_eq!((o["rows"][0]["bytes"].as_u64(), o["rows"][1]["bytes"].as_u64(), o["rows"][1]["count"].as_u64()), (Some(460_800), Some(153_600), Some(9600)));
-        assert_eq!(o["bytes"].as_u64(), Some(460_800 + 153_600 + o["rows"][2]["bytes"].as_u64().unwrap()));
-        assert_eq!(o["rows"][2]["series"].as_array().unwrap().len(), 8);
+        assert_eq!(o["bytes"].as_u64(), Some(460_800 + 153_600));
         assert!(o["folder"].as_str().unwrap().ends_with("data"));
-        // deleting the only timeframe takes the funding and the figures with it
+        // deleting the only timeframe takes the funding with it
         let left = remove(&h, &sol()).unwrap();
         assert_eq!(left, json!([]));
         let o = overview(&h);

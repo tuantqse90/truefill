@@ -10,20 +10,22 @@ import { Screen } from '../../router';
 import { rpc, useJob } from '../../rpc';
 import { B2, baseOf, Card, Grow, Named, Note, Panel } from '../../ui';
 import { Book } from './Book';
+import { OldNote } from './Old';
 import { Past } from './Past';
 import { Check, Day, FillState, Prog, Win } from './types';
 
 const INK = '#060708';
 const tone = (x: number) => (x >= 0 ? 'var(--up)' : 'var(--dn)');
 
-/** The yellow answer: the share of the candle profit that is left at true fill. */
-function Kept({ c }: { c: Check }) {
-  const k = c.kept;
+/** The yellow answer: the share of the candle profit that is left at true fill. Grey when an older Truefill made it:
+ * it is not today's figure (#879). */
+function Kept({ c, old }: { c: Check; old?: boolean }) {
+  const k = c.kept, fg = old ? 'var(--mid)' : INK;
   return (
-    <div style={{ ...R, background: 'var(--yel)', color: INK, padding: '14px 16px 16px', flex: 'none' }}>
+    <div style={{ ...R, background: old ? 'var(--rai)' : 'var(--yel)', color: fg, padding: '14px 16px 16px', flex: 'none' }}>
       <div style={{ fontSize: 14, fontWeight: 600 }}>{k === null ? 'True fill, against candles' : 'Profit kept at true fill'}</div>
       <div style={{ fontSize: k === null ? 64 : 128, lineHeight: 0.95, fontWeight: 700, letterSpacing: '-.07em', margin: k === null ? '10px 0 12px -3px' : '4px 0 8px -6px', whiteSpace: 'nowrap' }}>{k === null ? money(c.true_net - c.candles, 0) : Math.round(k * 100) + '%'}</div>
-      {k === null ? null : <div style={{ height: 12, borderRadius: 4, background: INK + '2E', overflow: 'hidden' }}><div style={{ height: 12, width: `${Math.max(0, Math.min(1, k)) * 100}%`, background: INK }} /></div>}
+      {k === null ? null : <div style={{ height: 12, borderRadius: 4, background: old ? 'var(--grid)' : INK + '2E', overflow: 'hidden' }}><div style={{ height: 12, width: `${Math.max(0, Math.min(1, k)) * 100}%`, background: fg }} /></div>}
       <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13, fontWeight: 600, marginTop: 8 }}><span>{money(c.true_net, 0)} true fill</span><span>{money(c.candles, 0)} on candles</span></div>
     </div>
   );
@@ -168,7 +170,7 @@ const Fill: Screen = ({ params }) => {
     <>{bar}
       <main style={{ ...GRID, gridTemplateColumns: '300px minmax(0,1fr)' }}>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minHeight: 0 }}>
-          {done ? <><Kept c={done} /><Where c={done} /><Trades c={done} newer={st.newer} onPick={(t) => setWin({ t0: t - 50_000, t1: t + 50_000 })} /></> : (
+          {done ? <>{st.old ? <OldNote old={st.old} venue={market.venue} /> : null}<Kept c={done} old={!!st.old} /><Where c={done} /><Trades c={done} newer={st.newer} onPick={(t) => setWin({ t0: t - 50_000, t1: t + 50_000 })} /></> : (
             <Card style={{ padding: 16, gap: 10, flex: 1 }}>
               <div style={{ fontSize: 15, fontWeight: 650 }}>{none ? 'No trade inside the recording yet' : said?.error ? 'The bot stopped with an error' : 'Check this bot at true fill'}</div>
               <div style={{ fontSize: 12.5, color: 'var(--mid)', lineHeight: 1.5 }}>
@@ -191,7 +193,7 @@ const Fill: Screen = ({ params }) => {
             <div style={{ fontSize: 12, color: 'var(--low)' }}>{dtime(bounds.t0)} to {dtime(bounds.t1)} UTC</div>
             {err ? <div style={{ fontSize: 12, color: 'var(--dn)' }}>{err}</div> : null}
             <div style={{ display: 'flex', gap: 8, marginTop: 2 }}>
-              <B2 kind={done && !st.newer ? 'plain' : 'main'} icon="layers" onClick={() => void check()} style={{ flex: 1 }}>{done ? 'Check again' : 'Check true fill'}</B2>
+              <B2 kind={done && !st.newer && !st.old ? 'plain' : 'main'} icon="layers" onClick={() => void check()} style={{ flex: 1 }}>{done ? (st.old ? 'Run it again' : 'Check again') : 'Check true fill'}</B2>
               {st.past || !st.live ? null : <B2 kind="ghost" onClick={() => void record(!rec?.on)} disabled={busy}>{rec?.on ? 'Stop' : 'Record'}</B2>}
             </div>
             {st.past ? (

@@ -2,7 +2,7 @@
 
 use truefill_core::engine::{self, Act, Market, Size, Trade};
 use truefill_core::tape::{Book, Event, Walk};
-use truefill_fill::{check, click, coverage, market, moments, stage, Cfg, FillError};
+use truefill_fill::{check, check_bars, check_one, click, coverage, market, moments, orders, stage, Bars, Cfg, FillError, Limit};
 
 fn cfg(delay_ms: u64) -> Cfg { Cfg::new(delay_ms, 0.00028) }
 
@@ -171,7 +171,7 @@ fn a_stop_that_gaps_fills_worse_than_the_stop() {
         Event::Level { t: 5_200, side: 1, price: 96.5, size: 0.5 },
         Event::Level { t: 6_000, side: 1, price: 96.0, size: 5.0 },
     ];
-    let t = trade(1, 1_000, 4_000, 100.0, 98.0, 2.0, "Stop");
+    let t = trade(1, 1_000, 5_000, 100.0, 98.0, 2.0, "Stop");
     let c = check(&ev, &[t.clone()], 1_000, &cfg(250));
     assert_eq!((c.covered, c.skipped), (1, 0));
     let r = &c.rows[0];
@@ -185,23 +185,66 @@ fn a_stop_that_gaps_fills_worse_than_the_stop() {
     assert!((r.delay + r.stop + r.book - (r.true_net - r.candles)).abs() < 1e-9);
     println!("stop at {:.2}, filled at {:.4}: {:.2} USD past the stop on 2 coins", t.out, r.exit, r.stop);
 
-    // The touch alone triggers it too: no trade prints, the bids are pulled under the stop.
+    // The book alone does not trigger it: the bids are pulled under the stop, and nobody trades there in its bar.
     let quiet: Vec<Event> = ev.iter().filter(|e| !matches!(e, Event::Trade { .. })).cloned().collect();
-    assert_eq!(check(&quiet, &[t.clone()], 1_000, &cfg(250)).rows[0].t_exit, 5_250);
+    let c = check(&quiet, &[t.clone()], 1_000, &cfg(250));
+    assert_eq!((c.covered, c.skips[0].at, c.skips[0].why), (0, "exit", FillError::Untouched));
+    assert_eq!(FillError::Untouched.to_string(), "Nobody traded at the stop's level in that bar.");
     // A short's stop is above: it is hit when the price rises to it.
     let up = vec![
         Event::Book { t: 1_000, bids: vec![(99.75, 5.0)], asks: vec![(100.0, 5.0), (100.25, 5.0)] },
         Event::Level { t: 2_000, side: 1, price: 99.75, size: 4.0 },
+        Event::Trade { t: 3_000, price: 102.0, size: 1.0, side: 1 },
         Event::Book { t: 3_000, bids: vec![(102.0, 5.0)], asks: vec![(102.5, 1.0), (103.0, 5.0)] },
         Event::Level { t: 4_000, side: 1, price: 102.0, size: 4.0 },
     ];
-    let s = check(&up, &[trade(-1, 1_000, 2_000, 99.75, 101.0, 2.0, "Stop")], 1_000, &cfg(0));
+    let s = check(&up, &[trade(-1, 1_000, 3_000, 99.75, 101.0, 2.0, "Stop")], 1_000, &cfg(0));
     let r = &s.rows[0];
     assert_eq!((r.entry, r.exit, r.t_exit), (99.75, (102.5 + 103.0) / 2.0, 3_000));
     assert!((r.stop - -2.0 * (r.exit - 101.0)).abs() < 1e-9 && r.stop < 0.0);
     // A stop the recording never shows reached can not be priced.
     let never = check(&ev[..2], &[t], 1_000, &cfg(250));
     assert_eq!((never.covered, never.skipped, never.skips[0].at, never.skips[0].why), (0, 1, "exit", FillError::Outside));
+}
+
+#[test]
+fn a_stop_waits_for_a_trade_at_its_level() {
+    // Long 2 coins with a stop at 98. The bid is under it at 3,000; the first sale there prints at 5,000, when the bid is at 96.
+    let ev = vec![
+        Event::Book { t: 1_000, bids: vec![(99.75, 5.0)], asks: vec![(100.0, 5.0)] },
+        Event::Book { t: 3_000, bids: vec![(97.75, 5.0)], asks: vec![(98.5, 5.0)] },
+        Event::Trade { t: 4_000, price: 98.5, size: 1.0, side: 1 },
+        Event::Trade { t: 5_000, price: 98.0, size: 1.0, side: -1 },
+        Event::Book { t: 5_000, bids: vec![(96.0, 5.0)], asks: vec![(97.0, 5.0)] },
+        Event::Level { t: 6_500, side: 1, price: 96.0, size: 4.0 },
+    ];
+    let t = trade(1, 1_000, 2_000, 100.0, 98.0, 2.0, "Stop");
+    // with a price limit too wide to bind, every answer below is the same
+    let exit = |ev: &[Event], t: &Trade, k: Cfg| { let c = check(ev, &[t.clone()], 4_000, &k); let held = check(ev, &[t.clone()], 4_000, &Cfg { limit: Some(Limit { share: 0.5, mid: false }), ..k }); assert_eq!((&c.rows, &c.skips), (&held.rows, &held.skips)); c.rows.first().map(|r| (r.t_exit, r.exit)).ok_or_else(|| (c.skips[0].at, c.skips[0].why)) };
+    assert_eq!(exit(&ev, &t, cfg(0)), Ok((5_000, 96.0)));
+    // nobody traded there in its bar
+    let quiet: Vec<Event> = ev.iter().filter(|e| !matches!(e, Event::Trade { price, .. } if *price == 98.0)).cloned().collect();
+    assert_eq!(exit(&quiet, &t, cfg(0)), Err(("exit", FillError::Untouched)));
+    // somebody did, when it was over: a trade of its last moment counts, one of the next bar's first does not
+    let late = |at: i64| { let mut e = quiet.clone(); e.insert(4, Event::Trade { t: at, price: 97.9, size: 0.5, side: -1 }); e };
+    assert_eq!(exit(&late(5_999), &t, cfg(0)).map(|x| x.0), Ok(5_999));
+    assert_eq!(exit(&late(6_000), &t, cfg(0)), Err(("exit", FillError::Untouched)));
+    // a silence that runs across the end of the bar is a hole in it, one after it is not
+    let still = |last: i64| { let mut e = quiet[..4].to_vec(); if last > 5_000 { e.push(Event::Level { t: last, side: 1, price: 96.0, size: 4.0 }); } e.push(Event::Level { t: 12_000, side: 1, price: 96.0, size: 3.0 }); e };
+    assert_eq!(exit(&still(5_000), &t, cfg(0)), Err(("exit", FillError::Gap)));
+    assert_eq!(exit(&still(5_900), &t, cfg(0)), Err(("exit", FillError::Untouched)));
+    // and when the recording ends inside the bar, it has no word
+    assert_eq!(exit(&quiet[..3], &t, cfg(0)), Err(("exit", FillError::Outside)));
+    // a trade before the position is there sets nothing off, one of the very moment does
+    // (a sale printed at 97.9 takes every bid above it: a bid at 97.75 comes back at once, or the stop's own sale meets none)
+    let early = |at: i64| { let mut e = ev.clone(); e.insert(1, Event::Trade { t: at, price: 97.9, size: 0.5, side: -1 }); e.insert(2, Event::Level { t: at, side: 1, price: 97.75, size: 5.0 }); e };
+    assert_eq!(exit(&early(1_100), &t, cfg(200)).map(|x| x.0), Ok(5_200));
+    assert_eq!(exit(&early(1_200), &t, cfg(200)).map(|x| x.0), Ok(1_400));
+    // opened and stopped in one bar, [1,000, 5,000): the only trade there came before the entry was filled
+    assert_eq!(exit(&early(1_100), &Trade { t_out: 1_000, ..t.clone() }, cfg(200)), Err(("exit", FillError::Untouched)));
+    // a hole: the book comes back under the stop, so somebody may have traded there, and nobody knows when
+    let hole = Cfg { gap_ms: 1_500, ..cfg(0) };
+    assert_eq!(exit(&ev, &t, hole), Err(("exit", FillError::Gap)));
 }
 
 #[test]
@@ -375,6 +418,85 @@ fn the_parts_of_a_check_add_up() {
 }
 
 #[test]
+fn a_price_limit_is_off_unless_set_and_refuses_only_what_lies_beyond_it() {
+    // Off unless a caller sets it, so no figure the app shows can move; one too wide to bind changes nothing either.
+    assert_eq!((Cfg::default().limit, cfg(300).limit), (None, None));
+    let (ev, trades) = (made_up(), bar_test());
+    let free = check(&ev, &trades, 1_000, &cfg(300));
+    assert!(free.rows.iter().all(|r| r.tries == 1));
+    for mid in [false, true] {
+        assert_eq!(check(&ev, &trades, 1_000, &Cfg { limit: Some(Limit { share: 0.5, mid }), ..cfg(300) }), free);
+    }
+    // The gapping stop above: long 2 from 100.0, stop at 98.0, sold 0.5 at 96.5 and 1.5 at 96.25, 1.786 % under it.
+    let mut ev = vec![
+        Event::Book { t: 1_000, bids: vec![(99.75, 5.0), (99.5, 5.0)], asks: vec![(100.0, 5.0), (100.25, 5.0)] },
+        Event::Level { t: 3_000, side: 1, price: 99.75, size: 4.0 },
+        Event::Trade { t: 5_000, price: 97.0, size: 3.0, side: -1 },
+        Event::Book { t: 5_000, bids: vec![(96.5, 1.0), (96.25, 5.0)], asks: vec![(97.0, 5.0)] },
+        Event::Level { t: 5_200, side: 1, price: 96.5, size: 0.5 },
+        Event::Level { t: 6_000, side: 1, price: 96.0, size: 5.0 },
+    ];
+    let t = trade(1, 1_000, 5_000, 100.0, 98.0, 2.0, "Stop");
+    let exit = (0.5 * 96.5 + 1.5 * 96.25) / 2.0;
+    let at = |ev: &[Event], share: f64, mid: bool| check(ev, &[t.clone()], 1_000, &Cfg { limit: Some(Limit { share, mid }), ..cfg(250) });
+    // the worst fill decides: 96.25 lies inside 1.79 % of the stop, so one order as without a limit
+    assert_eq!(at(&ev, 0.0179, false), check(&ev, &[t.clone()], 1_000, &cfg(250)));
+    // beyond 1.78 %: refused at 5,000, refused once more at 5,250, sold with twice the limit at 5,500 (venue 5,750)
+    let r = &at(&ev, 0.0178, false).rows[0];
+    assert_eq!((r.tries, r.asked, r.t_exit, r.exit), (3, 5_000, 5_750, exit));
+    assert_eq!(FillError::Limit.to_string(), "The order book could not fill the order inside its price limit.");
+    // from the mid instead: 96.75 when the stop was hit, so 96.25 is 0.517 % under it
+    assert_eq!(at(&ev, 0.006, true).rows[0].tries, 1);
+    assert_eq!(at(&ev, 0.005, true).rows[0].tries, 3);
+    // with no candles there is no next bar: refused three times, it is still open when the recording ends
+    let open = at(&ev, 0.001, false);
+    assert_eq!((open.covered, open.skipped, open.skips[0].at, open.skips[0].why), (0, 1, "exit", FillError::Limit));
+    // with candles it is tried again at the next bar's open (6,000), from that bar's close: 96.30, so 96.25 is inside
+    ev.push(Event::Level { t: 7_000, side: -1, price: 97.0, size: 4.0 });
+    let (bt, bc): (Vec<i64>, Vec<f64>) = ((0..8).map(|k| k * 1_000).collect(), vec![100.0, 100.0, 100.0, 99.0, 98.5, 96.3, 96.0, 96.0]);
+    let bars = Bars { t: &bt, c: &bc, step: 1_000, end: 7_000 };
+    assert_eq!(bars.before(5_999), Some(98.5));
+    assert_eq!(bars.before(6_000), Some(96.3));
+    let tight = Cfg { limit: Some(Limit { share: 0.001, mid: false }), ..cfg(250) };
+    let r = &check_bars(&ev, &[t.clone()], &bars, &tight).rows[0];
+    assert_eq!((r.tries, r.asked, r.t_exit, r.exit), (4, 5_000, 6_250, exit));
+    // a stretch at a time says the same, and stops where the recording does, sold or not
+    let never = Cfg { limit: Some(Limit { share: 1e-6, mid: false }), ..cfg(250) };
+    let far = trade(1, 1_000, 4_000, 100.0, 50.0, 2.0, "Stop");
+    let flat = Bars { c: &[200.0; 8], ..bars };
+    // its bar is [2,000, 3,000), and the price got there at 5,000: also under a limit that is another bar's
+    let missed = trade(1, 1_000, 2_000, 100.0, 98.0, 2.0, "Stop");
+    let loose = Cfg { limit: Some(Limit { share: 0.5, mid: false }), ..cfg(250) };
+    assert_eq!(check_bars(&ev, std::slice::from_ref(&missed), &bars, &loose).skips.iter().map(|s| (s.at, s.why)).collect::<Vec<_>>(), [("exit", FillError::Untouched)]);
+    for (t, c, b) in [(&t, &tight, &bars), (&missed, &loose, &bars), (&t, &never, &flat), (&far, &Cfg { limit: Some(Limit { share: 1.0, mid: false }), ..cfg(250) }, &bars)] {
+        let mut asked = 0;
+        let one = check_one(&mut |_, to| { asked += 1; assert!(asked < 1_000, "it reads on past the end"); ev.iter().filter(|e| e.t() <= to).cloned().collect() }, t, orders(std::slice::from_ref(t))[0], 1_000, Some(b), c, 1_000);
+        let all = check_bars(&ev, std::slice::from_ref(t), b, c);
+        assert_eq!((&one.rows, &one.skips), (&all.rows, &all.skips));
+    }
+    // a take is left alone: read a stretch at a time it rests as far as without a limit. Long 2 from 100.0, take at 101.0,
+    // first traded through at 20,000, past its reach (4,000 + a bar + the delay + the pad = 11,250), the recording talking
+    // all along (a silence over 5 s is a hole): the whole recording fills it there, a stretch at a time gives no price, and
+    // so with a limit, though the recording goes on to then
+    let late = trade(1, 1_000, 4_000, 100.0, 101.0, 2.0, "Take");
+    let mut far_ev = ev.clone();
+    for t in [11_000, 15_000, 19_000] { far_ev.push(Event::Level { t, side: 1, price: 96.0, size: t as f64 / 1_000.0 }); }
+    far_ev.push(Event::Trade { t: 20_000, price: 101.5, size: 5.0, side: 1 });
+    far_ev.push(Event::Book { t: 20_000, bids: vec![(101.5, 5.0)], asks: vec![(101.75, 5.0)] });
+    assert!(check(&far_ev, std::slice::from_ref(&late), 1_000, &cfg(250)).rows.first().is_some_and(|r| r.t_exit >= 20_000));
+    let wide = Cfg { limit: Some(Limit { share: 0.5, mid: false }), ..cfg(250) };
+    let to_the_end = Bars { end: 20_000, ..bars };
+    let paged = |c: &Cfg, b: Option<&Bars>| check_one(&mut |_, to| far_ev.iter().filter(|e| e.t() <= to).cloned().collect(), &late,
+        orders(std::slice::from_ref(&late))[0], 1_000, b, c, 500);
+    let (free, held) = (paged(&cfg(250), None), paged(&wide, Some(&to_the_end)));
+    assert_eq!((free.covered, &held.rows, &held.skips), (0, &free.rows, &free.skips));
+    // an entry is held to the limit once, from the close before it: a buy at 100.0 against 99.0 is 1.01 % above
+    let (dc, dear) = (vec![99.0; 8], trade(1, 1_000, 4_000, 100.0, 98.0, 2.0, "Stop"));
+    let c = check_bars(&ev, &[dear], &Bars { t: &bt, c: &dc, step: 1_000, end: 7_000 }, &Cfg { limit: Some(Limit { share: 0.01, mid: false }), ..cfg(250) });
+    assert_eq!((c.covered, c.skips[0].at, c.skips[0].why), (0, "entry", FillError::Limit));
+}
+
+#[test]
 fn the_stage_is_the_book_over_time() {
     let ev = made_up();
     // Rows finer than the spread, so no price step holds both sides.
@@ -428,12 +550,12 @@ fn nothing_a_user_reads_names_the_simulator() {
     text += &serde_json::to_string(&coverage(&ev, 5_000)).unwrap();
     text += &serde_json::to_string(&stage(&ev, 1_000, 3_000, 5, 5)).unwrap();
     let rule = truefill_fill::Rule { spread: truefill_fill::Spread::Ticks(1.0), size: truefill_fill::Size::Coins(1.0), refresh_ms: 500, max_inv: 5.0, skew_bps: 2.0, sides: truefill_fill::Sides::Both };
-    let qc = truefill_fill::QuoteCfg { rule, submit_ms: 50, cancel_ms: 300, maker_fee: 0.0, taker_fee: 0.0, gap_ms: 5_000, tick: None };
+    let qc = truefill_fill::QuoteCfg { rule, submit_ms: 50, cancel_ms: 300, maker_fee: 0.0, taker_fee: 0.0, gap_ms: 5_000, book_first: false, tick: None };
     let q = truefill_fill::quote(&ev, &qc);
     assert!(q.orders > 0);
     text += &serde_json::to_string(&q).unwrap();
     text += &serde_json::to_string(&qc).unwrap();
-    for e in [FillError::Outside, FillError::Gap, FillError::NoBook, FillError::Crossed, FillError::BadOrder, FillError::Thin] {
+    for e in [FillError::Outside, FillError::Gap, FillError::NoBook, FillError::Crossed, FillError::BadOrder, FillError::Thin, FillError::Limit, FillError::Untouched] {
         text += &e.to_string();
         text += &serde_json::to_string(&e).unwrap();
     }

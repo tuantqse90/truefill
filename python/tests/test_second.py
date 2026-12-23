@@ -6,6 +6,7 @@ import glob
 import math
 import os
 import random
+import re
 import struct
 import sys
 import time
@@ -80,6 +81,7 @@ def starters(w):
 # ---- 2. bots that do anything at any time, on candles with jumps, still bars, no volume, tiny prices
 FUZZ = '''
 import random
+import re
 from truefill import Bot, Param
 class Fuzz(Bot):
     seed = Param(1)
@@ -273,6 +275,97 @@ def small_prices(w):
     check(f"{n} indicators at a price a million times smaller", not bad, ", ".join(bad))
 
 
+def directions(w):
+    """What `direction` gives a bot, bar by bar, against the sentence the reference has for it ("up while ...")."""
+    n, r = 700, random.Random(3)
+    t, o, h, l, c, v, f = [[float(x) for x in col[:n]] for col in w]
+    more = {k: [r.uniform(1, 2) for _ in range(n)] for k in ("f2", "c2", "oi", "pr", "buy", "sell", "ls", "top")}
+    ses = tf.Session.from_columns(t, o, h, l, c, v, {"f": [100 * x for x in f], **more})
+    nan = float("nan")
+
+    def average(y, k):
+        out, e = [], nan
+        for x in y:
+            e = e if x != x else x if e != e else e + (x - e) * 2 / (k + 1)
+            out.append(e)
+        return out
+
+    def side(a, b):     # None: too near to call
+        return [0 if p != p or q != q else None if abs(p - q) <= 1e-9 * max(abs(p), abs(q), 1e-12) else 1 if p > q else -1 for p, q in zip(a, b)]
+
+    def agreed(a, b):
+        return [None if p is None or q is None else p if p == q else 0 for p, q in zip(a, b)]
+
+    def told(name, text, x):
+        ln = {k: getattr(x, k).tolist() for k in x.names} if hasattr(x, "names") else {}
+        y = (x.value if ln else x).tolist()
+        if name == "heikin_ashi":
+            mid = [(a + b + d + e) / 4 for a, b, d, e in zip(o, h, l, c)]
+            start = [(o[0] + c[0]) / 2]
+            for m in mid[:-1]:
+                start.append((start[-1] + m) / 2)
+            return side(mid, start)
+        if name == "impulse":
+            m = [a - b for a, b in zip(average(c, 12), average(c, 26))]
+            hist = [a - b for a, b in zip(m, average(m, 9))]
+            return agreed(*[side(z, [nan] + z[:-1]) for z in (average(c, 13), hist)])
+        if name == "ichimoku":
+            one = [(a + b) / 2 for a, b in zip(ln["turn"], ln["base"])]
+            two = [(max(h[i - 51:i + 1]) + min(l[i - 51:i + 1])) / 2 if i > 50 else nan for i in range(n)]
+            return agreed(*[side(c, [nan] * 26 + z[:-26]) for z in (one, two)])
+        if name == "alligator":
+            return agreed(side(ln["lips"], ln["teeth"]), side(ln["teeth"], ln["jaw"]))
+        if "is under the price" in text:
+            return [1 if a == a else -1 if b == b else 0 for a, b in zip(ln["up"], ln["down"])]
+        for two in (("long", "short"), ("high", "low"), ("up", "down")):
+            if "neither" in text and all(f"`.{k}`" in text for k in two):
+                return agreed(side(c, ln[two[0]]), side(c, ln[two[1]]))
+        if "close is above it." in text:
+            return side(c, y)
+        if "its line is above its signal line" in text:
+            return side(ln[[k for k in ln if k not in ("hist", "signal")][0]], ln["signal"])
+        if "its middle line" in text:
+            return side(c, ln["mid"])
+        if "its own 20 bar" in text:
+            return side(y, average(y, 20))
+        if "its own average" in text or "the fast average" in text:
+            return side(*list(ln.values())[:2])
+        m = re.match(r"up while `\.(\w+)` is above `\.(\w+)`", text)
+        if m:
+            return side(ln[m[1]], ln[m[2]])
+        m = re.match(r"up while the close is above `\.(\w+)`", text)
+        if m:
+            return side(c, ln[m[1]])
+        m = re.match(r"up while it is above (-?[\d.]+?)\.(\s|$)", text)
+        return side(y, [float(m[1])] * n) if m else None
+
+    class Read(tf.Bot):
+        def on_bar(self, bar):
+            Read.got[bar.index] = int(tf.direction(getattr(tf, Read.name)()) + 0)
+
+    text = {m[1]: m[2] for m in re.finditer(r"^- `(\w+)\(.*?\)`: (.*)$", open(os.path.join(ROOT, "python", "DOCS.md")).read(), re.M) if "irection" in m[2]}
+    bad, ruled = [], 0
+    for x in tf.INDICATORS:
+        if x["lookahead"]:
+            continue
+        name = x["py"]
+        Read.name, Read.got = name, {}
+        try:
+            tf.test(Read, ses, i0=2)
+        except Exception as e:
+            if "has no direction" not in str(e) or "No direction" not in text[name]:
+                bad.append(f"{name}: {e}")
+            continue
+        tf._use(ses)
+        ses.seek(n)
+        rule = [0] * n if "No direction" in text[name] else told(name, text[name].split("Direction: ")[1], getattr(tf, name)())
+        ruled += "No direction" not in text[name]
+        off = ["no rule"] if rule is None else [i for i, d in Read.got.items() if rule[i] is not None and d != rule[i]]
+        if off:
+            bad.append(f"{name}: {len(off)} bars, the first {off[0]}")
+    check(f"the direction of {ruled} indicators is the one the reference says", not bad, ", ".join(bad))
+
+
 t0 = time.time()
 w = sample()
 starters(w)
@@ -282,5 +375,6 @@ holes(w)
 cut_bots(w)
 cut_indicators(w)
 small_prices(w)
+directions(w)
 print(f"{time.time() - t0:.0f} s")
 sys.exit(1 if failed else 0)

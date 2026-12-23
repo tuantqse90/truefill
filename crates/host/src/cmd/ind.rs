@@ -478,6 +478,21 @@ mod tests {
     use super::*;
 
     fn sample() -> Data { truefill_core::dataset::from_bytes(include_bytes!("../../assets/sample_sol_lighter_1h.tfd")).unwrap().0 }
+    /// The sample and the series eleven indicators read, which it does not have: made up here, other figures each bar.
+    fn sample_with_series() -> Data {
+        let d = sample();
+        let (n, mut seed) = (d.n, 904u64);
+        let mut around = |mid: f64, reach: f64| -> Vec<f64> {
+            (0..n).map(|_| {
+                seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+                mid + reach * (((seed >> 33) % 2_001) as f64 / 1_000.0 - 1.0)
+            }).collect()
+        };
+        let c2: Vec<f64> = around(1.0, 0.001).iter().zip(&d.c).map(|(gap, c)| gap * c).collect();
+        let (f2, oi, ls, top) = (around(0.0, 0.002), around(1e7, 1e6), around(60.0, 10.0), around(55.0, 10.0));
+        let (buy, sell, pr) = (around(3e5, 2e5), around(3e5, 2e5), around(-0.03, 0.05));
+        d.with("c2", c2).with("f2", f2).with("oi", oi).with("ls", ls).with("top", top).with("buy", buy).with("sell", sell).with("pr", pr)
+    }
     fn events(d: &Data, id: &str, ask: Value) -> Vec<usize> {
         let v = compute(d, &json!({ "id": id, "cross": ask }), d.n).unwrap();
         v["cross"]["events"].as_array().map(|a| a.iter().map(|x| x.as_u64().unwrap() as usize).collect()).unwrap_or_default()
@@ -486,7 +501,7 @@ mod tests {
     /// An alert that can be turned on must be able to ring: Supertrend's and, going up, Donchian's never did.
     #[test]
     fn every_indicator_with_an_alert_rings_both_ways() {
-        let d = sample();
+        let d = sample_with_series();
         let mut silent = Vec::new();
         for x in registry().list.iter().filter(|x| !x.lookahead()) {
             let v = compute(&d, &json!({ "id": x.id, "cross": {} }), d.n).unwrap();

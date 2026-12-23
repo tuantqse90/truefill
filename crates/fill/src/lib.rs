@@ -14,8 +14,9 @@
 //!   or a live stream.
 //!
 //! What a recording must look like: events in time order (a time that goes back is taken as no gap, as
-//! `tape::encode` stores it), a whole book first, and at equal times a trade before the book events
-//! ([`venue::tape`] puts a session's raw events in that order).
+//! `tape::encode` stores it), a whole book first, and at equal times a trade before the book events that show it
+//! gone. A live recording holds events as they came, and one venue sends them the other way round: see
+//! [`Cfg::book_first`]. [`venue::tape`] sorts a session of raw events.
 //!
 //! How an order is filled: by an order book exchange simulator (`sim.rs`). For each order it is given the
 //! recorded book as it stood 2 s before the decision, then every event up to the moment the venue acts, and
@@ -24,8 +25,10 @@
 //! gone yet, are not there to be taken again.
 //!
 //! What is not modelled:
-//! * Each order is priced on the recorded market as if it were alone: an earlier order of the same test has not
-//!   moved the book. A reversal (the bar engine's `Turn`) is two orders at one moment, each priced on its own.
+//! * An order is priced on the recorded market: an earlier order of the same test has not moved the book. Only orders of one
+//!   moment see each other ([`orders`]): the parts of one order, and the close and the open of a reversal. Two stops at
+//!   different prices that one jump of the price sets off together do not, which is a little too kind. The bar engine has
+//!   one position, so that is only in a list brought from elsewhere.
 //! * A trade is closed the way the candle test closed it. If the recording reaches a trade's other level first
 //!   (the take of a trade the candle test stopped), true fill does not know: a trade carries one exit level.
 //! * Funding is taken as the candle test had it.
@@ -42,7 +45,7 @@ use serde::Serialize;
 use truefill_core::tape::Book;
 pub use truefill_core::tape::Event;
 
-pub use check::{Check, Load, Row, Skip};
+pub use check::{not_made, orders, Bars, Check, Load, Order, Row, Skip};
 pub use quote::{pages, quote, quote_paged, quote_paged_by, Glance, Heard, Maker, Markout, Point, QFill, QuoteCfg, Quoted, Quoter, Rule, Seen, Sides, Size, Spread, Want, Why, Working, AFTER_MS, KEEP_FILLS, MOST_A_SIDE};
 pub use stage::{Coverage, Gap, Stage, StageTrade};
 
@@ -65,10 +68,31 @@ pub struct Cfg {
     /// A stretch with no event longer than this is a hole: no order is priced inside one, because the book
     /// there is not known. [`GAP_MS`] unless the venue's feed is slower.
     pub gap_ms: i64,
+    /// Look for a stop's or a take's price from the bar the test left in, not from the entry on. For a list of another
+    /// tester: it gives the last price of a stop that moved, and before its last move that price was often reached already.
+    pub exit_bar: bool,
+    /// The venue sends the book of a moment first and the trades that book already shows after it, with one time
+    /// for both, as Hyperliquid does. Such trades are taken in before their book, or they would count twice.
+    pub book_first: bool,
+    /// A price limit on every taker order. Off unless a caller sets it: the app never does, the study of
+    /// `docs/proof-2026-12.md` does. See [`Limit`].
+    pub limit: Option<Limit>,
+}
+
+/// A price limit on a taker order: a buy never pays above the reference by more than `share`, a sale never gets
+/// below it by more. The venue takes nothing beyond the limit, and an order the book can not fill whole inside it
+/// is not filled ([`FillError::Limit`]).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct Limit {
+    /// 0.01 = 1 %.
+    pub share: f64,
+    /// The reference is the book's mid when the bot decided, not the price the caller gives. A check gives the candle
+    /// test's own price for each order: the entry's, the exit's, a stop's level. With no price given, the touch.
+    pub mid: bool,
 }
 
 impl Cfg {
-    pub fn new(delay_ms: u64, taker_fee: f64) -> Self { Cfg { delay_ms, taker_fee, gap_ms: GAP_MS } }
+    pub fn new(delay_ms: u64, taker_fee: f64) -> Self { Cfg { delay_ms, taker_fee, gap_ms: GAP_MS, exit_bar: false, book_first: false, limit: None } }
     pub(crate) fn delay(&self) -> i64 { i64::try_from(self.delay_ms).unwrap_or(i64::MAX) }
 }
 
@@ -93,17 +117,26 @@ pub enum FillError {
     /// The recorded book ran out before the order was filled. Only [`check`] says this; [`market`] returns the
     /// part that filled.
     Thin,
+    /// The book could not fill the order whole inside its price limit ([`Cfg::limit`]).
+    Limit,
+    /// A stop's bar is in the recording to its end, and nobody traded at its level.
+    Untouched,
+    /// The bot turned around, and the book could not fill the close whole: the position stayed, so the open was not made.
+    Turn,
 }
 
 impl std::fmt::Display for FillError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             FillError::Outside => "That moment is outside the recording.",
-            FillError::Gap => "The recording has a hole at that moment.",
+            FillError::Gap => "The recording has no word from the venue at that moment.",
             FillError::NoBook => "The order book is empty on one side at that moment.",
             FillError::Crossed => "The recorded order book is crossed at that moment.",
             FillError::BadOrder => "The order needs a side and a size above zero.",
             FillError::Thin => "The recorded order book is too thin for the order.",
+            FillError::Limit => "The order book could not fill the order inside its price limit.",
+            FillError::Untouched => "Nobody traded at the stop's level in that bar.",
+            FillError::Turn => "The book was too thin to close the position, so the turn was not made.",
         })
     }
 }
@@ -146,6 +179,12 @@ pub(crate) enum Amount {
 
 /// The order, and the touch at the moment the bot decided.
 pub(crate) fn take_on(tape: &Tape, t: i64, side: i8, amount: Amount, cfg: &Cfg) -> Result<(Fill, f64), FillError> {
+    take_after(tape, t, side, amount, 0.0, cfg, None)
+}
+
+/// The same for an order that comes right after another one of `ahead` coins on its side of the book, at the same moment: it
+/// gets what that one leaves. `reference` is the price a [`Limit`] is counted from.
+pub(crate) fn take_after(tape: &Tape, t: i64, side: i8, amount: Amount, ahead: f64, cfg: &Cfg, reference: Option<f64>) -> Result<(Fill, f64), FillError> {
     if side == 0 { return Err(FillError::BadOrder); }
     let side = side.signum();
     let n0 = tape.fresh(t, cfg.gap_ms)?;
@@ -165,16 +204,29 @@ pub(crate) fn take_on(tape: &Tape, t: i64, side: i8, amount: Amount, cfg: &Cfg) 
     // until the venue acts, then the fills it reports.
     let first = tape.first.ok_or(FillError::Outside)?;
     let ns = tape.upto(t.saturating_sub(LEAD_MS)).max(first + 1).min(n0);
-    let mut exch = sim::Sim::new(cfg.delay_ms);
+    let mut exch = sim::Sim::new(cfg.delay_ms, cfg.book_first);
     exch.seed(tape.at[ns - 1], &tape.book(ns));
     exch.feed(&tape.ev[ns..n0], &tape.at[ns..n0]);
-    exch.take(t, side, coins).map_err(|_| FillError::BadOrder)?;
+    exch.take(t, side, ahead + coins).map_err(|_| FillError::BadOrder)?;
     exch.feed(&tape.ev[n0..n1], &tape.at[n0..n1]);
     exch.settle(t_fill);
 
     // Added up the way `Book::walk` adds a hand walk, so the two can be compared bit for bit.
-    let (mut left, mut cost, mut worst, mut levels) = (coins, 0.0, f64::NAN, 0usize);
-    for got in exch.fills() {
+    let fills = exch.fills();
+    if let Some(lim) = cfg.limit {
+        let r = if lim.mid { mid_before } else { reference.filter(|x| x.is_finite() && *x > 0.0).unwrap_or(saw) };
+        let edge = r * (1.0 + side as f64 * lim.share);
+        // a fill on the limit itself is inside it; the float noise of a sum is not a step beyond
+        if fills.iter().any(|g| side as f64 * (g.price - edge) > edge.abs() * 1e-12) { return Err(FillError::Limit); }
+    }
+    let (mut left, mut cost, mut worst, mut levels, mut theirs) = (coins, 0.0, f64::NAN, 0usize, ahead);
+    for mut got in fills {
+        if theirs > 0.0 {
+            let used = theirs.min(got.coins);
+            theirs -= used;
+            got.coins -= used;
+            if got.coins <= DUST { continue; }
+        }
         cost += got.coins * got.price;
         left -= got.coins;
         worst = got.price;
@@ -182,7 +234,7 @@ pub(crate) fn take_on(tape: &Tape, t: i64, side: i8, amount: Amount, cfg: &Cfg) 
     }
     let left = left.max(0.0);
     let filled = coins - left;
-    if !(filled > 0.0) { return Err(FillError::NoBook); }
+    if !(filled > 0.0) { return Err(if ahead > 0.0 { FillError::Thin } else { FillError::NoBook }); }
     Ok((Fill { t, t_fill, side, coins, filled, left, avg: cost / filled, worst, levels, mid_before, mid_at, touch: touch_at }, saw))
 }
 
@@ -277,7 +329,13 @@ pub fn costs(events: &[Event], side: i8, usd: f64, cfg: &Cfg, every_ms: i64) -> 
 
 /// Every trade of a candle test priced again on the recording. `bars_step_ms` is the length of one bar.
 pub fn check(events: &[Event], trades: &[truefill_core::engine::Trade], bars_step_ms: i64, cfg: &Cfg) -> Check {
-    check::run(&Tape::new(events), trades, bars_step_ms, cfg)
+    check::run(&Tape::new(events), trades, bars_step_ms, cfg, None)
+}
+
+/// [`check`] under a price limit ([`Cfg::limit`]), counted from the candles: every order from the last trade the bot
+/// knew when it decided, and every exit tried until it is sold (see `check.rs`, `sell`).
+pub fn check_bars(events: &[Event], trades: &[truefill_core::engine::Trade], bars: &Bars, cfg: &Cfg) -> Check {
+    check::run(&Tape::new(events), trades, bars.step, cfg, Some(bars))
 }
 
 /// The same check on a recording too long to hold at once (a day of a busy market is twenty million events):
@@ -287,7 +345,14 @@ pub fn check(events: &[Event], trades: &[truefill_core::engine::Trade], bars_ste
 /// where the reach is a second more than a hole ([`Cfg::gap_ms`]). `from` and `to` of the answer are the first
 /// book and the last event that were read.
 pub fn check_paged(load: &mut Load, trades: &[truefill_core::engine::Trade], bars_step_ms: i64, cfg: &Cfg, page_ms: i64) -> Check {
-    check::run_paged(load, trades, bars_step_ms, cfg, page_ms)
+    check::run_paged(load, trades, orders(trades), bars_step_ms, cfg, page_ms, None)
+}
+
+/// One trade of a list, as [`check_paged`] prices it among the others: `own` is its place in [`orders`] of the whole list, after
+/// [`not_made`] for every trade before it that could not open, and `bars` the candles a price limit is counted from (see
+/// [`check_bars`]).
+pub fn check_one(load: &mut Load, trade: &truefill_core::engine::Trade, own: [Order; 2], bars_step_ms: i64, bars: Option<&Bars>, cfg: &Cfg, page_ms: i64) -> Check {
+    check::run_paged(load, std::slice::from_ref(trade), vec![own], bars_step_ms, cfg, page_ms, bars)
 }
 
 /// The stretch of the recording [`check_paged`] may read for one trade: `(from, to)`.
@@ -318,7 +383,7 @@ mod tests {
             for (side, coins) in [(1i8, 265.0), (-1i8, 265.0), (1i8, 2_650.0), (-1i8, 2_650.0)] {
                 let Ok((short, _)) = take_on(&tape, t, side, Amount::Coins(coins), &cfg) else { refused += 1; continue; };
                 let (n0, n1) = (tape.upto(t), tape.upto(t + 300));
-                let mut exch = sim::Sim::new(cfg.delay_ms);
+                let mut exch = sim::Sim::new(cfg.delay_ms, cfg.book_first);
                 exch.feed(&tape.ev[..n0], &tape.at[..n0]);
                 exch.take(t, side, coins).unwrap();
                 exch.feed(&tape.ev[n0..n1], &tape.at[n0..n1]);
@@ -336,8 +401,8 @@ mod tests {
 
     #[test]
     fn a_short_replay_fills_like_a_replay_from_the_start() {
-        let bytes = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/sol_lighter_20s.tape")).expect("the Lighter fixture");
-        short_against_whole(&truefill_core::tape::decode(&bytes, 0).unwrap(), 130, "Lighter SOL, 20 s fixture");
+        let bytes = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/made_up_20s.tape")).expect("the 20 s recording");
+        short_against_whole(&truefill_core::tape::decode(&bytes, 0).unwrap(), 130, "20 made-up seconds");
     }
 
     /// The same on the design's 10 minute recording, where the start is minutes and four reconnects away.

@@ -22,16 +22,29 @@ class MaCross(Bot):
             self.sell(self.cash, stop=self.stop, take=self.take)
 ```
 
+Truefill is not on PyPI. A package of that name there is not ours. Build it from the repository, with
+[Rust](https://rustup.rs) and [uv](https://docs.astral.sh/uv/) installed (macOS, Linux or Windows):
+
 ```
-pip install truefill
-truefill test ma_cross.py --data SOL-1h.tfd
+git clone https://github.com/tuantqse90/truefill && cd truefill
+uv venv .venv --python 3.13
+VIRTUAL_ENV=$PWD/.venv uvx maturin develop --release
+.venv/bin/truefill test bots/ma_cross.py --data crates/host/assets/sample_sol_lighter_1h.tfd
 ```
 
-One wheel per system (macOS on Apple silicon or Intel, Linux on x86_64 or aarch64, Windows on x64) for every Python
-from 3.10. The command `truefill` (also `python -m truefill`) tests a bot (`test`), lists a file's bots and their
+Once published there is one wheel per system (macOS on Apple silicon or Intel, Linux on x86_64 or aarch64, Windows on
+x64) for every Python from 3.10. The command `truefill` (also `python -m truefill`) tests a bot (`test`), lists a file's bots and their
 parameters (`describe`), lists every indicator (`indicators`) and prints the whole library as one page (`docs`), for
-you or for an AI assistant to read. A dataset (`.tfd`) is a market's candles and funding as the app saves them; the
-repository has one, `crates/host/assets/sample_sol_lighter_1h.tfd`, where this bot makes +$5,066.73 in 118 trades.
+you or for an AI assistant to read. A dataset (`.tfd`) is a market's candles and funding as the app saves them: the app
+keeps one for each market you tested, in `cache/` inside its data folder
+(`~/Library/Application Support/xyz.truefill.app` on macOS). The repository has one too,
+`crates/host/assets/sample_sol_lighter_1h.tfd`, where this bot makes +$5,066.73 in 118 trades.
+
+Your own candles need no `.tfd`: `s = truefill.Session.from_columns(t, o, h, l, c, v)` takes six lists of one length,
+`t` the open time of each bar in milliseconds, UTC. `truefill.test("my_bot.py", s)` then gives the report as a dict
+(`net` in dollars, `trades` the list of trades). It takes a fee of 0.028% a side; give your venue's with `fee=0.0005`.
+The first 300 bars only warm up the bot (`i0=300`), so a shorter file gives no trade, and these candles carry no funding:
+the sample's own candles, given this way, make +$5,181.41 in the same 118 trades.
 
 A bot decides when a bar has closed and its orders fill at the next open. Fees, funding, stops and takes are counted
 the way the app counts them: the two give the same result to the cent.

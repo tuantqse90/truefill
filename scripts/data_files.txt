@@ -1,0 +1,29 @@
+# Every data file of this folder, and where it comes from. scripts/data_files.py says what a data file is;
+# scripts/public_mirror.sh and scripts/check_all.sh refuse one that is not here. Recordings of
+# order books and trades are read from outside the repository (TRUEFILL_RAW, TRUEFILL_ORDERS).
+#
+#   <word>    <path>    <what it is; for made-up, the script that writes it, which must write the same bytes again>
+#
+#   made-up   written by a script from no venue's data
+#   chain     read from a public blockchain
+#   candles   a venue's candles and funding, as the sample has them
+#   standard  a published standard's own list
+#   config    settings of the build or the app
+
+made-up   crates/fill/tests/fixtures/made_up_20s.tape       scripts/made_up_books.py
+made-up   crates/fill/tests/fixtures/made_up_75s.jsonl.gz   scripts/made_up_books.py
+made-up   golden/ref/tape.js                                scripts/made_up_books.py
+made-up   golden/ref/ind_series.js                          scripts/made_up_series.py
+
+candles   crates/host/assets/sample_sol_lighter_1h.tfd      the sample: SOL on Lighter, 1h, with its funding (scripts/pack_sample.py)
+candles   golden/ref/sol.js                                 the sample's bars and funding, as the reference reads them
+candles   golden/ref/vol.js                                 the sample's volume, as the reference reads it
+candles   golden/ref/ind_data.js                            the sample's last 1,200 bars and their funding, as the reference reads them
+
+standard  crates/host/src/cmd/words.txt                     BIP-39's English words: Publish's check for a seed phrase
+
+config    app/package.json
+config    app/tsconfig.json
+config    app/src-tauri/tauri.conf.json
+config    app/src-tauri/tauri.bundle.conf.json
+config    app/src-tauri/capabilities/default.json

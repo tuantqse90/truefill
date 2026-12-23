@@ -49,7 +49,7 @@ function EntryRow({ e }: { e: Entry }) {
     <div style={row} data-name={e.name}>
       <div style={{ display: 'flex', alignItems: 'baseline', gap: 12 }}>
         <span style={{ ...mono, fontSize: 13.5, fontWeight: 650, color: 'var(--ink)', overflowWrap: 'anywhere' }}>{e.sig}</span><Grow />
-        {!e.bot ? tag('Refused in a bot', 'var(--dn)') : e.figure === false ? tag('In a bot: direction only', 'var(--dn)') : null}{gives ? tag(gives) : null}
+        {!e.bot ? tag('Refused in a bot', 'var(--dn)') : e.figure === false ? tag('For the chart only', 'var(--dn)') : null}{gives ? tag(gives) : null}
       </div>
       <div style={{ fontSize: 13.5, lineHeight: 1.5, color: 'var(--mid)' }}>{e.title ? <span style={{ color: 'var(--ink)', fontWeight: 600 }}>{e.title}. </span> : null}<Rich text={e.doc} />{e.more ? <> <Rich text={e.more.replace(/\s+/g, ' ')} /></> : null}{e.notes?.length ? <> <Rich text={e.notes.join(' ')} /></> : null}</div>
       {e.params?.length ? <div style={{ display: 'flex', flexWrap: 'wrap', gap: '2px 18px', fontSize: 12.5, color: 'var(--low)' }}>{e.params.map((p) => <span key={p.name}><span style={{ ...mono, color: 'var(--mid)' }}>{p.name}</span> {p.choices ? p.choices.join(' or ') : `${p.min} to ${p.max}`}</span>)}</div> : null}

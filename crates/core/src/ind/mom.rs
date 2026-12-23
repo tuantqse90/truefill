@@ -41,7 +41,7 @@ pub fn register(r: &mut Registry) {
         let k = sma(&mk(d.n, |i| if a[i] == b[i] { 50.0 } else { 100.0 * (x[i] - b[i]) / (a[i] - b[i]) }), p.u("s"));
         let g = sma(&k, 3);
         vec![ln(k), lnc(g, "d", 1.3)]
-    }, "The stochastic of RSI. Fast and nervous.", Opts::new().own().rg(0.0, 100.0).lv(&[20.0, 80.0]).mid(50.0));
+    }, "The stochastic of RSI. Its second line always averages 3 bars.", Opts::new().own().rg(0.0, 100.0).lv(&[20.0, 80.0]).mid(50.0));
     r.add("mom", "macd", "MACD", "macd", mp(), |d, p| {
         let (m, g) = macd(d, p);
         vec![hs(m).alpha(0.55), lnc(g, "y", 1.6)]
@@ -116,7 +116,7 @@ pub fn register(r: &mut Registry) {
         let t = m2(&f(&c), &f(&m1(&c, |x, _| abs(x))), |x, y, _| if yes(y) { 100.0 * x / y } else { 0.0 });
         let g = ema(&t, 13);
         vec![ln(t), lnc(g, "d", 1.3)]
-    }, "Momentum smoothed twice.", Opts::new().own().lv(&[0.0]).mid(0.0));
+    }, "Momentum smoothed twice. Its signal always averages 13 bars.", Opts::new().own().lv(&[0.0]).mid(0.0));
     r.add("mom", "cmo", "Chande momentum", "cmo", vec![pn(14.0)], |d, p| {
         let n = p.u("n");
         let c = chg(&d.c, 1);

@@ -1,9 +1,8 @@
-//! True fill on real venue messages.
+//! True fill on the messages venues send.
 //!
-//! * `tests/fixtures/sol_lighter_20s.tape`: 20 s of Lighter SOL (a whole book, then every level change and
-//!   trade), cut from the design's recording by `make_the_lighter_fixture` and stored with `tape::encode`.
-//! * `tests/fixtures/hl_sol_75s.jsonl.gz`: 75 s of Hyperliquid SOL WebSocket messages (`l2Book` and `trades`),
-//!   recorded on 11 Dec 2026, one `[local_ms, "H", message]` a line, the traders' addresses taken out.
+//! * `tests/fixtures/made_up_20s.tape`: a whole book, then every level change and trade of 20 s.
+//! * `tests/fixtures/made_up_75s.jsonl.gz`: 75 s in the shape of Hyperliquid's WebSocket messages (`l2Book` and
+//!   `trades`), one `[local_ms, "H", message]` a line. `scripts/made_up_books.py` writes both: no venue's data.
 //! * the design's 10 minute recording (`raw.jsonl.gz`, not in the repo): `TRUEFILL_RAW=<path>` names it. Tests on
 //!   it are skipped when the variable is not set.
 //!
@@ -14,7 +13,7 @@ use serde_json::Value;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use truefill_core::engine::Trade;
-use truefill_core::tape::{decode, encode, Book, Event, Walk};
+use truefill_core::tape::{decode, Book, Event, Walk};
 use truefill_fill::{check, click, coverage, market, moments, stage, venue, Cfg, FillError};
 
 /// The long recording, when `TRUEFILL_RAW` names one.
@@ -100,7 +99,7 @@ fn lighter_sol_from_the_raw_recording() {
 
     // The cost of a market buy against the ask on screen, at every second of the recording.
     for delay in [0u64, 300] {
-        let cfg = Cfg { delay_ms: delay, taker_fee: 0.0, gap_ms: 1_000 };
+        let cfg = Cfg { gap_ms: 1_000, ..Cfg::new(delay, 0.0) };
         let small = moments(&ev, 1, 15_000.0, &cfg, 1_000);
         let big = moments(&ev, 1, 150_000.0, &cfg, 1_000);
         assert!(small.n > 500 && small.thin == 0 && big.thin == 0);
@@ -111,7 +110,7 @@ fn lighter_sol_from_the_raw_recording() {
     }
     let t = c.from + 60_000;
     for usd in [15_000.0, 150_000.0] {
-        let k = click(&ev, t, 1, usd, &Cfg { delay_ms: 0, taker_fee: 0.0, gap_ms: 1_000 }).unwrap();
+        let k = click(&ev, t, 1, usd, &Cfg { gap_ms: 1_000, ..Cfg::new(0, 0.0) }).unwrap();
         println!("Lighter SOL at {t}: ${usd} buy saw {:.3}, got {:.5}, {:.3} bps, {:.2} USD, {} levels used", k.saw, k.got, k.bps, k.cost, k.levels);
         assert!(k.left == 0.0 && k.bps >= 0.0);
     }
@@ -147,12 +146,12 @@ fn hyperliquid_trades_from_the_raw_recording() {
     }
     // The design's recorder only asked Hyperliquid for trades of HYPE, BTC and ETH.
     assert_eq!(books, 0);
-    println!("Hyperliquid, raw recording: no book message and no SOL in it, so no Hyperliquid book can be built from this file (see the 75 s fixture)");
+    println!("Hyperliquid, raw recording: no book message and no SOL in it, so no Hyperliquid book can be built from this file (the made-up 75 s has one)");
 }
 
 #[test]
-fn hyperliquid_sol_from_recorded_messages() {
-    let raw = lines(&fixture("hl_sol_75s.jsonl.gz")).expect("the Hyperliquid fixture");
+fn whole_books_in_hyperliquids_shape() {
+    let raw = lines(&fixture("made_up_75s.jsonl.gz")).expect("the 75 s recording");
     let mut ev = Vec::new();
     for (_, v, m) in &raw { if v == "H" { ev.extend(venue::hyperliquid(m, "SOL")); } }
     let all_trades = ev.iter().filter(|e| matches!(e, Event::Trade { .. })).count();
@@ -170,9 +169,9 @@ fn hyperliquid_sol_from_recorded_messages() {
     let (median, widest) = spreads(&ev);
     assert!(widest < 0.002);
     let images: Vec<i64> = ev.iter().filter(|e| matches!(e, Event::Book { .. })).map(Event::t).collect();
-    println!("Hyperliquid SOL, 75 s fixture: {} whole books {} ms apart, {} trades after the first book; never crossed; spread median {:.3} bps, widest {:.3} bps",
+    println!("75 made-up seconds: {} whole books {} ms apart, {} trades after the first book; never crossed; spread median {:.3} bps, widest {:.3} bps",
         c.books, images.windows(2).map(|w| (w[1] - w[0]).to_string()).collect::<Vec<_>>().join(" "), c.trades, median * 1e4, widest * 1e4);
-    // The venue sent a whole book only every 18 s or so: priced at those moments.
+    // A whole book comes only every 18 s or so: priced at those moments.
     for t in &images {
         for usd in [15_000.0, 150_000.0] {
             let k = click(&ev, *t, 1, usd, &Cfg::new(0, 0.0)).unwrap();
@@ -181,13 +180,13 @@ fn hyperliquid_sol_from_recorded_messages() {
             // With nothing between the book and the order, the venue's fill is the hand walk of that book.
             let w = hand(&ev, *t, 1, k.coins);
             assert_eq!((k.got.to_bits(), k.levels, k.left), (w.avg.to_bits(), w.levels, w.left));
-            println!("Hyperliquid SOL at {t}: ${usd} buy saw {:.3}, got {:.5}, {:.3} bps, {} levels used, {:.2} SOL left unfilled by the 20 levels shown", k.saw, k.got, k.bps, k.levels, k.left);
+            println!("75 made-up seconds at {t}: ${usd} buy saw {:.3}, got {:.5}, {:.3} bps, {} levels used, {:.2} SOL left unfilled by the 20 levels shown", k.saw, k.got, k.bps, k.levels, k.left);
         }
     }
     // Between two books 18 s apart the book is not known: the default hole of 5 s refuses most moments.
     let strict = moments(&ev, 1, 15_000.0, &Cfg::new(0, 0.0), 1_000);
     let loose = moments(&ev, 1, 15_000.0, &Cfg { gap_ms: 30_000, ..Cfg::new(0, 0.0) }, 1_000);
-    println!("Hyperliquid SOL: {} of {} seconds can be priced with holes of 5 s, {} when a book may be 30 s old", strict.n, (c.to - c.from) / 1000 + 1, loose.n);
+    println!("75 made-up seconds: {} of {} can be priced with holes of 5 s, {} when a book may be 30 s old", strict.n, (c.to - c.from) / 1000 + 1, loose.n);
     assert!(strict.n < loose.n);
 }
 
@@ -235,28 +234,9 @@ fn venue_messages_by_shape() {
     assert_eq!(kinds, [(1_000, 'B'), (1_050, 'T'), (1_100, 'T'), (1_100, 'b'), (1_100, 'a')]);
 }
 
-/// Cuts the fixture from the design's recording. Run by hand: `cargo test -p truefill-fill -- --ignored make_the_lighter_fixture`.
 #[test]
-#[ignore]
-fn make_the_lighter_fixture() {
-    let raw = raw().expect("TRUEFILL_RAW names the raw recording");
-    let ev = lighter_sol(&raw);
-    // 20 s from 25 s into the stretch the design drew, with the sweep of sells in the middle.
-    let (from, to) = (1_796_979_397_765i64, 1_796_979_417_765i64);
-    let mut book = Book::default();
-    for e in ev.iter().filter(|e| e.t() <= from) { book.apply(e); }
-    let mut cut = vec![Event::Book { t: from, bids: book.bids(usize::MAX), asks: book.asks(usize::MAX) }];
-    cut.extend(ev.iter().filter(|e| e.t() > from && e.t() <= to).cloned());
-    let bytes = encode(&cut, 0);
-    assert!(bytes.len() < 300_000, "{} bytes", bytes.len());
-    assert_eq!(decode(&bytes, 0).unwrap(), cut);
-    std::fs::write(fixture("sol_lighter_20s.tape"), &bytes).unwrap();
-    println!("wrote {} events, {} bytes", cut.len(), bytes.len());
-}
-
-#[test]
-fn twenty_seconds_of_lighter_sol() {
-    let bytes = std::fs::read(fixture("sol_lighter_20s.tape")).expect("the Lighter fixture");
+fn twenty_made_up_seconds() {
+    let bytes = std::fs::read(fixture("made_up_20s.tape")).expect("the 20 s recording");
     assert!(bytes.len() < 300_000);
     let ev = decode(&bytes, 0).unwrap();
     let c = coverage(&ev, 1_000);
@@ -264,7 +244,7 @@ fn twenty_seconds_of_lighter_sol() {
     assert!((19_000..=20_000).contains(&(c.to - c.from)));
     let (median, widest) = spreads(&ev);
     assert!(widest < 0.002);
-    println!("Lighter SOL, 20 s fixture: {} events ({} level changes, {} trades) in {} bytes; never crossed; spread median {:.3} bps, widest {:.3} bps",
+    println!("20 made-up seconds: {} events ({} level changes, {} trades) in {} bytes; never crossed; spread median {:.3} bps, widest {:.3} bps",
         c.events, c.levels, c.trades, bytes.len(), median * 1e4, widest * 1e4);
 
     // Every 100 ms, both sides, three sizes: the venue's fill against a hand walk of the recorded book.
@@ -285,7 +265,7 @@ fn twenty_seconds_of_lighter_sol() {
             }
         }
     }
-    println!("Lighter SOL, 20 s fixture: {same} orders equal a hand walk of the recorded book bit for bit, {worse} are worse because a trade had taken coins the book had not shown yet");
+    println!("20 made-up seconds: {same} orders equal a hand walk of the recorded book bit for bit, {worse} are worse because a trade had taken coins the book had not shown yet");
     assert!(same > 10 * worse.max(1));
 
     // The Check screen's figures on it.
@@ -294,12 +274,12 @@ fn twenty_seconds_of_lighter_sol() {
         let small = moments(&ev, 1, 15_000.0, &cfg, 250);
         let big = moments(&ev, 1, 150_000.0, &cfg, 250);
         assert!(small.n >= 75 && small.thin == 0 && small.worst_bps < 20.0 && small.avg_bps <= big.avg_bps);
-        println!("Lighter SOL, 20 s fixture, delay {delay} ms: $15k buy {:.3} bps on average, {:.3} at worst; $150k buy {:.3} on average, {:.3} at worst ({} moments)",
+        println!("20 made-up seconds, delay {delay} ms: $15k buy {:.3} bps on average, {:.3} at worst; $150k buy {:.3} on average, {:.3} at worst ({} moments)",
             small.avg_bps, small.worst_bps, big.avg_bps, big.worst_bps, small.n);
     }
     let k = click(&ev, c.from + 5_000, 1, 15_000.0, &Cfg::new(300, 0.00028)).unwrap();
     assert_eq!(k.t_fill, c.from + 5_300);
-    println!("Lighter SOL, 20 s fixture: a $15k buy clicked 5 s in saw {:.3}, got {:.5} 300 ms later: {:.3} bps, {:.2} USD, {} levels", k.saw, k.got, k.bps, k.cost, k.levels);
+    println!("20 made-up seconds: a $15k buy clicked 5 s in saw {:.3}, got {:.5} 300 ms later: {:.3} bps, {:.2} USD, {} levels", k.saw, k.got, k.bps, k.cost, k.levels);
 
     // A candle test's trades on it: one closed by the bot, one stopped where the sweep of sells went through.
     let cfg = Cfg::new(300, 0.00028);
@@ -317,7 +297,7 @@ fn twenty_seconds_of_lighter_sol() {
     assert_eq!((r.covered, r.skipped, r.skips[0].i, r.skips[0].why), (2, 1, 2, FillError::Outside));
     for row in &r.rows {
         assert!((row.delay + row.stop + row.book - (row.true_net - row.candles)).abs() < 1e-9);
-        println!("Lighter SOL, 20 s fixture, {} of 265 SOL: candles {:.2}, true fill {:.2} (delay {:.2}, stop {:.2}, spread and depth {:.2}); in {:.3} -> {:.5}, out {:.3} -> {:.5}",
+        println!("20 made-up seconds, {} of 265 SOL: candles {:.2}, true fill {:.2} (delay {:.2}, stop {:.2}, spread and depth {:.2}); in {:.3} -> {:.5}, out {:.3} -> {:.5}",
             row.why, row.candles, row.true_net, row.delay, row.stop, row.book, list[row.i].inp, row.entry, list[row.i].out, row.exit);
     }
     // Everything between the stop level and the stop's fill is the stop part, whichever way the market went

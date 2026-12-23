@@ -9,8 +9,8 @@ import { clamp, pct, short, tfName } from '../../fmt';
 import { Market, rpc, useRpc } from '../../rpc';
 import { FONT, P } from '../../theme';
 import { B2, Grow, Icon, Named, Note, useDebounced } from '../../ui';
-import { Switch } from '../account/parts';
-import { Answer, css, Info, marketName, Spec, useBars, useChartList, VIEWS } from './shared';
+import { Switch } from '../settings/parts';
+import { Answer, css, Info, marketName, noFigures, NOT_YET, Spec, useBars, useChartList, VIEWS } from './shared';
 
 /** Bars asked for: the picture shows the newest 150 to 900 of them, the rest is there to drag back into. */
 const LAST = 1200;
@@ -117,7 +117,7 @@ export function Sheet({ info, at, onClose }: { info: Info; at: number | null; on
           </div></div>
           <span style={{ fontSize: 15, color: 'var(--mid)', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{info.about}</span>
           <Grow />
-          <span style={{ fontSize: 12.5, color: 'var(--low)', whiteSpace: 'nowrap' }}>{info.source ? `Data from ${info.source}` : <Named s={m.symbol}>{marketName(m)}, {venue?.name || m.venue}</Named>}</span>
+          <span style={{ fontSize: 12.5, color: 'var(--low)', whiteSpace: 'nowrap' }}>{info.source ? (ans && noFigures(info, ans) ? NOT_YET : `Data from ${info.source}`) : <Named s={m.symbol}>{marketName(m)}, {venue?.name || m.venue}</Named>}</span>
           <button type="button" aria-label="Close" onClick={onClose} style={{ width: 32, height: 32, border: 0, borderRadius: 8, display: 'grid', placeItems: 'center', background: 'var(--rai)', color: 'var(--mid)', flex: 'none' }}><Icon n="x" s={14} /></button>
         </header>
         <div style={{ flex: 1, minHeight: 0, display: 'grid', gridTemplateColumns: 'minmax(0,1fr) 372px', borderTop: '1px solid var(--ln)' }}>

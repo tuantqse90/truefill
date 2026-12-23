@@ -35,7 +35,7 @@ pub fn call(h: &Arc<Host>, verb: &str, a: &Value) -> Res {
 /// The delay a new check starts from, and the part of it the venue itself adds. Lighter holds the taker orders of
 /// a standard account for 300 ms before they reach the book. On Kuru an order is a transaction: it reaches the book
 /// in a block, and Monad makes one about every 300 ms.
-fn delays(venue: &str) -> (u64, u64) {
+pub(super) fn delays(venue: &str) -> (u64, u64) {
     match venue { "lighter" => (350, 300), "kuru" => (400, 300), _ => (100, 0) }
 }
 
@@ -51,12 +51,103 @@ fn sizes(venue: &str) -> &'static [u64] {
     match venue { "kuru" => &[500, 1_000, 2_000, 5_000, 15_000, 50_000, 100_000], _ => &[5_000, 15_000, 50_000, 100_000, 200_000, 300_000, 500_000] }
 }
 
+/// Whether a venue sends the book of a moment before the trades that book already shows (`Cfg::book_first`).
+/// Measured on live streams, 22 Dec 2026: on Hyperliquid 120 of 871 trades came after the book that shows them. On
+/// Lighter 289 of 441 came after a book of their time that does not show them yet, on Binance and OKX hardly any
+/// did, and a day of Kuru holds every trade in its true place.
+pub(super) fn book_first(venue: &str) -> bool { venue == "hyperliquid" }
+
 fn cfg(h: &Host, venue: &str, a: &Value) -> Cfg {
     let fee = a["fee"].as_f64().or_else(|| super::app::settings(h)["fees"][venue].as_f64()).unwrap_or(0.00028);
-    Cfg { gap_ms: hole_ms(venue), ..Cfg::new(a["delay_ms"].as_u64().unwrap_or(delays(venue).0).min(60_000), fee) }
+    // a price limit only when asked for (`limit_bps`, and `limit_ref: "mid"`): the screens never ask, the study does
+    let limit = a["limit_bps"].as_f64().filter(|x| x.is_finite() && *x > 0.0).map(|b| tf::Limit { share: b / 1e4, mid: a["limit_ref"] == "mid" });
+    Cfg { gap_ms: hole_ms(venue), book_first: book_first(venue), limit, ..Cfg::new(a["delay_ms"].as_u64().unwrap_or(delays(venue).0).min(60_000), fee) }
 }
 
 fn stem(file: &str) -> &str { file.trim_end_matches(".py") }
+
+// ---- results an older Truefill made
+
+/// The versions that changed how a venue's orders are priced, oldest first: the venue, the first version that prices
+/// it the new way, and what changed. A true fill check or a quoting test that an older Truefill saved on that venue
+/// (no `made_by`: 0.1.3 or older) is out of date: the screens say so beside it and offer to run it again, and the
+/// Report does not count it (#879). A change of how a venue is priced adds its line here, in the same commit.
+/// Bring trades prices on OKX only and keeps each trade's `made_by` (`bring.view` in brought.rs answers them as a list): a line for
+/// `okx` here would need the same `old` there.
+/// Hyperliquid has no line, on purpose: its 0.1.5 repairs (#871) are in what a recording holds, not in how it is read.
+/// A recording made before 0.1.5 lacks the quiet minutes, so running a test again on it gives almost the same figure;
+/// the market has to be recorded again, and the quoting screen says so beside the holes. True fill on Hyperliquid
+/// moved 42 of 27,462 orders by 1.2 bps at most: no reason to set aside every check.
+/// A change of how one kind of order is priced has no line either: it is looked for in the check itself ([`old_check`]).
+/// A line would also mark every quoting test of the venue, which has no such order.
+pub(super) const REPRICED: &[(&str, &str, &str)] = &[
+    ("kuru", "0.1.4", "The book at each minute was read just after its next change."),
+];
+
+/// `1.2.3` as numbers, and `1.2.3-dev` as the version it is on the way to; anything else is `None`.
+fn version(s: &str) -> Option<(u32, u32, u32)> {
+    let mut p = s.trim().split('-').next()?.split('.').map(|x| x.parse::<u32>().ok());
+    let v = (p.next()??, p.next()??, p.next()??);
+    p.next().is_none().then_some(v)
+}
+
+/// Why a result that `made_by` saved on `venue` is out of date (`{made_by, since, what}`), or `None` when today's
+/// Truefill prices that venue as it did then. No `made_by`, or one that can not be read, is older than every line.
+pub(super) fn out_of_date(venue: &str, made_by: Option<&str>) -> Option<Value> {
+    let made = made_by.and_then(version);
+    REPRICED.iter().rev()
+        .find(|(v, since, _)| *v == venue && made.is_none_or(|m| version(since).is_some_and(|s| s > m)))
+        .map(|(_, since, what)| json!({ "made_by": made_by, "since": since, "what": what }))
+}
+
+/// The first version where a stop goes off at the first trade at its level, and where the close and the open of a bot that turns
+/// around use one book (`truefill_fill::orders`), #844. Before it a stop went off at the first quote there, 26 bps too good on
+/// Kuru's MON, and both orders of a turn took the best price.
+const STOPS_AND_TURNS: &str = "0.1.5";
+
+/// Whether a true fill check that `made_by` saved is from before that. What this very build saved never is, whatever it is called.
+pub(super) fn before_stops_and_turns(made_by: Option<&str>) -> bool {
+    made_by != Some(super::update::VERSION) && made_by.and_then(version).is_none_or(|m| version(STOPS_AND_TURNS).is_some_and(|s| s > m))
+}
+
+/// Whether one of these trades (of a saved check or a saved test) was closed by a stop.
+pub(super) fn stops(trades: &Value) -> bool { trades.as_array().into_iter().flatten().any(|t| matches!(t["why"].as_str(), Some("Stop" | "Liquidated"))) }
+
+/// The entries among these trades that a turn made dearer, or `None` when they do not hold the times and sides to tell.
+pub(super) fn turns(trades: &Value) -> Option<Vec<(i64, i8)>> {
+    let list: Vec<Trade> = trades.as_array()?.iter().map(|v| Some(Trade {
+        side: v["side"].as_i64()? as i8, i: 0, j: 0, t_in: v["t_in"].as_i64()?, t_out: v["t_out"].as_i64()?, inp: 0.0, out: 0.0, q: v["q"].as_f64()?,
+        why: v["why"].as_str()?.to_string(), gross: 0.0, fee: 0.0, fund: 0.0, net: 0.0, stop: None, take: None,
+    })).collect::<Option<_>>()?;
+    Some(list.iter().zip(tf::orders(&list)).filter(|(_, o)| o[0].ahead > 0.0).map(|(t, _)| (t.t_in, t.side)).collect())
+}
+
+/// Why a saved true fill check is not today's figure: its venue was priced anew ([`out_of_date`]), it has a stop in it (`stop`), or a
+/// turn (`turn` true), or it may have a turn (`turn` false). A check with neither keeps standing. It holds the trades inside the
+/// recording only, so the one before its first may be missing: then `test` is asked for the trades of the test it was made on.
+pub(super) fn old_check(venue: &str, v: &Value, test: impl FnOnce() -> Option<Value>) -> Option<Value> {
+    let made_by = v["made_by"].as_str();
+    if let Some(old) = out_of_date(venue, made_by) { return Some(old); }
+    if !before_stops_and_turns(made_by) { return None; }
+    let stop = stops(&v["rows"]);
+    let turn = match turns(&v["rows"]) {
+        Some(t) if !t.is_empty() => Some(true),
+        _ if stop => None,
+        Some(_) if v["covered"].is_u64() && v["covered"] == v["trades"] => None,
+        Some(_) => {
+            let all = test();
+            let places = |x: &Value| -> Option<Vec<(i64, i8)>> { x.as_array()?.iter().map(|r| Some((r["t_in"].as_i64()?, r["side"].as_i64()? as i8))).collect() };
+            match (places(&v["rows"]), all.as_ref().and_then(places), all.as_ref().and_then(turns)) {
+                (Some(rows), Some(known), Some(t)) if rows.iter().all(|r| known.contains(r)) => rows.iter().any(|r| t.contains(r)).then_some(true),
+                _ => Some(false),
+            }
+        }
+        None => Some(false),
+    };
+    if !stop && turn.is_none() { return None; }
+    let what = if stop { "A stop went off as soon as the best price in the book got there; now at the first trade at its level." } else { "The close and the open of a turn use one order book." };
+    Some(json!({ "made_by": made_by, "since": STOPS_AND_TURNS, "stop": stop, "turn": turn, "what": what }))
+}
 
 /// The market of a call: `args.market`, else the bot's own, else the chart's.
 fn key(h: &Arc<Host>, a: &Value) -> Result<Key, Fail> {
@@ -103,6 +194,8 @@ fn state(h: &Arc<Host>, a: &Value) -> Res {
         // the book can be recorded here as it happens
         "live": live::records(&k.venue),
         "sizes": sizes(&k.venue), "window": window, "last": last, "newer": newer,
+        // the saved check was made by a Truefill that priced this venue another way: not today's figure (#879)
+        "old": last.as_ref().and_then(|v| old_check(&k.venue, v, || super::test::trades_of(h, v))),
     }))
 }
 
@@ -238,16 +331,24 @@ fn start(h: &Arc<Host>, a: &Value) -> Res {
         let (first, last) = (stretches[0].0, stretches[stretches.len() - 1].1);
         let d0 = first.div_euclid(DAY_MS);
         let mut days: Vec<Value> = (d0..=last.div_euclid(DAY_MS)).map(|d| json!({ "t": d * DAY_MS, "trades": 0, "net": null, "done": false })).collect();
-        let inside: Vec<&Trade> = trades.iter().filter(|t| stretches.iter().any(|&(f, to)| t.t_in >= f && t.t_out <= to)).collect();
+        // the orders of the whole test: one that lies outside the recording was sent all the same; one the book refused had no
+        // position, and its close takes nothing (tf::not_made, after each trade in turn)
+        let mut own = tf::orders(&trades);
+        let inside: Vec<usize> = (0..trades.len()).filter(|&j| stretches.iter().any(|&(f, to)| trades[j].t_in >= f && trades[j].t_out <= to)).collect();
         let (mut rows, mut skips) = (Vec::<Value>::new(), Vec::<Value>::new());
         let (mut candles, mut true_net, mut delay, mut stop, mut book) = (0.0, 0.0, 0.0, 0.0, 0.0);
         let mut src = live::source(h, &Mk { venue: k.venue.clone(), symbol: k.symbol.clone() });
-        for (n, t) in inside.iter().enumerate() {
+        // under a price limit (the study's, never the screens'): the candles every order is counted from
+        let candles_of = if c.limit.is_some() { Some(h.store.data(&k.venue, &k.symbol, &k.tf).map_err(|e| Fail::new("data", e.to_string()))?) } else { None };
+        let bars = candles_of.as_ref().map(|d| tf::Bars { t: &d.t, c: &d.c, step, end: last });
+        for (n, &j) in inside.iter().enumerate() {
+            let t = &trades[j];
             if job.cancelled() { return Err(Fail::new("cancelled", "stopped")); }
             let di = (t.t_in.div_euclid(DAY_MS) - d0) as usize;
             say("book", json!({ "done": n, "total": inside.len(), "covered": rows.len(), "true_net": true_net, "candles": candles, "day": t.t_in.div_euclid(DAY_MS) * DAY_MS, "days": days }));
             // a stretch at a time; once the job is stopped nothing more is read, and the answer is thrown away
-            let one = tf::check_paged(&mut |from, to| if job.cancelled() { Vec::new() } else { src.events(from, to) }, std::slice::from_ref(*t), step, &c, PAGE_MS);
+            let mut load = |from: i64, to: i64| if job.cancelled() { Vec::new() } else { src.events(from, to) };
+            let one = tf::check_one(&mut load, t, own[j], step, bars.as_ref(), &c, PAGE_MS);
             if job.cancelled() { return Err(Fail::new("cancelled", "stopped")); }
             for row in &one.rows {
                 candles += row.candles; true_net += row.true_net; delay += row.delay; stop += row.stop; book += row.book;
@@ -258,7 +359,10 @@ fn start(h: &Arc<Host>, a: &Value) -> Res {
                 rows.push(v);
                 if let Some(day) = days.get_mut(di) { day["trades"] = json!(day["trades"].as_u64().unwrap_or(0) + 1); day["net"] = json!(day["net"].as_f64().unwrap_or(0.0) + row.true_net); }
             }
-            for s in &one.skips { skips.push(json!({ "i": n, "t_in": s.t_in, "at": s.at, "why": s.why, "message": s.why.to_string() })); }
+            for s in &one.skips {
+                if s.at == "entry" { tf::not_made(&mut own, &trades, j, s.why); }
+                skips.push(json!({ "i": n, "t_in": s.t_in, "at": s.at, "why": s.why, "message": s.why.to_string() }));
+            }
             // every day before this trade's has been read
             for day in days.iter_mut().take(di) { day["done"] = json!(true); }
         }
@@ -287,6 +391,59 @@ fn start(h: &Arc<Host>, a: &Value) -> Res {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_result_is_out_of_date_only_where_a_later_version_priced_its_venue_anew() {
+        // a Kuru check of 0.1.3 or older read a book that showed the next change (#846)
+        let old = out_of_date("kuru", None).unwrap();
+        assert_eq!((old["since"].as_str(), old["made_by"].is_null()), (Some("0.1.4"), true));
+        assert!(out_of_date("kuru", Some("0.1.3")).is_some());
+        assert!(out_of_date("kuru", Some("0.1.4")).is_none());
+        assert!(out_of_date("kuru", Some("0.10.0")).is_none(), "numbers, not text: 0.10 is after 0.4");
+        assert!(out_of_date("kuru", Some("dev")).is_some(), "a version that can not be read is taken as old");
+        // OKX, Lighter, Hyperliquid, Binance have no line: an old quoting test of theirs stays quiet
+        for v in ["okx", "lighter", "hyperliquid", "binance"] { assert!(out_of_date(v, None).is_none(), "{v}"); }
+        // what this Truefill saves is never out of date, so no line may name a version after it
+        let now = super::super::update::VERSION;
+        for (v, since, what) in REPRICED {
+            assert!(version(since).is_some() && !what.is_empty(), "{v} {since}");
+            assert!(out_of_date(v, Some(now)).is_none(), "{v}: {since} is after this version, {now}");
+        }
+    }
+
+    #[test]
+    fn a_check_with_a_stop_or_a_turn_from_before_0_1_5_is_out_of_date() {
+        let t = |side: i8, a: i64, b: i64, why: &str| json!({ "side": side, "t_in": a, "t_out": b, "q": 1.0, "why": why });
+        let check = |made_by: &str, trades: u64, rows: &[Value]| json!({ "made_by": made_by, "trades": trades, "covered": rows.len(), "rows": rows });
+        let old = |v: &Value, test: Option<Value>| old_check("okx", v, || test).map(|o| (o["stop"].as_bool().unwrap(), o["turn"].as_bool()));
+        // a long closed at the moment a short opens, whatever the exit is called
+        let (a, b, c) = (t(1, 0, 5, "Turn"), t(-1, 5, 9, "Take"), t(1, 20, 30, "my word"));
+        let (stop, gone) = (t(1, 40, 50, "Stop"), t(1, 40, 50, "Liquidated"));
+        assert_eq!(old(&check("0.1.3", 3, &[a.clone(), b.clone(), c.clone()]), None), Some((false, Some(true))));
+        for v in ["0.1.5", "0.1.5-dev", "0.2.0", super::super::update::VERSION] {
+            assert!(!before_stops_and_turns(Some(v)), "{v}");
+            assert_eq!(old(&check(v, 4, &[a.clone(), b.clone(), stop.clone()]), None), None);
+        }
+        assert!(before_stops_and_turns(None) && before_stops_and_turns(Some("dev")) && before_stops_and_turns(Some("0.1.3")));
+        // a stop is seen in the rows, whatever else is known
+        for s in [&stop, &gone] {
+            assert_eq!(old(&check("0.1.3", 2, &[c.clone(), s.clone()]), None), Some((true, None)));
+            assert_eq!(old(&check("0.1.3", 9, std::slice::from_ref(s)), None), Some((true, None)));
+        }
+        assert_eq!(old(&check("0.1.3", 3, &[a.clone(), b.clone(), stop.clone()]), None), Some((true, Some(true))));
+        // a whole test with neither keeps standing
+        assert_eq!(old(&check("0.1.3", 2, &[a.clone(), c.clone()]), None), None);
+        // a part of a test: the trade before the first row is not in it. The saved test knows, and without it nobody does
+        let part = check("0.1.3", 3, &[b.clone(), c.clone()]);
+        assert_eq!(old(&part, Some(json!([a, b, c]))), Some((false, Some(true))));
+        assert_eq!(old(&check("0.1.3", 3, &[c.clone()]), Some(json!([a, b, c]))), None);
+        assert_eq!(old(&part, None), Some((false, Some(false))));
+        assert_eq!(old(&part, Some(json!([a, c]))), Some((false, Some(false))), "another test's trades say nothing");
+        // rows that do not hold what it takes
+        assert_eq!(old(&check("0.1.3", 1, &[json!({ "i": 0 })]), None), Some((false, Some(false))));
+        // a venue that was priced anew says that first
+        assert_eq!(old_check("kuru", &json!({ "rows": [] }), || None).unwrap()["since"], "0.1.4");
+    }
 
     #[test]
     fn files_that_follow_each_other_are_one_stretch() {

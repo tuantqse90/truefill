@@ -13,6 +13,7 @@ import { follow, Job, rpc, RpcError } from '../../rpc';
 import { alpha, FONT, P } from '../../theme';
 import { B2, baseOf, Card, Grow, Icon, Named, Panel } from '../../ui';
 import { Meter } from '../data/kit';
+import { oldSaid } from '../fill/Old';
 import { BotTrouble, calm, daysText, isFailed, Failed, Num, numText, paramName, Problem, Say, Test, useTheme, writeNumbers, yearlyText } from './common';
 
 const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -298,6 +299,8 @@ const Report: Screen = ({ params, query }) => {
   // ---- the stage: the verdict, the figure, the curve
   const st = (l: string, v: string, why?: string) => <div title={why} style={{ whiteSpace: 'nowrap' }}><div style={{ color: 'var(--low)', fontSize: 12 }}>{l}</div><div style={{ fontSize: 20, fontWeight: 650, letterSpacing: '-.02em', marginTop: 2 }}>{v}</div></div>;
   const said = (c: Test['checks'][number]) => {
+    // a check an older Truefill made on a venue priced another way since: not counted, and the screen it opens runs it again (#879)
+    if (c.key === 'fill' && c.old) return <A to={botPath(file, 'fill')} title={oldSaid(c.old, res.market.venue)} style={{ color: 'var(--tr)', textDecoration: 'underline' }}>Out of date</A>;
     if (c.key === 'fill') return <A to={botPath(file, 'fill')} style={{ color: 'var(--ink)', textDecoration: 'underline' }}>{c.ok === null || c.value === null ? (c.made ? 'No profit to keep' : 'Not checked') : `Kept ${Math.round(c.value * 100)}%`}</A>;
     if (c.value === null) return 'None kept';
     return c.key === 'unseen' ? money(c.value, 0) : c.key === 'hold' ? `Hold ${money(c.value, 0)}` : `${c.value.toLocaleString('en-US')} ${c.value === 1 ? 'trade' : 'trades'}`;
@@ -336,6 +339,7 @@ const Report: Screen = ({ params, query }) => {
         {res.gone ? <span style={{ color: 'var(--dn)', fontWeight: 600 }}>The whole balance was lost on {dfull(res.gone)}</span> : null}
         {res.larger ? <span style={{ color: 'var(--dn)', fontWeight: 600 }} title="They are filled as asked. A venue would want leverage for them: set Leverage, or ask for 100% or less.">{res.larger.n === 1 ? `1 order of ${res.larger.most}x the balance` : `${res.larger.n} orders larger than the balance, up to ${res.larger.most}x`}</span> : null}
         {res.yearly?.length ? <span style={{ color: 'var(--dn)', fontWeight: 600 }} title="It is a yearly figure, and before 0.1.4 it was right on 1h candles only. Check the numbers this bot compares it with.">{yearlyText(res.yearly, res.step, res.market)}</span> : null}
+        {res.tiny ? <span style={{ color: 'var(--dn)', fontWeight: 600 }} title={'A plain number is dollars: buy(0.5) buys half a dollar. Half the balance is buy("50%").'}>{res.tiny === 1 ? '1 order of $1 or less' : `${res.tiny.toLocaleString('en-US')} orders of $1 or less`}</span> : null}
         <Grow /><span ref={hov} style={{ whiteSpace: 'pre', color: 'var(--ink)' }} />
       </div>
       <div style={{ flex: 1, minHeight: 0, padding: '0 0 4px 20px' }}><Equity key={res.times[0] + ':' + res.times.length} res={res} onHover={(t) => { if (hov.current) hov.current.textContent = t; }} /></div>

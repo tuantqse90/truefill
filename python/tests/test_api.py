@@ -143,6 +143,16 @@ try:
             read += 1
             if int(tf.direction(r)) != sign(want):
                 wrong.append((x["py"], i))
+    # a drawing for the chart gives a bot nothing: the guide, the help text and the app say so
+    drawn = [x for x in tf.INDICATORS if not x["lookahead"] and not x["figure"]]
+    given = []
+    for x in drawn:
+        for i in spots:
+            s.seek(i)
+            r = getattr(tf, x["py"])()
+            if x["side"] != "none" or int(tf.direction(r)) or r.last == r.last:
+                given.append((x["py"], i))
+    check("a drawing for the chart gives a bot neither a figure nor a direction", len(drawn) >= 4 and not given, f"{len(drawn)} drawings, wrong: {given[:4]}")
     check("an indicator's direction is what the reference says", not wrong and read > 2000, f"{read} read, wrong: {wrong[:6]}")
     check("no indicator is left with only \"a rule of its own\"", "a rule of its own" not in tf.docs())
     check("a bot can read how long a bar is", tf.Bot().bar_minutes == 60 and type(tf.Bot().bar_minutes) is int)

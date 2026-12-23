@@ -11,9 +11,8 @@
 //    network: its venue is the sample market on a clock of its own).
 // 2. The bridge on that folder, with every venue out of reach: the venues' HTTP client goes through a proxy of this
 //    script that refuses every connection, so a call fails at once with the host's `offline` answer (the live book's
-//    WebSocket is not proxied: online it may connect, offline it fails; neither is a fault). The account's secret is
-//    kept in the folder, never in the system keychain. Through the bridge: a test of the starter bot, a quote test with
-//    the rule and one with the maker bot.
+//    WebSocket is not proxied: online it may connect, offline it fails; neither is a fault). Through the
+//    bridge: a test of the starter bot, a quote test with the rule and one with the maker bot.
 // 3. The screens' Vite server (this process, the app's own vite.config.ts) pointed at the bridge.
 // 4. Headless Chrome (Chrome, Chromium or Edge; CHROME_PATH names another), driven over its DevTools protocol.
 //
@@ -60,13 +59,12 @@ const EXPECTED: [string, string, string][] = [
   ['bots.try', 'maker', 'the Code screen learns from it that a file is a maker bot, and says so'],
 ];
 /** Routes that move on by design in this run: [path, where to, why]. */
-const MOVES: [string, string, string][] = [
-  ['account/delete', '#/account', 'signed out there is no account to delete: the sheet goes back to Account (opened signed in further down)'],
-];
-/** Opened again while signed in (an account made through the bridge, kept in the data folder, signed out after). */
-const SIGNED_IN = ['account', 'account/delete'];
+const MOVES: [string, string, string][] = [];
 
-type Seeded = { paper: string; paperFile: string; maker: string; onBook: string; tape: { venue: string; symbol: string }; quoteRule: string; quoteBot: string; ind: string; tests: [string, string] };
+type Seeded = { paper: string; paperFile: string; maker: string; onBook: string; tape: { venue: string; symbol: string }; quoteRule: string; quoteBot: string; ind: string; tests: [string, string]; lists: [string, string] };
+
+/** Whether the app offers Bring trades (`app/src/screens/bring/index.ts`): off, it has no route. */
+const BRING = /export const BRING: boolean = true;/.test(readFileSync(join(APP, 'src', 'screens', 'bring', 'index.ts'), 'utf8'));
 
 /** The routes with a part like `:id`, and the paths they are opened at with what was seeded. */
 const DETAIL = (s: Seeded): Record<string, string[]> => ({
@@ -80,6 +78,8 @@ const DETAIL = (s: Seeded): Record<string, string[]> => ({
   'paper/:id': [`paper/${s.paper}`],
   'quote/:id': [`quote/${s.quoteRule}`, `quote/${s.quoteBot}`],
   'ind/:id': [`ind/${s.ind}`],
+  // a list just dropped, and one with prices
+  ...(BRING ? { 'bring/:id': s.lists.map((id) => `bring/${id}`) } : {}),
   'data/gap/:venue/:symbol/:tf': ['data/gap/lighter/SOL/1h'],
 });
 
@@ -96,8 +96,12 @@ const WANT = (s: Seeded): [string, string, string][] => [
   ['docs', 'A maker bot', 'Docs has the maker bot section'],
   [`compare?a=${s.tests[0]}&b=${s.tests[1]}`, 'Profit factor', 'Compare puts two tests side by side'],
   ['paper', 'BuyAndHold', 'the paper account lists the paper bot'],
-  ['account (signed in)', 'Screens test', 'the Account screen shows who is signed in'],
-  ['account/delete (signed in)', 'Delete account', 'the Delete sheet opens over Account'],
+  ...(BRING ? [
+    ['bring', 'Drop the list of trades here', 'Bring trades takes a file'],
+    [`bring/${s.lists[0]}`, '2 trades', 'a dropped list says what was read from it'],
+    [`bring/${s.lists[1]}`, 'What a real fill leaves', 'a priced list opens on what is left'],
+  ] as [string, string, string][] : []),
+  ['files', 'Export everything', 'Your files offers the zip of the work of the person'],
   [`paper/${s.paper}`, 'Place it yourself in Chord', 'a paper bot holding a Lighter position offers the hand-off'],
 ];
 
@@ -349,7 +353,7 @@ async function main() {
     error() {},
   } });
   const dead = `http://127.0.0.1:${proxyPort}`;
-  const env: Record<string, string | undefined> = { ...process.env, ALL_PROXY: dead, HTTPS_PROXY: dead, HTTP_PROXY: dead, all_proxy: dead, https_proxy: dead, http_proxy: dead, NO_PROXY: undefined, no_proxy: undefined, TRUEFILL_KEYCHAIN: 'file' };
+  const env: Record<string, string | undefined> = { ...process.env, ALL_PROXY: dead, HTTPS_PROXY: dead, HTTP_PROXY: dead, all_proxy: dead, https_proxy: dead, http_proxy: dead, NO_PROXY: undefined, no_proxy: undefined };
   for (const k of Object.keys(env)) if (env[k] === undefined) delete env[k];
 
   say('seed: a recording and a paper bot holding a Lighter position');
@@ -391,7 +395,15 @@ async function main() {
   const trend = (await rpc('bots.new', { template: 'ma_cross_trend', name: 'trend' })).file;
   const other = await job((await rpc('test.start', { file: trend })).job, `the test of ${trend}`);
   if (!other?.id || other.error) throw new Stop(`the test of ${trend}: ${JSON.stringify(other)}`);
-  const seeded: Seeded = { paper: seed.paper, paperFile: seed.paper_file, maker: seed.maker, onBook, tape: seed.tape, quoteRule: q1.id, quoteBot: q2.id, ind, tests: [test.id, other.id] };
+  // two lists of trades of another tester. No book can be read here, so the second gets its prices written beside it
+  const csv = 'entry_time,exit_time,entry_price,exit_price,size,side,fee\n2026-12-01 01:00,2026-12-01 03:00,100,102,2,long,0.2\n2026-12-02 01:00,2026-12-02 03:00,102,101,2,long,0.2\n';
+  const lists: [string, string] = !BRING ? ['', ''] : [(await rpc('bring.read', { name: 'trades.csv', text: csv })).id, (await rpc('bring.read', { name: 'priced.csv', text: csv })).id];
+  if (BRING) {
+    const head = join(root, 'brought', `${lists[1]}.json`);
+    writeFileSync(head, JSON.stringify({ ...JSON.parse(readFileSync(head, 'utf8')), okx: 'SOL-USDT-SWAP', okx_by: 'you', none: [[1, 'No book for that day']],
+      got: [{ i: 0, net: 3.1, delay: -0.2, stop: 0, book: -0.5, entry: 100.2, exit: 101.9, t_exit: 1796094000000, second: 0.003, full: false, made_by: '0.1.5' }] }));
+  }
+  const seeded: Seeded = { paper: seed.paper, paperFile: seed.paper_file, maker: seed.maker, onBook, tape: seed.tape, quoteRule: q1.id, quoteBot: q2.id, ind, tests: [test.id, other.id], lists };
 
   say(`screens on :${vitePort} (Vite)`);
   process.env.TRUEFILL_BRIDGE = BRIDGE;
@@ -518,12 +530,12 @@ async function main() {
     const th = (await js(PROBE)).theme;
     if (th !== theme) throw new Stop(`the ${theme} theme was asked for, the window shows ${th || 'none'}`);
     say(`${theme}: ${todo.length} paths`);
-    /** Open one path, wait for it, judge what it shows and take its picture. `label` names the row (a path opened signed in). */
-    const visit = async (n: number, path: string, label = path) => {
-      const key = `${theme} ${label}`;
+    /** Open one path, wait for it, judge what it shows and take its picture. */
+    const visit = async (n: number, path: string) => {
+      const key = `${theme} ${path}`;
       here = key;
       const t = performance.now();
-      const moves = MOVES.find(([p]) => p === label);
+      const moves = MOVES.find(([p]) => p === path);
       const to = moves ? moves[1] : `#/${path}`;
       await js(`window.__tfRoute = ${JSON.stringify(key)}; location.hash = ${JSON.stringify(`#/${path}`)}`);
       const { ok, s } = await settle(to);
@@ -534,8 +546,8 @@ async function main() {
       }
       if (s?.overlay) add(key, "Vite's error overlay is up");
       for (const b of BROKEN) if (s?.body.includes(b)) add(key, `the window says "${b}"`);
-      for (const [at, text, why] of want) if (at === label && !s?.text.includes(text)) add(key, `no "${text}" (${why})`);
-      const shot = join(SHOTS, theme, `${String(n).padStart(2, '0')}-${label.replace(/[^A-Za-z0-9._-]+/g, '_') || 'home'}.png`);
+      for (const [at, text, why] of want) if (at === path && !s?.text.includes(text)) add(key, `no "${text}" (${why})`);
+      const shot = join(SHOTS, theme, `${String(n).padStart(2, '0')}-${path.replace(/[^A-Za-z0-9._-]+/g, '_') || 'home'}.png`);
       const png = await page('Page.captureScreenshot', { format: 'png' });
       writeFileSync(shot, Buffer.from(png.data, 'base64'));
       // the same screen in the smallest window: nothing may be cut off there (once: the themes do not differ in size)
@@ -550,16 +562,9 @@ async function main() {
         await sleep(100);
       }
       judge(theme, await calls());
-      rows.push({ path: label, theme, fails: [], ms: performance.now() - t, shot });
+      rows.push({ path, theme, fails: [], ms: performance.now() - t, shot });
     };
     for (const [i, path] of todo.entries()) await visit(i + 1, path);
-    // signed in: an account made here (its secret in the data folder), signed out again after
-    const inside = SIGNED_IN.filter((p) => !ONLY || p.includes(ONLY));
-    if (inside.length) {
-      await rpc('account.create', { name: 'Screens test' });
-      for (const [i, path] of inside.entries()) await visit(todo.length + i + 1, path, `${path} (signed in)`);
-      await rpc('account.signout');
-    }
     // what was still in flight when the last route ended
     here = `${theme} (end)`;
     await until('the last calls', 20_000, async () => (await js(PROBE)).inflight === 0).catch(() => {});

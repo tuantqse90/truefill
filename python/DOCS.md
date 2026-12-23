@@ -1,4 +1,4 @@
-# Truefill bot library 0.1.4
+# Truefill bot library 0.1.5
 
 Truefill tests a trading bot on past candles of a perpetual futures market, then on paper. A bot is one Python file.
 A maker bot (section "A maker bot") quotes on a recorded order book instead, and on the live book on paper.
@@ -63,11 +63,15 @@ Before an indicator has the bars it needs its value is not a number and its `.di
 
 A day is the UTC day and a week starts on Monday, for every indicator that says day or week (`prev_day`, `prev_week`, the pivots, `opening_range`). Their levels are made from the day before, hold from the first bar of the day to its last, and are the same on every timeframe. They are not a number during the first day (or week) of the data.
 
+`opening_range` counts candles: on 1h its 4 hours are the first 4 candles of the day. Where candles are missing it takes longer than 4 hours.
+
+`atr(14)` is the plain average of the last 14 ranges, as in MetaTrader 5. `natr`, `keltner` and `starc` use Wilder's average, which is `atr(14, "smoothed")`; `keltner` always takes it over 10 bars. On the app's sample market the two averages are 10 % apart on average, and on single bars up to 80 %, so `natr(14)` is not `atr(14)` divided by the close.
+
 `price("close")` is the market's own column as a series (also "open", "high", "low", "volume"). `bar.close` is the one number of the bar that has just closed.
 
 `series[-k]` reaches back as far as there are bars. `series.tolist()` gives the closed bars as plain numbers for Python's own `min`, `max` and `sum`: `min(bollinger_width(20, 2).tolist()[-120:])` is the narrowest of the last 120 bars. A band's `.size` is its `.high` minus its `.low`; MACD's `.hist` is its `.macd` minus its `.signal`.
 
-Until an indicator has enough bars its value is not a number, and a comparison with it (`>`, `<`) is False. The ranges in the reference are what the app's sliders offer: a bot may pass a value outside them.
+Until an indicator has enough bars its value is not a number, and a comparison with it (`>`, `<`) is False. The exponential averages (`ema` and what is made of them) have a number from the first bar, as in MetaTrader 5: they start at the first close and take a while to forget it. `ema(480)` at bar 300 is still 29 % that close. The ranges in the reference are what the app's sliders offer: a bot may pass a value outside them.
 
 ## Orders and the account
 
@@ -84,8 +88,11 @@ self.position                                # 1 long, -1 short, 0 flat
 - Every order is a market order at the next open. There are no limit orders. An order with no `stop` has no stop, and one with no `take` has no take profit.
 - A plain number as the size is USD: `self.buy(0.5)` buys half a dollar. A share is `"50%"` or a part of the cash, and a share kept in a `Param("50%")` reads as 0.5, so size with it as `self.buy(self.cash * self.share)`.
 - Several orders placed on one bar all fill at the next open, in the order they were called: `self.close("Out")` then `self.buy()` while long closes the long and opens a new one; `self.buy()` then `self.sell()` opens a long and turns it short at the same price, for two fees.
-- `stop` and `take` are distances from the entry price, as a share: `"2%"`, `"1.5%"` or 0.02. The test closes the position when price reaches one. A bar that reaches both is closed at the stop.
+- `stop` and `take` are distances from the entry price, as a share: `"2%"`, `"1.5%"` or 0.02. The test closes the position when price reaches one. A bar that reaches both is closed at the stop. A bar that opens beyond the stop closes it at that open, which is worse; one that opens beyond the take still closes it at the take's own price, never better.
 - An order placed at one bar is filled before `on_bar` runs for the next, so `self.position` already shows it there. Closing a position ends its stop and take.
+- A position still open on the last candle of a test is closed at that candle's close, and pays the fee for it.
+- A loss that reaches the whole balance ends the account: the trade is `Liquidated`, and nothing opens after it. An order whose two fees, in and out, the balance can not pay is not opened. So no account ends below zero.
+- The Sharpe ratio is the mean of the account's daily changes over their deviation, times the square root of 365. A day is 24 hours by the clock, counted from the first bar of the test, on every timeframe; a day without candles counts as a day the account did not move.
 - A stop or a take reached inside a bar has closed the position before `on_bar` runs for that bar: `self.position` is 0 there and the bot may order again. A stop can be reached on the very bar whose open filled the order.
 - `self.cash` is the balance, `self.equity` adds what the open position has made or lost, `self.entry` is the entry price. `self.bars_held` is how long it has been held: 1 on the bar whose open filled the order, and 1 again on the bar that filled a turn to the other side.
 - `self.funding` is the funding of each bar as a share (0.0001 is 0.01 %): every charge the venue made during the bar, added up, so a 4h bar on a venue that charges hourly holds four. Above zero, longs pay it and shorts receive it; below zero, longs are paid. The indicators count it in percent: `funding_paid(24)` is the sum of what a long paid over the last 24 hours, `funding_yearly(24)` the same rate held for a year. A value an indicator calls hours is hours on every timeframe.
@@ -206,10 +213,40 @@ class FollowTheFlow(Maker):
         return [self.bid(bid, coins), self.ask(ask, coins)]
 ```
 
+## A bot from another tester
+
+A bot written for backtesting.py, Freqtrade, Pine or MQL5 has to be written again as a class with `on_bar`. An assistant can do it from this page and your file. Then test both on the same candles and compare the two lists of trades: Export report writes ours, one line a trade.
+
+```python
+from truefill import Bot, Param, cross_down, cross_up, sma
+
+
+class SmaCross(Bot):
+    """The quick start of backtesting.py: long when the short average crosses above, short when it crosses below."""
+
+    n1 = Param(10, 5, 60)
+    n2 = Param(20, 10, 200)
+
+    def on_bar(self, bar):
+        fast, slow = sma(self.n1), sma(self.n2)
+        if cross_up(fast, slow):
+            self.buy()
+        elif cross_down(fast, slow):
+            self.sell()
+```
+
+- Sizes: a plain number is dollars here. `buy(size=0.5)` of backtesting.py is half the balance: `self.buy("50%")`. A size in coins (`qty` in Pine, a whole number in backtesting.py) is `self.buy(coins * bar.close)`.
+- Stops: `stop` and `take` are distances, not prices. `sl=` and `tp=` of backtesting.py, `stop=` and `limit=` of Pine's `strategy.exit` and MetaTrader's SL and TP are prices: a long's stop at `level` is `stop=(bar.close - level) / bar.close`. Freqtrade's `stoploss = -0.10` is `stop="10%"`.
+- Indicators of one name are not always one formula. Ours follow MetaTrader 5. For the figures of Pine and TA-Lib (Freqtrade) write `atr(14, "smoothed")`, `adx_wilder(14)` and `macd(12, 26, 9, "exponential")`. `rsi`, `ema`, `sma` and `bollinger` are the same in all of them.
+- The bar that has just closed is `[-1]` here, `iloc[-1]` in Freqtrade, `[0]` in Pine and `[1]` in MQL5.
+- Names: `next` of backtesting.py is `on_bar`, its `crossover` and Pine's `ta.crossover` are `cross_up(a, b)`, `ta.crossunder` is `cross_down(a, b)`, `self.position.close()` and `strategy.close` are `self.close()`. A row with `enter_long` in Freqtrade is a `self.buy()`, one with `exit_long` a `self.close()`.
+- A trailing stop is kept by hand and looked at once a bar: remember the best close on `self`, and call `self.close("Trail")` when the close has fallen far enough from it.
+- These have no counterpart: limit orders, adding to a position, several markets in one bot, an order inside a bar. A bot that lives on one of them gives another result here, not the same one.
+
 ## What a bot can not do
 
 - It can not read a bar that has not closed. These indicators redraw old bars or read ahead, so a bot is refused them: `reg_channel`, `vwap_from`, `volume_profile`, `fractals`, `zigzag`, `fibonacci`, `support_resistance`.
-- These give a bot a direction but no figure: `sessions`, `fair_value_gaps`, `candle_patterns`, `round_numbers`.
+- These are drawings for the chart and give a bot neither a figure nor a direction: `sessions`, `fair_value_gaps`, `candle_patterns`, `round_numbers`.
 - It can not add to a position: an order on the side already held is ignored.
 - A `Param` can not take the name of something a bot does or reads: `cash`, `equity`, `position`, `entry`, `bars_held`, `bar_minutes`, `funding`, `buy`, `sell`, `close`, `log`, `signal`, `on_bar`; in a maker bot, `on_book`, `bid`, `ask`, `held`, `cash`, `pnl`, `fills`, `quotes`. The class is refused with a sentence that says so. `stop` and `take` may be Params.
 - Only Python's standard library and `truefill` are there to import.
@@ -421,7 +458,7 @@ Each is a function. It gives a series unless lines are named; after each value c
 
 - `rsi(bars=14)`: RSI. Over 70 ran up fast, under 30 fell fast. Values: bars 2 to 200. Direction: up while it is above 50. Rules without a level start `above()` from 50, `below()` from 40.
 - `stochastic(bars=5, slow=3, signal=3)`: Stochastic. Where the close sits between the recent low and high. Values: bars 2 to 100, slow 1 to 20, signal 1 to 20. Lines: .k, .d. Used whole it stands for `.k`. Direction: up while it is above 50. Rules without a level start `above()` from 50, `below()` from 20.
-- `stoch_rsi(bars=14, slow=3)`: Stochastic RSI. The stochastic of RSI. Fast and nervous. Values: bars 2 to 200, slow 1 to 20. Lines: .k, .d. Used whole it stands for `.k`. Direction: up while it is above 50. Rules without a level start `above()` from 50, `below()` from 20.
+- `stoch_rsi(bars=14, slow=3)`: Stochastic RSI. The stochastic of RSI. Its second line always averages 3 bars. Values: bars 2 to 200, slow 1 to 20. Lines: .k, .d. Used whole it stands for `.k`. Direction: up while it is above 50. Rules without a level start `above()` from 50, `below()` from 20.
 - `macd(fast=12, slow=26, signal=9, signal_line="simple")`: MACD. The gap between two averages, and its own average. Values: fast 2 to 100, slow 5 to 200, signal 2 to 50, signal_line "simple" or "exponential". Lines: .macd, .signal, .hist. Used whole it stands for `.macd`. Direction: up while its line is above its signal line. Rules without a level start `above()` from 0, `below()` from 0.
 - `osma(fast=12, slow=26, signal=9, signal_line="simple")`: MACD histogram. MACD minus its signal. Crosses zero before price turns. Values: fast 2 to 100, slow 5 to 200, signal 2 to 50, signal_line "simple" or "exponential". Direction: up while it is above 0. Rules without a level start `above()` from 0, `below()` from 0.
 - `cci(bars=14)`: Commodity channel. How far price is from its usual spread. Values: bars 2 to 200. Direction: up while it is above 0. Rules without a level start `above()` from 0, `below()` from -100.
@@ -436,7 +473,7 @@ Each is a function. It gives a series unless lines are named; after each value c
 - `awesome()`: Awesome. Fast minus slow average of the middle price. Direction: up while it is above 0. Rules without a level start `above()` from 0, `below()` from 0.
 - `accelerator()`: Accelerator. Speed of the awesome oscillator. Turns first. Direction: up while it is above 0. Rules without a level start `above()` from 0, `below()` from 0.
 - `ultimate(short=7, middle=14, long=28)`: Ultimate. Three speeds in one line, fewer false turns. Values: short 2 to 50, middle 5 to 100, long 10 to 200. Direction: up while it is above 50. Rules without a level start `above()` from 50, `below()` from 50.
-- `tsi(long=25, short=13)`: True strength. Momentum smoothed twice. Values: long 5 to 100, short 2 to 50. Lines: .line, .signal. Used whole it stands for `.line`. Direction: up while it is above 0. Rules without a level start `above()` from 0, `below()` from 0.
+- `tsi(long=25, short=13)`: True strength. Momentum smoothed twice. Its signal always averages 13 bars. Values: long 5 to 100, short 2 to 50. Lines: .line, .signal. Used whole it stands for `.line`. Direction: up while it is above 0. Rules without a level start `above()` from 0, `below()` from 0.
 - `cmo(bars=14)`: Chande momentum. Gains minus losses, from -100 to 100. Values: bars 2 to 200. Direction: up while it is above 0. Rules without a level start `above()` from 0, `below()` from 0.
 - `ppo(fast=12, slow=26, signal=9)`: Percent price. MACD in percent, so you can compare two coins. Values: fast 2 to 100, slow 5 to 200, signal 2 to 50. Lines: .hist, .ppo, .signal. Used whole it stands for `.ppo`. Direction: up while its line is above its signal line. Rules without a level start `above()` from 0, `below()` from 0.
 - `kst(signal=9)`: Know sure thing. Four speeds of change added together. Values: signal 2 to 40. Lines: .line, .signal. Used whole it stands for `.line`. Direction: up while it is above 0. Rules without a level start `above()` from 0, `below()` from 0.
@@ -450,7 +487,7 @@ Each is a function. It gives a series unless lines are named; after each value c
 - `bollinger_b(bars=20, width=2)`: Bollinger %B. Where price sits inside the bands. 1 is the top. Values: bars 2 to 200, width 0.5 to 5. Direction: up while it is above 0.5. Rules without a level start `above()` from 0.05, `below()` from 0.05.
 - `bollinger_width(bars=20, width=2)`: Bollinger width. Lowest point often comes right before a big move. Values: bars 2 to 200, width 0.5 to 5. No direction. Rules without a level start `at_least()` from 4, `at_most()` from 4.
 - `envelopes(bars=14, distance=1.5)`: Envelopes. A fixed distance above and below an average. Values: bars 2 to 200, distance 0.1 to 10. Lines: .high, .low, .mid, .size. Used whole it stands for `.mid`. Direction: up while the close is above its middle line.
-- `keltner(bars=20, width=2)`: Keltner channel. Like Bollinger, but measured in average range. Values: bars 2 to 200, width 0.5 to 5. Lines: .high, .low, .mid, .size. Used whole it stands for `.mid`. Direction: up while the close is above its middle line.
+- `keltner(bars=20, width=2)`: Keltner channel. Like Bollinger, but the range is always averaged over 10 bars. Values: bars 2 to 200, width 0.5 to 5. Lines: .high, .low, .mid, .size. Used whole it stands for `.mid`. Direction: up while the close is above its middle line.
 - `donchian(bars=20)`: Donchian channel. The highest high and lowest low. Breaks start trends. Values: bars 2 to 200. Lines: .high, .low, .mid, .size. Used whole it stands for `.mid`. Direction: up while the close is above its middle line.
 - `starc(average=6, range=15, width=2)`: Starc bands. A short average with range around it. Values: average 2 to 60, range 2 to 60, width 0.5 to 5. Lines: .high, .low, .mid, .size. Used whole it stands for `.mid`. Direction: up while the close is above its middle line.
 - `atr(bars=14, average="simple")`: Average true range. How far one bar usually travels. Good for stops. Values: bars 2 to 200, average "simple" or "smoothed". No direction. Rules without a level start `at_least()` from 0, `at_most()` from 0.
@@ -503,10 +540,10 @@ Each is a function. It gives a series unless lines are named; after each value c
 - `prev_day()`: Yesterday. High, low and close of the day before. Lines: .high, .low, .close. Used whole it stands for `.high`. Direction: up while the close is above `.high`, the high of the day before, down while it is under `.low`, neither between them.
 - `prev_week()`: Last week. High, low and close of the week before. Lines: .high, .low, .close. Used whole it stands for `.high`. Direction: up while the close is above `.high`, the high of the week before, down while it is under `.low`, neither between them.
 - `opening_range(hours=4)`: Opening range. The first hours set a box. Trade the break. Values: hours 1 to 12. Lines: .up, .down. Used whole it stands for `.up`. Direction: up while the close is above the range (`.up`), down while it is under it (`.down`), neither inside it.
-- `sessions()`: Sessions. Asia, Europe and the US, each in its own box. In a bot: direction only. No direction.
-- `fair_value_gaps(smallest=0.3)`: Fair value gaps. Prices the market jumped over, until it comes back. Values: smallest 0.05 to 3. In a bot: direction only. No direction.
-- `candle_patterns(show="all")`: Candle patterns. Finds engulfing bars, hammers and shooting stars. Values: show "all" or "engulfing" or "hammer" or "star". In a bot: direction only. No direction.
-- `round_numbers(every=5)`: Round numbers. Where people like to place orders. Values: every 1 to 25. In a bot: direction only. No direction.
+- `sessions()`: Sessions. Asia, Europe and the US, each in its own box. For the chart only: no figure in a bot. No direction.
+- `fair_value_gaps(smallest=0.3)`: Fair value gaps. Prices the market jumped over, until it comes back. Values: smallest 0.05 to 3. For the chart only: no figure in a bot. No direction.
+- `candle_patterns(show="all")`: Candle patterns. Finds engulfing bars, hammers and shooting stars. Values: show "all" or "engulfing" or "hammer" or "star". For the chart only: no figure in a bot. No direction.
+- `round_numbers(every=5)`: Round numbers. Where people like to place orders. Values: every 1 to 25. For the chart only: no figure in a bot. No direction.
 
 #### Perps
 

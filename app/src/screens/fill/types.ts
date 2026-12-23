@@ -13,11 +13,18 @@ export type Check = {
   error?: { type: string; message: string; line: number | null } | null;
 };
 export type Win = { t0: number; t1: number };
+/** A saved true fill check or quoting test made by a Truefill that priced its venue another way (`fill::out_of_date`,
+ * #879): the version that made it (null: 0.1.3 or older), the first version that prices the venue as today, and what
+ * changed. `stop` and `turn` are there when it is about the orders in the check (`fill::old_check`, #844): `turn` is true when the
+ * bot turned around in it, false when nothing saved can tell. */
+export type Old = { made_by: string | null; since: string; what: string; stop?: boolean; turn?: boolean | null };
 /** `past`: the venue gives its own order book of days that are over (`live.past` lists them), from its `files` or
  * from the `chain` its book is on. `live`: the book can be recorded here as it happens. */
 export type FillState = { market: Market; recording: Rec | null; delay_ms: number; hold_ms: number; fee: number; past: boolean; past_from: 'files' | 'chain' | null; live: boolean; sizes: number[]; window: Win | null; last: Check | null;
   /** The newest saved test of this bot and market, when the check in `last` was made on an older one. `numbers`: it ran with other numbers. */
-  newer: { t: number; trades: number; numbers: boolean } | null };
+  newer: { t: number; trades: number; numbers: boolean } | null;
+  /** The check in `last` was made by a Truefill that priced this venue another way: not today's figure. */
+  old: Old | null };
 export type Prog = { phase: 'candles' | 'test' | 'book'; done?: number; total?: number; covered?: number; true_net?: number; candles?: number; day?: number; days?: Day[] };
 
 /** `live.past`: the days of order book a venue publishes. `bytes` is the file to download, `keeps` what the day takes here. */

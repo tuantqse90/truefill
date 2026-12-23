@@ -350,7 +350,7 @@ def _make(x: dict):
     if x["lookahead"]:
         lines.append("A bot can not use it: it reads bars that have not closed yet or redraws old ones.")
     elif not x["figure"]:
-        lines.append("In a bot it has a direction but no figure.")
+        lines.append("It is a drawing for the chart: in a bot it has neither a figure nor a direction.")
     f.__name__ = f.__qualname__ = py
     f.__doc__ = "\n".join(lines)
     f.__signature__ = _inspect.Signature([_inspect.Parameter(n, _inspect.Parameter.POSITIONAL_OR_KEYWORD, default=(d if isinstance(d, str) else (int(d) if float(d) == int(d) else float(d)))) for n, d in zip(names, defaults)])

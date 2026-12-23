@@ -466,15 +466,67 @@ fn days_held(h: &Host, m: &Mk) -> HashMap<i64, u64> {
     }).collect()
 }
 
-/// The days the venue publishes for a market (asked again when the list is older than ten minutes).
-fn days_listed(h: &Arc<Host>, m: &Mk, fresh: bool) -> Result<Vec<BookDay>, Fail> {
+/// Whether a venue's days go back further than the newest list: OKX keeps its files for years. Kuru's come from the
+/// chain, and how far back its public node answers is not known.
+fn goes_back(venue: &str) -> bool { venue == "okx" }
+
+/// The day an older list ends on, `None` for the newest one.
+fn older(venue: &str, until: Option<i64>, now: i64) -> Option<i64> {
+    until.filter(|t| goes_back(venue) && t.rem_euclid(DAY_MS) == 0 && *t <= now - (PAST_DAYS + 1) * DAY_MS)
+}
+
+/// The days the venue publishes for a market (asked again when the list is older than ten minutes): the newest ones,
+/// or the 28 that end on `until`.
+fn days_listed(h: &Arc<Host>, m: &Mk, fresh: bool, until: Option<i64>) -> Result<Vec<BookDay>, Fail> {
     if !publishes(&m.venue) { return Ok(Vec::new()); }
     let live = h.state::<Live>();
     let now = now_ms();
-    if !fresh { if let Some((at, days)) = live.listed.lock().unwrap().get(&m.id()) { if now - at < PAST_LIST_MS { return Ok(days.clone()); } } }
-    let days = truefill_data::book_days(&m.venue, &m.symbol, now - PAST_DAYS * DAY_MS, now)?;
-    live.listed.lock().unwrap().insert(m.id(), (now, days.clone()));
+    let until = older(&m.venue, until, now);
+    let id = match until { Some(t) => format!("{} until {t}", m.id()), None => m.id() };
+    if !fresh { if let Some((at, days)) = live.listed.lock().unwrap().get(&id) { if now - at < PAST_LIST_MS { return Ok(days.clone()); } } }
+    let (from, to) = match until { Some(t) => (t - (PAST_DAYS - 1) * DAY_MS, t), None => (now - PAST_DAYS * DAY_MS, now) };
+    let days = truefill_data::book_days(&m.venue, &m.symbol, from, to)?;
+    live.listed.lock().unwrap().insert(id, (now, days.clone()));
     Ok(days)
+}
+
+/// The lists that hold the days asked for (oldest first), as the day each ends on: the newest, then older ones.
+fn lists_of(venue: &str, asked: &[i64], now: i64) -> Vec<Option<i64>> {
+    let (mut out, mut left) = (Vec::new(), asked.to_vec());
+    while let Some(last) = left.pop() {
+        let until = older(venue, Some(last), now);
+        let first = until.map_or(now - (PAST_DAYS + 1) * DAY_MS, |t| t - PAST_DAYS * DAY_MS);
+        left.retain(|d| *d <= first);
+        out.push(until);
+    }
+    out
+}
+
+/// What the disk under `at` has free, in bytes. `None` when it does not say (and on Windows, where it is not asked).
+fn disk_free(at: &std::path::Path) -> Option<u64> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let at = at.ancestors().find(|p| p.exists())?;
+        let c = std::ffi::CString::new(at.as_os_str().as_bytes()).ok()?;
+        let mut s = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+        // SAFETY: `c` ends in a zero byte and `s` is as large as the call writes; it is read only when the call said 0
+        let s = unsafe { if libc::statvfs(c.as_ptr(), s.as_mut_ptr()) != 0 { return None; } s.assume_init() };
+        #[allow(clippy::unnecessary_cast)] // the widths differ between macOS and Linux
+        Some(s.f_bavail as u64 * s.f_frsize as u64)
+    }
+    #[cfg(not(unix))]
+    { let _ = at; None }
+}
+
+/// Left alone on the disk by a download of days: a Mac without room is slow long before it is full.
+const DISK_REST: u64 = 2_000_000_000;
+
+/// Why days that take `keeps` do not fit beside what must stay free, or nothing.
+fn no_room(keeps: u64, free: Option<u64>) -> Option<String> {
+    let gb = |b: u64| if b < 950_000_000 { format!("{} MB", (b as f64 / 1e6).round()) } else { format!("{:.1} GB", b as f64 / 1e9) };
+    let free = free.filter(|f| keeps.saturating_add(DISK_REST) > *f)?;
+    Some(format!("These days take about {} here and {} is free. 2 GB is left alone. Pick fewer days, or make room.", gb(keeps), gb(free)))
 }
 
 /// The day starts named in `args.days`, oldest first, each once.
@@ -489,13 +541,13 @@ fn past_job(h: &Host, m: &Mk) -> Option<Value> {
     h.jobs.list(Some("past")).as_array().into_iter().flatten().find(|j| j["state"] == "running" && j["about"]["market"]["venue"] == m.venue.as_str() && j["about"]["market"]["symbol"] == m.symbol.as_str()).map(|j| j["id"].clone())
 }
 
-/// `live.past {market, days?: [t], refresh?}`: the days of order book the venue itself publishes for a market,
-/// newest first, each with the size of its file, what it takes on this Mac and whether it is here already; and
-/// what the days named in `days` add up to. A venue that publishes none answers `can: false`.
+/// `live.past {market, days?: [t], refresh?, until?: t}`: the days of order book the venue itself publishes for a
+/// market (`until` = the 28 days that end on that one, where the venue `goes_back`), newest first, each with the size of its file, what it takes on this Mac and whether it is here already; and
+/// what the days named in `days` add up to, with what the disk has `free`. A venue that publishes none answers `can: false`.
 fn past(h: &Arc<Host>, a: &Value) -> Res {
     let m = mk(h, a)?;
     if !publishes(&m.venue) { return Ok(json!({ "can": false, "venue": m.venue, "symbol": m.symbol, "days": [] })); }
-    let listed = days_listed(h, &m, a["refresh"].as_bool() == Some(true))?;
+    let listed = days_listed(h, &m, a["refresh"].as_bool() == Some(true), a["until"].as_i64())?;
     let held = days_held(h, &m);
     // what the days of this market that are here took of their files, when any is
     let (kept, served) = listed.iter().filter_map(|d| held.get(&d.day).map(|b| (*b, d.bytes))).fold((0u64, 0u64), |a, x| (a.0 + x.0, a.1 + x.1));
@@ -504,7 +556,8 @@ fn past(h: &Arc<Host>, a: &Value) -> Res {
     let asked = days_asked(a);
     let picked: Vec<&BookDay> = listed.iter().filter(|d| asked.contains(&d.day) && !held.contains_key(&d.day)).collect();
     Ok(json!({
-        "can": true, "venue": m.venue, "symbol": m.symbol, "now": now_ms(), "job": past_job(h, &m),
+        "can": true, "venue": m.venue, "symbol": m.symbol, "now": now_ms(), "job": past_job(h, &m), "goes_back": goes_back(&m.venue),
+        "until": older(&m.venue, a["until"].as_i64(), now_ms()), "free": disk_free(&m.dir(h)),
         "days": listed.iter().rev().map(|d| json!({ "t": d.day, "bytes": d.bytes, "keeps": keeps(d), "held": held.contains_key(&d.day) })).collect::<Vec<_>>(),
         "held": { "days": held.len(), "bytes": held.values().sum::<u64>() },
         "plan": { "days": picked.len(), "bytes": picked.iter().map(|d| d.bytes).sum::<u64>(), "keeps": picked.iter().map(|d| keeps(d)).sum::<u64>(),
@@ -523,10 +576,14 @@ fn fetch(h: &Arc<Host>, a: &Value) -> Res {
     let asked = days_asked(a);
     if asked.is_empty() || asked.len() > PAST_MOST { return Err(bad(format!("days is 1 to {PAST_MOST} day starts (UTC, in ms)"))); }
     if let Some(id) = past_job(h, &m) { return Ok(json!({ "job": id, "already": true })); }
-    let listed = days_listed(h, &m, false)?;
     let held = days_held(h, &m);
-    let days: Vec<BookDay> = listed.into_iter().filter(|d| asked.contains(&d.day) && !held.contains_key(&d.day)).collect();
+    let wanted: Vec<i64> = asked.into_iter().filter(|d| !held.contains_key(d)).collect();
+    let mut days: Vec<BookDay> = Vec::new();
+    for until in lists_of(&m.venue, &wanted, now_ms()) { days.extend(days_listed(h, &m, false, until)?.into_iter().filter(|d| wanted.contains(&d.day))); }
+    days.sort_by_key(|d| d.day);
+    days.dedup_by_key(|d| d.day);
     if days.is_empty() { return Err(bad("Those days are on this Mac already, or the venue has not published them.")); }
+    if let Some(why) = no_room(days.iter().map(|d| past_keeps(&m.venue, d.bytes)).sum(), disk_free(&m.dir(h))) { return Err(bad(why)); }
     name_dir(h, &m);
     let mk_json = json!({ "venue": m.venue, "symbol": m.symbol });
     let id = h.jobs.start(h, "past", json!({ "market": mk_json }), move |h, job| {
@@ -535,6 +592,8 @@ fn fetch(h: &Arc<Host>, a: &Value) -> Res {
         let (started, mut before, mut done, mut failed) = (Instant::now(), 0u64, Vec::<Value>::new(), Value::Null);
         for (n, d) in days.iter().enumerate() {
             if job.cancelled() { break; }
+            // something else may have filled the disk since the first day
+            if let Some(why) = no_room(past_keeps(&m.venue, d.bytes), disk_free(&m.dir(h))) { failed = json!({ "day": d.day, "message": why }); break; }
             let (path, part) = (day_file(h, &m, d.day), m.dir(h).join(format!("{}{DAY_TAPE}.part", d.day)));
             let mut tries = 0;
             let got = loop {
@@ -704,6 +763,31 @@ mod tests {
             assert!((guess / kept - 1.0).abs() < 0.2, "{served} MiB served, {kept} kept, guessed {guess:.2}");
         }
         assert_eq!(past_keeps("kuru", 33_000_000), 3_300_000);
+    }
+
+    #[test]
+    fn days_older_than_the_newest_list() {
+        let now = 1_000 * DAY_MS + 5;
+        // only a venue that keeps its files, only a day start, and only a day the newest list has not
+        assert_eq!(older("okx", Some(900 * DAY_MS), now), Some(900 * DAY_MS));
+        for (venue, t) in [("kuru", 900 * DAY_MS), ("okx", 900 * DAY_MS + 1), ("okx", 980 * DAY_MS)] { assert_eq!(older(venue, Some(t), now), None); }
+        // every day asked for is in one of the lists, and no list is asked for twice
+        let asked: Vec<i64> = [400, 872, 873, 899, 900, 971, 972, 999].map(|d| d * DAY_MS).to_vec();
+        let lists = lists_of("okx", &asked, now);
+        let holds = |l: &Option<i64>, d: i64| match l { Some(t) => d <= *t && d >= t - (PAST_DAYS - 1) * DAY_MS, None => d >= (now - PAST_DAYS * DAY_MS).div_euclid(DAY_MS) * DAY_MS };
+        for d in &asked { assert!(lists.iter().any(|l| holds(l, *d)), "{}", d / DAY_MS); }
+        assert_eq!(lists, vec![None, Some(971 * DAY_MS), Some(900 * DAY_MS), Some(872 * DAY_MS), Some(400 * DAY_MS)]);
+        assert_eq!(lists_of("kuru", &asked[6..], now), vec![None]);
+    }
+
+    #[test]
+    fn days_that_do_not_fit_are_refused_before_the_download() {
+        assert_eq!(no_room(1_100_000_000, Some(20_000_000_000)), None);
+        assert_eq!(no_room(u64::MAX, None), None);
+        assert_eq!(no_room(1_100_000_000, Some(3_000_000_000)).unwrap(), "These days take about 1.1 GB here and 3.0 GB is free. 2 GB is left alone. Pick fewer days, or make room.");
+        assert!(no_room(80_000_000, Some(900_000_000)).unwrap().contains("80 MB here and 900 MB is free"));
+        // the disk these tests run on says something, a folder that is not there yet too
+        if cfg!(unix) { assert!(disk_free(&std::env::temp_dir().join("not/there/yet")).unwrap() > 0); }
     }
 
     #[test]

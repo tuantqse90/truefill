@@ -85,9 +85,21 @@ impl Okx {
     /// The days of `[from, to]` whose order book the venue publishes for a market, oldest first. Its trades come a file
     /// later (a day of them starts at 16:00 UTC), so the newest day is left out until they are there too: it could not be
     /// read yet.
-    pub fn book_days(&self, symbol: &str, from: i64, to: i64) -> Result<Vec<BookDay>, Error> {
+    pub fn book_days(&self, symbol: &str, from: i64, to: i64) -> Result<Vec<BookDay>, Error> { self.days_of(4, symbol, from, to) }
+
+    /// The same days as a lighter file: the book once a second and 5,000 levels deep instead of every 10 ms and 400,
+    /// since 1 Nov 2025. [`Okx::book_day`] reads both.
+    ///
+    /// A price from the lighter file is the book's of the last whole second, not of the moment itself. Over many trades that
+    /// evens out; for one trade, while the price runs, it can be well off.
+    ///
+    /// So the lighter file is for pricing a long list of trades. The caller says which of them a second moves far, and the
+    /// file is dropped after it was read: it is not kept as a recording.
+    pub fn light_days(&self, symbol: &str, from: i64, to: i64) -> Result<Vec<BookDay>, Error> { self.days_of(5, symbol, from, to) }
+
+    fn days_of(&self, module: u8, symbol: &str, from: i64, to: i64) -> Result<Vec<BookDay>, Error> {
         let mut out: Vec<BookDay> = Vec::new();
-        for (t, url, mb) in self.daily(4, symbol, from.div_euclid(DAY) * DAY, to)? {
+        for (t, url, mb) in self.daily(module, symbol, from.div_euclid(DAY) * DAY, to)? {
             if t >= from.div_euclid(DAY) * DAY && t <= to && t.rem_euclid(DAY) == 0 {
                 out.push(BookDay { day: t, bytes: (mb * 1_048_576.0).max(0.0) as u64, url });
             }
@@ -95,13 +107,14 @@ impl Okx {
         out.sort_by_key(|d| d.day);
         out.dedup_by_key(|d| d.day);
         if let Some(newest) = out.last().map(|d| d.day) {
-            let traded = self.daily(1, symbol, newest - 2 * DAY, to)?;
+            // up to the end of that day, whatever was asked for: its second file of trades starts at 16:00
+            let traded = self.daily(1, symbol, newest - 2 * DAY, newest + DAY)?;
             with_trades(&mut out, &traded.iter().map(|x| x.0).collect::<Vec<_>>());
         }
         Ok(out)
     }
 
-    /// The daily files of one kind (`module` 4 = order book, 1 = trades) whose day starts in `[a, b]`:
+    /// The daily files of one kind (`module` 4 = order book, 5 = the light one, 1 = trades) whose day starts in `[a, b]`:
     /// `(start of the day ms, address, size in MB)`.
     fn daily(&self, module: u8, symbol: &str, a: i64, b: i64) -> Result<Vec<(i64, String, f64)>, Error> {
         let Some(family) = symbol.strip_suffix("-SWAP") else { return Err(Error::Unknown(format!("OKX has no perpetual market named {symbol}."))) };

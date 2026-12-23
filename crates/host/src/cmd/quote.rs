@@ -55,6 +55,7 @@ pub fn call(h: &Arc<Host>, verb: &str, a: &Value) -> Res {
     match verb {
         "state" => state(h, a),
         "test" => test(h, a),
+        "again" => again(h, a),
         "start" => start(h, a),
         "stop" => stop(h, a),
         "get" => get(h, a),
@@ -198,6 +199,7 @@ fn cfg_of(h: &Host, a: &Value, m: &Mk) -> Result<(QuoteCfg, String), Fail> {
         submit_ms: a["submit_ms"].as_u64().unwrap_or(q).min(60_000),
         cancel_ms: a["cancel_ms"].as_u64().unwrap_or(c).min(60_000),
         gap_ms: super::fill::hole_ms(venue),
+        book_first: super::fill::book_first(venue),
         tick: a["tick"].as_f64().filter(|x| x.is_finite() && *x > 0.0),
     };
     Ok((cfg, fee_from.to_string()))
@@ -551,7 +553,12 @@ fn end(weak: &Weak<Host>, mut run: Run, going: &Going, failure: Option<Fail>) {
 
 /// Bots that were on when the app closed go on. Called once at start.
 pub fn resume(h: &Arc<Host>) {
-    for run in runs(h) { if run.kind == "live" && run.on { go(h, run, None); } }
+    for mut run in runs(h) {
+        if run.kind != "live" || !run.on { continue; }
+        // a bot started before 0.1.5 does not know yet how its venue orders a moment
+        run.cfg.book_first = super::fill::book_first(&run.market.venue);
+        go(h, run, None);
+    }
 }
 
 /// `quote.stop {id}`: stop a bot for good. What it did is kept.
@@ -601,11 +608,36 @@ fn running(h: &Host, id: &str) -> Option<Run> {
     now
 }
 
-/// `quote.get {id}`: a test or bot whole: its setup and its answer.
+/// `quote.get {id}`: a test or bot whole: its setup and its answer, and `old` when a Truefill that priced its venue
+/// another way made it (#879).
 fn get(h: &Arc<Host>, a: &Value) -> Res {
     let id = id_of(a)?;
     let run = match running(h, &id) { Some(r) => r, None => read(h, &id)? };
-    Ok(json!(run))
+    let old = old_of(&run);
+    let mut v = json!(run);
+    v["old"] = json!(old);
+    Ok(v)
+}
+
+/// A test made by a Truefill that priced its venue another way: why it is not today's answer. A bot on the live book
+/// is priced by the Truefill it runs in, so it has none.
+fn old_of(r: &Run) -> Option<Value> {
+    if r.kind != "test" { return None; }
+    super::fill::out_of_date(&r.market.venue, r.made_by.as_deref())
+}
+
+/// `quote.again {id}`: a saved test run once more as it was set up (market, stretch, rule or maker bot, delays, a fee
+/// set by hand, a tick set by hand), by today's Truefill: a job, as `quote.test`. The old one stays until deleted.
+fn again(h: &Arc<Host>, a: &Value) -> Res {
+    let r = read(h, &id_of(a)?)?;
+    if r.kind != "test" { return Err(bad("Only a test is run again; a bot on the live book runs on as it is.")); }
+    let mut b = json!({
+        "market": r.market, "rule": r.cfg.rule, "from": r.answer.from, "to": r.answer.to,
+        "submit_ms": r.cfg.submit_ms, "cancel_ms": r.cfg.cancel_ms, "tick": r.cfg.tick,
+    });
+    if r.fee_from == "set" { b["maker_fee"] = json!(r.cfg.maker_fee); }
+    if let Some(m) = &r.bot { b["bot"] = json!({ "file": m.file, "name": m.name, "params": m.params }); }
+    test(h, &b)
 }
 
 /// The runs newest first, without their fills and lines: the list the screen shows.
@@ -617,7 +649,7 @@ fn list(h: &Host) -> Vec<Value> {
             "id": r.id, "kind": r.kind, "market": r.market, "t": r.t, "on": r.on, "stopped": r.stopped, "line": r.line,
             "rule": r.cfg.rule, "bot": r.bot.as_ref().map(|b| &b.name), "error": r.error.as_ref().map(|e| &e["short"]),
             "from": q.from, "to": q.to, "covered_ms": q.covered_ms, "fills_n": q.fills_n,
-            "volume": q.volume, "inv": q.inv, "pnl": q.pnl, "pnl_bps": q.pnl_bps,
+            "volume": q.volume, "inv": q.inv, "pnl": q.pnl, "pnl_bps": q.pnl_bps, "old": old_of(&r),
         })
     }).collect()
 }
@@ -702,6 +734,30 @@ mod tests {
         let back = call(&h, "get", &json!({ "id": "old1" })).unwrap();
         assert!(back["made_by"].is_null(), "{back}");
         assert_eq!(back["answer"], r["answer"]);
+        // a Hyperliquid test of 0.1.3 is still right; the same test on Kuru is not today's answer, and says why
+        assert!(back["old"].is_null(), "{back}");
+        let mut kuru = old.clone();
+        kuru["id"] = json!("old2");
+        kuru["market"]["venue"] = json!("kuru");
+        std::fs::write(root.join("quotes/old2.json"), serde_json::to_vec(&kuru).unwrap()).unwrap();
+        assert_eq!(call(&h, "get", &json!({ "id": "old2" })).unwrap()["old"]["since"], "0.1.4");
+        let listed = call(&h, "list", &json!({})).unwrap()["list"].as_array().unwrap().clone();
+        let old_in = |id: &str| listed.iter().find(|l| l["id"] == id).unwrap()["old"].clone();
+        assert_eq!((old_in("old1").is_null(), old_in("old2")["since"].as_str()), (true, Some("0.1.4")));
+        // run once more as it was set up, by today's Truefill: the same answer on the same recording, and its maker
+        let job = call(&h, "again", &json!({ "id": "old1" })).unwrap();
+        let jid = job["job"].as_str().unwrap().to_string();
+        let until = Instant::now() + Duration::from_secs(30);
+        let done = loop {
+            let j = h.jobs.get(&jid).unwrap();
+            if j["state"] != "running" || Instant::now() > until { break j; }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(done["state"], "done", "{done}");
+        let redone = done["result"].clone();
+        assert_eq!((&redone["answer"]["fills_n"], &redone["answer"]["pnl"]), (&r["answer"]["fills_n"], &r["answer"]["pnl"]), "{redone}");
+        assert_eq!(redone["made_by"], super::super::update::VERSION);
+        assert!(redone["id"] != json!("old1"), "the old test stays until it is deleted");
         // a fee set by hand says so
         let job = call(&h, "test", &json!({ "market": m, "rule": rule, "maker_fee": -0.0001 })).unwrap();
         let jid = job["job"].as_str().unwrap().to_string();

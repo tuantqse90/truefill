@@ -7,7 +7,7 @@ import { GRID, useApp } from '../../app';
 import { ago, bytes } from '../../fmt';
 import { rpc, useRpc } from '../../rpc';
 import { B2, Card, Grow, Icon, Note } from '../../ui';
-import { Switch } from '../account/parts';
+import { Switch } from '../settings/parts';
 
 type Css = CSSProperties;
 type Entry = { version: string; date: string; summary: string; items: string[] };

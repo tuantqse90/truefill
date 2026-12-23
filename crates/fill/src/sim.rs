@@ -8,7 +8,11 @@
 //!   shows them, with no hold of its own on taker orders. Lighter's own prefix would add its account speed bump
 //!   (140 ms or 300 ms) on top of the delay asked for, so `delay_ms` is the whole delay and the caller owns it.
 //! * It is fed three things, in the tape's order: a whole book (`on_book_snapshot` through a market data
-//!   update), level changes (every change of one moment as one message) and public trades.
+//!   update), level changes (every change of one moment as one message) and public trades. One exception,
+//!   for a venue that sends the book first (`book_first`): Hyperliquid sends a block's book and the block's trades
+//!   just after, with one time for both, and the book already shows them (measured 22 Dec 2026: 120 of 871
+//!   trades). Fed as they came, the queue in front of an order would lose the same coins twice. Not so on Lighter:
+//!   there 289 of 441 trades came after a book of their time too, and that book did not show them yet.
 //! * Config: `OrderBookExchangeSimulatorConfig::new(delay_ms, delay_ms)`, receive clock, no fees (fees are
 //!   computed by this crate, because the brief charges the taker fee on a take profit too). "Latency" there is
 //!   the time from a request being sent to the moment of the market data timeline at which it takes effect:
@@ -61,6 +65,7 @@ pub(crate) struct Sim {
     inner: OrderBookExchangeSimulator,
     instrument: InstrumentId,
     orders: u64,
+    book_first: bool,
 }
 
 fn ns(t: i64) -> u64 { (t.max(0) as u64).saturating_mul(NS) }
@@ -69,15 +74,16 @@ fn number(id: &InternalOrderId) -> Option<u64> { id.as_str().strip_prefix('o')?.
 fn side_of(side: i8) -> Side { if side > 0 { Side::Buy } else { Side::Sell } }
 
 impl Sim {
-    pub fn new(delay_ms: u64) -> Self { Sim::with(delay_ms, delay_ms) }
+    pub fn new(delay_ms: u64, book_first: bool) -> Self { Sim::with(delay_ms, delay_ms, book_first) }
 
     /// A venue where an order reaches the book `submit_ms` after it is sent and a cancel `cancel_ms` after.
-    pub fn with(submit_ms: u64, cancel_ms: u64) -> Self {
+    /// `book_first`: see [`crate::Cfg::book_first`].
+    pub fn with(submit_ms: u64, cancel_ms: u64, book_first: bool) -> Self {
         let instrument = InstrumentId::from(INSTRUMENT);
         let mut inner = OrderBookExchangeSimulator::new(instrument.clone(), OrderBookExchangeSimulatorConfig::new(submit_ms, cancel_ms));
         // We read fills from the events; the logs would only grow.
         inner.set_log_retention(false);
-        Sim { inner, instrument, orders: 0 }
+        Sim { inner, instrument, orders: 0, book_first }
     }
 
     /// The whole book as the recording had it at `t`.
@@ -95,9 +101,24 @@ impl Sim {
     pub fn feed_at(&mut self, t: i64, events: &[Event]) { self.feed_by(events, |_| t) }
 
     fn feed_by(&mut self, events: &[Event], time: impl Fn(usize) -> i64) {
+        let mut a = 0;
+        while a < events.len() {
+            let mut b = a + 1;
+            while b < events.len() && time(b) == time(a) { b += 1; }
+            // Trades that came after the last book of their moment are already gone from it on a venue that sends
+            // the book first: they go in before it, so no trade is taken from a level twice.
+            let trades = |e: &Event| matches!(e, Event::Trade { .. });
+            let book = if self.book_first { events[a..b].iter().rposition(|e| !trades(e)).map_or(a, |k| a + k + 1) } else { b };
+            self.feed_moment(&events[book..b], ns(time(a)));
+            self.feed_moment(&events[a..book], ns(time(a)));
+            a = b;
+        }
+    }
+
+    /// Events of one moment, `at` in the venue's nanoseconds, in the order given.
+    fn feed_moment(&mut self, events: &[Event], at: u64) {
         let mut i = 0;
         while i < events.len() {
-            let at = ns(time(i));
             match &events[i] {
                 Event::Book { bids, asks, .. } => {
                     let side = |levels: &[(f64, f64)]| levels.iter().filter(|x| x.0 > 0.0 && x.1 > 0.0).map(|x| FeedBookLevel::aggregate(x.0, x.1)).collect::<Vec<_>>();
@@ -112,7 +133,7 @@ impl Sim {
                 }
                 Event::Level { .. } => {
                     let mut changes = Vec::new();
-                    while i < events.len() && ns(time(i)) == at {
+                    while i < events.len() {
                         let Event::Level { side, price, size, .. } = &events[i] else { break; };
                         // A level with no price is nothing, as `Book::apply` takes it. The size before is not
                         // known to the tape and not read by the venue for a level feed.
@@ -188,7 +209,8 @@ impl Sim {
                 OrderEvent::CancelAccepted { timestamp, .. } | OrderEvent::Expired { timestamp, .. } => Said::Gone { id, t: ms(timestamp) },
                 OrderEvent::Filled { timestamp, price, quantity, liquidity, .. } =>
                     Said::Filled { id, t: ms(timestamp), price, coins: quantity, maker: liquidity != FillLiquidity::Aggressive },
-                OrderEvent::CancelRejected { .. } => return None,
+                // the second is only for a real venue whose answer names several orders; the simulator never says it
+                OrderEvent::CancelRejected { .. } | OrderEvent::GroupFill { .. } => return None,
             })
         }).collect()
     }

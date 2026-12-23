@@ -7,7 +7,7 @@ import { go } from '../../router';
 import { Market, useJob, useRpc } from '../../rpc';
 import { Theme } from '../../theme';
 import { B2, Coin, Grow, Icon, IconName, Named, Pills, baseOf, useDebounced } from '../../ui';
-import { many } from '../account/api';
+import { many } from '../settings/api';
 import { H1, Lights, LINK, useEnter, Wrong } from './parts';
 
 type Css = CSSProperties;

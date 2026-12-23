@@ -54,7 +54,7 @@ pub fn register(r: &mut Registry) {
         let m = ema(&d.c, p.u("n"));
         let (u, l) = spread(&m, &atr(d, 10), p.f("k"));
         band(u, m, l)
-    }, "Like Bollinger, but measured in average range.", band_opts());
+    }, "Like Bollinger, but the range is always averaged over 10 bars.", band_opts());
     r.add("vol", "donch", "Donchian channel", "donchian", vec![pn(20.0)], |d, p| {
         let (u, l) = (hh(&d.h, p.u("n")), ll(&d.l, p.u("n")));
         let m = m2(&u, &l, |x, y, _| (x + y) / 2.0);

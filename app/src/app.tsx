@@ -1,4 +1,4 @@
-// The window: the top bar (Chart, Bots, Paper, Data, search, account), the screen of the current route, the footer
+// The window: the top bar (Chart, Bots, Paper, Data, Docs, search, settings), the screen of the current route, the footer
 // with the venues. Every area brings its own routes from screens/<area>/index.ts.
 import { createContext, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { dtime } from './fmt';
@@ -6,10 +6,12 @@ import { A, go, match, Route, useRoute } from './router';
 import { otherOpen, rpc, useEvents } from './rpc';
 import { setTheme, Theme } from './theme';
 import { Icon, IconName, Mark, Note } from './ui';
+import { Fault } from './ui/Fault';
 import chart, { Overlays } from './screens/chart';
 import ind from './screens/ind';
 import combine from './screens/combine';
 import bots from './screens/bots';
+import bring from './screens/bring';
 import test from './screens/test';
 import fill from './screens/fill';
 import paper from './screens/paper';
@@ -18,27 +20,26 @@ import update from './screens/update';
 import data from './screens/data';
 import docs from './screens/docs';
 import start from './screens/start';
-import account from './screens/account';
+import settings from './screens/settings';
 
-const ROUTES: Route[] = [...chart, ...ind, ...combine, ...bots, ...test, ...fill, ...paper, ...quote, ...data, ...docs, ...start, ...account, ...update];
+const ROUTES: Route[] = [...chart, ...ind, ...combine, ...bots, ...bring, ...test, ...fill, ...paper, ...quote, ...data, ...docs, ...start, ...settings, ...update];
 
 export type AppState = {
   version: string;
   settings: { theme: Theme; cash: number; unseen_days: number; lev: number; fees: Record<string, number>; market: { venue: string; symbol: string; tf: string }; chart: { indicators: any[]; tabs: { venue: string; symbol: string; tf: string }[]; bot: string | null }; notify: Record<string, boolean>; setup_done: boolean; [k: string]: any };
-  account: { id: string; name: string; created: number; key_saved?: boolean } | null;
   markets_held: number; indicators: number; folder: string;
 };
 export type Venue = { id: string; name: string; timeframes: string[]; state: 'ok' | 'offline' | 'banned' | 'unknown'; checked: number | null; why: string | null; banned_until?: number | null; reach?: Record<string, number> };
 type Ctx = { state: AppState; venues: Venue[]; reload: () => Promise<void>; set: (change: Record<string, unknown>) => Promise<void>; overlay: string | null; open: (o: string | null) => void };
 const AppCtx = createContext<Ctx | null>(null);
-/** The app's state (settings, who is signed in, venues) and the way to change settings or open an overlay ('search', 'notifications'). */
+/** The app's state (settings, venues) and the way to change settings or open an overlay ('search', 'notifications'). */
 export function useApp(): Ctx { const c = useContext(AppCtx); if (!c) throw new Error('useApp outside the app'); return c; }
 
 const NAV: [Route['nav'] & string, string, IconName][] = [['Chart', '', 'chart'], ['Bots', 'bots', 'bot'], ['Paper', 'paper', 'play'], ['Data', 'data', 'db'], ['Docs', 'docs', 'book']];
 const inApp = () => !!(window as any).__TAURI_INTERNALS__;
 
 function Top({ active }: { active?: string }) {
-  const { state, open } = useApp(), me = state.account;
+  const { open } = useApp();
   // the bell's dot: asked when the app opens, when the host says something new, and when the list was read
   const [unread, setUnread] = useState(0);
   const count = useCallback(() => { rpc<{ unread: number }>('notify.list').then((n) => setUnread(n.unread), () => {}); }, []);
@@ -54,7 +55,7 @@ function Top({ active }: { active?: string }) {
       <span style={{ flex: 1 }} data-tauri-drag-region />
       <button type="button" onClick={() => open('search')} style={{ display: 'flex', alignItems: 'center', gap: 9, width: 270, height: 32, boxSizing: 'border-box', padding: '0 10px', borderRadius: 8, border: 0, background: 'var(--rai)', color: 'var(--low)', fontSize: 12.5 }}><Icon n="search" s={14} />Search<span style={{ flex: 1 }} /><span>{navigator.platform.startsWith('Mac') ? '⌘K' : 'Ctrl K'}</span></button>
       <button type="button" aria-label={unread ? `Notifications, ${unread} not read` : 'Notifications'} onClick={() => open('notifications')} style={{ position: 'relative', width: 32, height: 32, display: 'grid', placeItems: 'center', color: 'var(--mid)', border: 0, background: 'transparent' }}><Icon n="bell" s={17} />{unread ? <span style={{ position: 'absolute', top: 5, right: 5, width: 8, height: 8, borderRadius: '50%', background: 'var(--yel)', outline: '2px solid var(--app)' }} /> : null}</button>
-      <A to="account" label={me ? `Account, ${me.name}` : 'Account'} style={{ width: 32, height: 32, borderRadius: '50%', display: 'grid', placeItems: 'center', background: me ? 'var(--yel)' : 'var(--rai)', color: me ? '#060708' : 'var(--mid)', fontWeight: 700, fontSize: 13 }}>{me ? (me.name.trim()[0] || 'A').toUpperCase() : <Icon n="user" s={16} />}</A>
+      <A to="settings" label="Settings" style={{ width: 32, height: 32, display: 'grid', placeItems: 'center', color: 'var(--mid)' }}><Icon n="gear" s={17} /></A>
     </header>
   );
 }
@@ -101,7 +102,6 @@ export function App() {
   }, []);
   useEffect(() => { void reload(); }, [reload]);
   // The first time the app opens it starts on the set-up screen (markets, paper money, look; it can be skipped).
-  // It never asks for an account: everything works signed out, and the account is behind its own button.
   // The first time an updated app opens it starts on What's new (the host says when: `update.state` `whats_new`).
   const first = useRef(true);
   useEffect(() => {
@@ -123,7 +123,7 @@ export function App() {
     })();
     return () => { live = false; };
   }, []);
-  useEvents((e) => { if (e.kind === 'venue' || e.kind === 'account') void reload(); });
+  useEvents((e) => { if (e.kind === 'venue') void reload(); });
   useEffect(() => {
     const f = (e: KeyboardEvent) => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); open((o) => (o === 'search' ? null : 'search')); } else if (e.key === 'Escape') open(null); };
     window.addEventListener('keydown', f);
@@ -145,7 +145,8 @@ export function App() {
   if (err && !state) return <div style={{ height: '100%', display: 'flex' }}><Note title="Truefill could not start" tone="dn">{err}</Note></div>;
   if (!ctx) return null;
   const S = hit?.route.screen;
-  const body = S ? <Suspense fallback={null}><S params={hit!.params} query={query} /></Suspense> : <Note title="There is no such screen" action={<A to="" style={{ color: 'var(--up)' }}>Back to the chart</A>} />;
+  // a screen that stops is caught here, so the top bar stays; another address clears it
+  const body = S ? <Fault at={path}><Suspense fallback={null}><S params={hit!.params} query={query} /></Suspense></Fault> : <Note title="There is no such screen" action={<A to="" style={{ color: 'var(--up)' }}>Back to the chart</A>} />;
   return (
     <AppCtx.Provider value={ctx}>
       {hit?.route.bare ? <div style={{ height: '100%', display: 'flex', flexDirection: 'column', minHeight: 0 }}>{body}</div> : (

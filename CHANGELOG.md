@@ -4,6 +4,27 @@ What changed in Truefill, newest first. The download page (getchord.xyz/truefill
 so a new entry goes here, in the same shape: `## <version> · <day> <month> <year>`, one line that says what the version
 is, then one bullet per change.
 
+## 0.1.5 · 23 Dec 2026
+
+True fill prices stops and turns as a real book would, and paper market making reads Hyperliquid right.
+
+- A stop in true fill now goes off at the first trade at its level. Before, it went off as soon as the best price in the book got there, and its fill was too good: on Kuru, 8 to 14 December 2026, by 26 bps a stop on MON, 11 on cbBTC and 7 on WETH, at $1,000.
+- When a bot turns from long to short or back, its two orders now use the order book one after the other, the close first and the new position on what is left; before, each was priced as if it were alone, which was too good: on Kuru, 8 to 14 December 2026, by 4.3 bps on MON and 2.5 on WETH at $1,000 (the median), while at $100 most turns cost the same as before. If the book cannot fill the close, the new position is not opened, and the check says so.
+- So a check with stops or turns can give another result than in 0.1.4: of 64 checks at $1,000 (32 starter bots on MON and on WETH), counted on the trades both versions could price, 42 came out worse, 10 better and 12 the same. Better ones are possible because the old rule sometimes set a stop off at a quote where nobody had traded yet, and a check can also look better because a losing trade could no longer be filled and is left out.
+- A check made before 0.1.5 that holds a stop, a turn or a liquidation says it is out of date and runs again in one click. So does a true fill check or a quoting test that 0.1.3 or older made on Kuru, and the Report no longer counts it.
+- True fill sends every order without a price limit, so when one side of the book is empty the order pays whatever is left there, and a few such trades can make most of a bot's loss: in one of our own runs, 7 % of the trades made 95 % of the loss. Look at the largest losses before you judge a bot.
+- **Paper market making on Hyperliquid was wrong in every version up to 0.1.4: record those markets again, then test again.** A market quiet for five seconds was taken for a lost connection and every quote was dropped, and a trade that arrived just after the book that already showed it was taken from the queue twice; across 24 tests the result moved by 16 % at the median and 60 % at most, up in some and down in others (docs/hyperliquid-quoting-0.1.5.md).
+- Recordings of Hyperliquid made before 0.1.5 can not tell a quiet market from a lost line, and the screen says so beside the holes; the page of a bot started before 0.1.5 says its result is counted both ways. True fill of single orders on Hyperliquid moved for 42 of 27,462, by 1.2 bps at most.
+- The place in the queue is called what it is, an estimate: a public book shows how much waits at a price, not who leaves. Checked against orders that really happened, 301 of 302 resting orders at the best price on Hyperliquid filled or did not fill as they did at the venue (docs/real-orders.md).
+- The account is gone. Your files, with the folder and the export, are one click from Settings; bots and results of somebody who had an account stay as they are.
+- A screen that stops working no longer empties the window: it says so, the top bar stays, and "Open it again" opens it again.
+- Eleven indicators that read figures of Binance or of a second venue (open interest, long and short accounts, taker volume, premium, funding and price gaps) have none for now: their numbers are no longer packed with the sample market.
+- The study of how much of a backtest survives the book is back in the README, measured again on Kuru's WETH, cbBTC
+  and MON with long trades only and a 1% price limit on every order (the study's: the screens set none), with the
+  code to run it yourself.
+- The README says how to get the Python library (it is not on PyPI, and a package of that name there is not ours) and how your own candles go in from Python, and that a venue's list holds only the markets that trade today, so a test of last year on today's markets can look better than it was.
+- Also: a bot written for another tester says what is wrong when it is opened; Supertrend and Chandelier point nowhere until they have their bars; `sessions`, `fair_value_gaps`, `candle_patterns` and `round_numbers` are drawings only, and the guide says so; Keltner, Stochastic RSI and True strength say which of their lengths is fixed; the bot guide says what happens to a position still open on the last candle, how the Sharpe ratio is counted and how `opening_range` counts its hours; Optimise opens on the best set of the search; and Monte, the order book simulator under true fill, moves to 5ff48502 without moving one fill.
+
 ## 0.1.4 · 22 Dec 2026
 
 Figures that are right on every timeframe, and a paper bot can have a page of its own at getchord.xyz.

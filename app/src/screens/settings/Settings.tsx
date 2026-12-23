@@ -82,7 +82,7 @@ const Kbd = ({ children }: { children: ReactNode }) => <kbd style={{ minWidth: 2
 
 export default function Settings() {
   const { state, venues, set, open } = useApp(), s = state.settings;
-  const local = useRpc<Local>('account.local');
+  const local = useRpc<Local>('files.local');
   const alerts = useRpc<{ alerts: CrossAlert[] }>('ind.alerts');
   const [err, setErr] = useState<string | null>(null), [saveErr, setSaveErr] = useState<string | null>(null);
   const [sys, setSys] = useState(() => matchMedia('(prefers-color-scheme: light)').matches);
@@ -93,7 +93,7 @@ export default function Settings() {
     return () => m.removeEventListener('change', f);
   }, [s.theme]);
   const change = async (c: Record<string, unknown>) => { try { setSaveErr(null); await set(c); } catch (e: any) { setSaveErr(e?.message || 'The setting could not be saved.'); } };
-  const folder = async () => { try { setErr(null); await rpc('account.open_folder'); } catch (e: any) { setErr(e?.message || 'The folder could not be opened.'); } };
+  const folder = async () => { try { setErr(null); await rpc('files.open_folder'); } catch (e: any) { setErr(e?.message || 'The folder could not be opened.'); } };
   const l = local.data;
 
   const look = (

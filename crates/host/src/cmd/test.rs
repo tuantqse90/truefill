@@ -198,6 +198,7 @@ pub fn run(h: &Arc<Host>, (s, d): &(Setup, Arc<Data>), limit: Duration, cancel: 
     };
 
     let (big, gone) = larger(trades, s.cap, s.lev);
+    let small = tiny(trades, s.cap, s.lev);
 
     // can you trust it: profit on the unseen days, better than holding, enough trades, and (once checked) true fill
     let un = unseen["net"].as_f64();
@@ -207,7 +208,7 @@ pub fn run(h: &Arc<Host>, (s, d): &(Setup, Arc<Data>), limit: Duration, cancel: 
         json!({ "key": "hold", "label": format!("Beats holding {}", super::tell::coin(&s.key.symbol)), "ok": net > hold_net, "value": hold_net }),
         json!({ "key": "trades", "label": "Enough trades", "ok": n >= 30, "value": n }),
     ];
-    checks.push(match &fill { Some(v) => json!({ "key": "fill", "label": "Keeps half at true fill", "ok": v["kept"].as_f64().map(|k| k >= 0.5), "value": v["kept"], "made": true }), None => json!({ "key": "fill", "label": "Keeps half at true fill", "ok": null, "value": null }) });
+    checks.push(fill_check(fill.as_ref(), &s.key.venue, &r["trades"]));
     // a check that has not been made is not a pass: the score is out of all four
     let score = checks.iter().filter(|c| c["ok"] == true).count();
 
@@ -228,7 +229,7 @@ pub fn run(h: &Arc<Host>, (s, d): &(Setup, Arc<Data>), limit: Duration, cancel: 
         "data": { "bars": d.n, "first": d.t[0], "last": d.t[d.n - 1] }, "times": &d.t[s.i0..s.i1],
         "all": r, "ret": net / s.cap, "search": search, "unseen": unseen, "hold": hold.iter().map(|x| (x * 100.0).round() / 100.0).collect::<Vec<_>>(), "hold_net": hold_net, "months": months,
         "money": { "gross": net + f("fees") + f("fund"), "fees": f("fees"), "fund": f("fund"), "net": net },
-        "sides": { "long": side(1), "short": side(-1) }, "larger": big, "gone": gone, "checks": checks, "score": score, "of": checks.len(),
+        "sides": { "long": side(1), "short": side(-1) }, "larger": big, "tiny": small, "gone": gone, "checks": checks, "score": score, "of": checks.len(),
         "log": r["log"], "printed": all["printed"], "t": now_ms(),
     });
     // the curves are for drawing: cents and millionths are enough, and a saved test stays small
@@ -249,6 +250,38 @@ pub fn run(h: &Arc<Host>, (s, d): &(Setup, Arc<Data>), limit: Duration, cancel: 
     Ok(out)
 }
 
+/// The fourth check: the bot's true fill check on this market, once one was made. One made by a Truefill that priced
+/// the venue, a stop or a turn another way is not counted (`ok` null) and says so (`old`: `fill::old_check`, #879, #844). `trades`
+/// are the test's own; `made_by` is kept so that the check of a saved test can be told from an older one.
+fn fill_check(fill: Option<&Value>, venue: &str, trades: &Value) -> Value {
+    let label = "Keeps half at true fill";
+    let Some(v) = fill else { return json!({ "key": "fill", "label": label, "ok": null, "value": null }) };
+    match super::fill::old_check(venue, v, || Some(trades.clone())) {
+        Some(old) => json!({ "key": "fill", "label": label, "ok": null, "value": v["kept"], "made": true, "made_by": v["made_by"], "old": old }),
+        None => json!({ "key": "fill", "label": label, "ok": v["kept"].as_f64().map(|k| k >= 0.5), "value": v["kept"], "made": true, "made_by": v["made_by"] }),
+    }
+}
+
+/// A saved test of a venue that a later Truefill priced anew reads the bot's true fill check as it is now, and its
+/// score with it: the check it was saved with may be out of date (#879). So does a test with a stop or a turn in it whose check
+/// is from before 0.1.5 (#844). Other saved tests stay as they were saved, and no file changes.
+fn fill_now(h: &Host, mut t: Value) -> Value {
+    let venue = t["market"]["venue"].as_str().unwrap_or("").to_string();
+    let trades = t["all"]["trades"].clone();
+    // 0.1.0 and 0.1.1 wrote no `made`: there a check with a figure was made
+    let made_before = t["checks"].as_array().into_iter().flatten().any(|c| c["key"] == "fill" && (c["made"] == true || !c["value"].is_null()) && super::fill::before_stops_and_turns(c["made_by"].as_str()));
+    let touched = made_before && (super::fill::stops(&trades) || super::fill::turns(&trades).is_none_or(|t| !t.is_empty()));
+    if super::fill::out_of_date(&venue, None).is_none() && !touched { return t; }
+    let file = t["bot"]["file"].as_str().unwrap_or("").trim_end_matches(".py").to_string();
+    // the numbers the test ran with: a saved test keeps those, not the ones it was asked with
+    let fill = h.read::<Value>(&format!("fills/{file}.json")).filter(|v| v["params"] == t["params"] && v["market"] == t["market"]);
+    let Some(checks) = t.get_mut("checks").and_then(Value::as_array_mut) else { return t };
+    for c in checks.iter_mut().filter(|c| c["key"] == "fill") { *c = fill_check(fill.as_ref(), &venue, &trades); }
+    let score = checks.iter().filter(|c| c["ok"] == true).count();
+    t["score"] = json!(score);
+    t
+}
+
 /// Orders larger than the balance at the test's leverage (`buy("200%")`, `buy(20000)` on $10,000): they are filled,
 /// because a bot may mean it, and the report has to say so: `{n, most}`, the largest in balances, or nothing. Beside
 /// it, when a loss took the whole balance: that moment; nothing was opened after it.
@@ -267,6 +300,19 @@ fn larger(trades: &[Value], cap: f64, lev: f64) -> (Value, Value) {
 fn reads(code: &Code, name: &str) -> bool {
     std::iter::once(&code.own).chain(code.beside.iter().map(|b| &b.1))
         .any(|c| String::from_utf8_lossy(c).split(|x: char| !(x.is_alphanumeric() || x == '_')).any(|w| w == name))
+}
+
+/// Orders of a dollar or less from a bot that had more than $100 to use: how many, or nothing. A plain number is dollars
+/// here, while in backtesting.py `buy(size=0.5)` is half the balance: a bot brought over that way makes every trade it
+/// should and a profit of a few cents, and nothing else in the report says why.
+fn tiny(trades: &[Value], cap: f64, lev: f64) -> Value {
+    let (mut cash, mut n) = (cap, 0);
+    for t in trades {
+        let usd = t["q"].as_f64().unwrap_or(0.0) * t["inp"].as_f64().unwrap_or(0.0) / lev;
+        if usd > 0.0 && usd <= 1.001 && cash > 100.0 { n += 1; }
+        cash += t["net"].as_f64().unwrap_or(0.0);
+    }
+    if n > 0 { json!(n) } else { Value::Null }
 }
 
 /// Whether a line of the list of saved tests has the figures of this one.
@@ -413,7 +459,7 @@ fn optimise(h: &Arc<Host>, a: &Value) -> Res {
 
 fn saved(h: &Host, id: &Value) -> Res {
     let id = safe_name(id.as_str().ok_or_else(|| bad("say which test"))?, "")?;
-    h.read::<Value>(&format!("tests/{id}.json")).map(again).ok_or_else(|| missing("that test is gone"))
+    h.read::<Value>(&format!("tests/{id}.json")).map(again).map(|t| fill_now(h, t)).ok_or_else(|| missing("that test is gone"))
 }
 
 /// A test saved before `REV` 2 has the Sharpe ratio of a day of 24 bars: right on 1h, five times too large on 1d. It is
@@ -627,9 +673,46 @@ fn list(h: &Host, file: Option<&str>) -> Value {
 /// Every saved test's line of the list, newest first.
 pub fn lines(h: &Host) -> Vec<Value> { index(h) }
 
+/// The trades of the newest saved test a true fill check was made on: the same bot, market and numbers.
+pub(super) fn trades_of(h: &Host, check: &Value) -> Option<Value> {
+    let line = index(h).into_iter().find(|t| ["file", "market", "params"].iter().all(|k| t[*k] == check[*k]))?;
+    let mut t = h.read::<Value>(&format!("tests/{}.json", line["id"].as_str()?))?;
+    Some(t["all"]["trades"].take())
+}
+
 /// The newest saved test of each bot file, for the list of bots.
 pub fn latest(h: &Host) -> HashMap<String, Value> {
     let mut m = HashMap::new();
     for t in index(h) { if let Some(f) = t["file"].as_str() { m.entry(f.to_string()).or_insert(t.clone()); } }
     m
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_true_fill_check_of_an_older_truefill_is_not_counted_where_its_venue_was_priced_anew() {
+        let now = super::super::update::VERSION;
+        let check = |made_by: Option<&str>, venue: &str, kept: f64| {
+            let mut v = json!({ "kept": kept, "rows": [], "covered": 0, "trades": 0 });
+            if let Some(m) = made_by { v["made_by"] = json!(m); }
+            fill_check(Some(&v), venue, &json!([]))
+        };
+        // Kuru before 0.1.4: shown with what it said, counted as not checked, and why
+        let c = check(None, "kuru", 0.8);
+        assert_eq!((c["ok"].clone(), c["value"].as_f64(), c["made"].clone()), (Value::Null, Some(0.8), json!(true)));
+        assert_eq!(c["old"]["since"], "0.1.4");
+        // made by this Truefill, or on a venue priced the same way all along: counted as before
+        assert_eq!(check(Some(now), "kuru", 0.8)["ok"], true);
+        assert_eq!(check(Some(now), "kuru", 0.2)["ok"], false);
+        assert_eq!(check(None, "okx", 0.8)["ok"], true);
+        assert!(check(None, "okx", 0.8)["old"].is_null());
+        // but not one with a stop in it from before 0.1.5
+        let stopped = json!({ "kept": 0.8, "rows": [{ "side": 1, "t_in": 1, "t_out": 2, "q": 1.0, "why": "Stop" }], "covered": 1, "trades": 1 });
+        let c = fill_check(Some(&stopped), "okx", &json!([]));
+        assert_eq!((c["ok"].clone(), c["value"].as_f64(), c["old"]["stop"].clone()), (Value::Null, Some(0.8), json!(true)));
+        // not checked at all
+        assert_eq!(fill_check(None, "kuru", &json!([])), json!({ "key": "fill", "label": "Keeps half at true fill", "ok": null, "value": null }));
+    }
 }

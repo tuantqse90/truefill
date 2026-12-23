@@ -11,10 +11,13 @@ fs.mkdirSync(out, { recursive: true });
 const save = (name, v) => fs.writeFileSync(path.join(out, name), JSON.stringify(v));
 const arr = (a) => Array.from(a, (z) => (z === z && isFinite(z) ? z : null));
 
-const src = rd('engine.js') + rd('sol.js') + rd('vol.js') + rd('ind_data.js') + "const P = { app: '#060708', up: '#3D9FFF', dn: '#FF7145' };" +
+const src = rd('engine.js') + rd('sol.js') + rd('vol.js') + rd('ind_data.js') + rd('ind_series.js') + "const P = { app: '#060708', up: '#3D9FFF', dn: '#FF7145' };" +
   rd('ind.js') + rd('rules.js') + rd('combo.js') + rd('tape.js') + rd('indbook.js') +
-  ';return { IX, RB, CB, SOL, FUND, VOL, IB, IV, IS, IBK, backtest };';
-const { IX, RB, CB, SOL, FUND, VOL, IB, IV, IS, IBK, backtest } = new Function(src)();
+  ';return { IX, RB, CB, SOL, FUND, VOL, IB, IV, IS, IM, IBK, backtest };';
+const { IX, RB, CB, SOL, FUND, VOL, IB, IV, IS, IM, IBK, backtest } = new Function(src)();
+// what the perps indicators read is made up (scripts/made_up_series.py); the second venue's price is this one's and a gap
+const { gap, ...made } = IM;
+Object.assign(IS, made, { c2: IB.map((b, i) => b[4] * (1 + gap[i] / 1e6)) });
 
 // ---- 1. the full SOL H1 dataset (bars, hourly funding in percent, volume in thousands of USD)
 save('sol_h1.json', { bars: SOL, fund: arr(FUND), vol: arr(VOL) });

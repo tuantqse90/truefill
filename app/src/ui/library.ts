@@ -11,7 +11,7 @@ export type Entry = {
   params?: Prm[]; returns?: string | null; lines?: string[]; direction?: boolean;
   /** False: a bot is refused it (it redraws old bars). */
   bot: boolean;
-  /** False: in a bot it has a direction but no figure. */
+  /** False: a drawing for the chart, in a bot it has neither a figure nor a direction. */
   figure?: boolean;
   /** Sentences the library adds: which line is its figure, how its direction is read, where its rules start. */
   notes?: string[];

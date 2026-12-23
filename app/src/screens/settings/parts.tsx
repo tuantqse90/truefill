@@ -1,4 +1,4 @@
-// What Account and Settings share: the two large tabs, the titled card, the row with an icon, the switch.
+// What Settings and Your files share: the two large tabs, the titled card, the row with an icon, the switch.
 // The design kit's `subnav`, `ttl`, `big_row`, `sw` (v2b.py).
 import { CSSProperties, ReactNode } from 'react';
 import { A } from '../../router';
@@ -8,11 +8,14 @@ type Css = CSSProperties;
 
 export const CARD: Css = { borderRadius: 14 };
 
-/** Account and Settings, as two large words: the one in ink is the screen you are on. */
-export function Subnav({ on }: { on: 'Account' | 'Settings' }) {
+type Tab = 'Settings' | 'Your files';
+const TABS: [Tab, string][] = [['Settings', 'settings'], ['Your files', 'files']];
+
+/** Settings and Your files, as two large words: the one in ink is the screen you are on. */
+export function Subnav({ on }: { on: Tab }) {
   return (
-    <nav aria-label="Account" style={{ display: 'flex', gap: 4, padding: '16px 12px 8px', alignItems: 'center', flex: 'none' }}>
-      {(['Account', 'Settings'] as const).map((t) => <A key={t} to={t.toLowerCase()} style={{ fontSize: 34, lineHeight: 1.1, fontWeight: 650, letterSpacing: '-.04em', padding: '0 14px 0 0', color: t === on ? 'var(--ink)' : 'var(--low)' }}>{t}</A>)}
+    <nav aria-label="Settings" style={{ display: 'flex', gap: 4, padding: '16px 12px 8px', alignItems: 'center', flex: 'none' }}>
+      {TABS.map(([t, to]) => <A key={t} to={to} style={{ fontSize: 34, lineHeight: 1.1, fontWeight: 650, letterSpacing: '-.04em', padding: '0 14px 0 0', color: t === on ? 'var(--ink)' : 'var(--low)' }}>{t}</A>)}
     </nav>
   );
 }
@@ -49,6 +52,6 @@ export function Switch({ on, onChange, label }: { on: boolean; onChange: (v: boo
 }
 
 /** The frame both screens sit in. */
-export function Page({ on, children }: { on: 'Account' | 'Settings'; children: ReactNode }) {
+export function Page({ on, children }: { on: Tab; children: ReactNode }) {
   return <main style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', padding: 8 }}><Subnav on={on} />{children}</main>;
 }

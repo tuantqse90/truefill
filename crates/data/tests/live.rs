@@ -505,6 +505,18 @@ fn okx_funding_has_no_hole_since_it_begins() {
     }
 }
 
+/// A stretch that ends days ago keeps its last day, in both kinds of file: the day's trades start at 16:00 UTC, so they
+/// have to be looked for after the stretch's own end. (Found on a list of trades whose newest day was said to have no book.)
+#[test]
+#[ignore]
+fn okx_one_day_of_the_past_is_found_alone() {
+    let okx = Okx::new();
+    let day = (now_ms() - 10 * DAY).div_euclid(DAY) * DAY;
+    for days in [okx.light_days("SOL-USDT-SWAP", day, day), okx.book_days("SOL-USDT-SWAP", day, day), okx.book_days("SOL-USDT-SWAP", day - DAY, day)] {
+        assert_eq!(days.unwrap().last().map(|d| d.day), Some(day));
+    }
+}
+
 /// One whole day of OKX's published order book, read while it arrives (about 190 MB for SOL, a minute or two).
 /// Set `TRUEFILL_OKX_BOOK` to another market (`BTC-USDT-SWAP` is three times the size).
 #[test]

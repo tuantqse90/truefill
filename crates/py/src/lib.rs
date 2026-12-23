@@ -500,7 +500,7 @@ fn indicators(py: Python<'_>) -> PyResult<Py<PyList>> {
         d.set_item("group", x.cat)?;
         d.set_item("about", x.w)?;
         d.set_item("lookahead", x.lookahead())?;
-        // false = a bot gets its direction but no figure (the figure is read off the newest bar)
+        // false = a drawing for the chart: its figure is read off the newest bar, so a bot gets none, and no direction either
         d.set_item("figure", !END_FIGURE.contains(&x.id))?;
         d.set_item("lines", names::lines(x.id).to_vec())?;
         // how `direction()` reads it: the close against its line, itself against its middle, a rule of its own, or not at all

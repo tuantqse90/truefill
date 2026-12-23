@@ -65,7 +65,7 @@ version in the **[changelog](CHANGELOG.md)**.
 | Screen | What it does |
 | --- | --- |
 | Chart | Candles of any held market, six timeframes, the venue's live order book beside it, indicators and a bot's trades on the chart |
-| Indicators | 140 in groups (averages, trend, momentum, volatility, volume, levels, perps, order book), MetaTrader 5's set of 38 among them, and your own in Python |
+| Indicators | 140 in groups (averages, trend, momentum, volatility, volume, levels, perps, order book), MetaTrader 5's set of 38 among them, and your own in Python. 129 work on every market. Eleven (open interest, long and short accounts, taker volume, premium, the gap to a second venue) have no figures yet: the app does not download them |
 | Combine | Rules that must agree, 12 ready-made sets, 136 pairs ranked on your data, a vote of every indicator, indicators stacked on indicators, and "Make it a bot" |
 | Bots | Your bot files, 37 starter strategies with their real result on the market you pick, a code editor that suggests the whole library |
 | Report | Net profit after fees and funding, every trade, where the money went, the four checks, days kept unseen |
@@ -102,18 +102,51 @@ class MaCross(Bot):
 On the SOL sample the app ships with (Lighter, 1h, 389 days) this bot makes +$5,066.73 in 118 trades after fees and
 funding. Most of the 37 starters lose, and their cards say so.
 
-The library also works without the app:
+The library also works without the app. Truefill is not on PyPI. A package of that name there is not ours. Build it
+from this repository with Rust 1.85 and uv (Build and run). Bun and Node are only for the window.
 
 ```
 python -m truefill test bots/ma_cross.py --data crates/host/assets/sample_sol_lighter_1h.tfd
 python -m truefill docs          # the whole library as one Markdown page
 ```
 
+Your own candles go in from Python: `s = truefill.Session.from_columns(t, o, h, l, c, v)` takes six lists of one
+length, `t` the open time of each bar in milliseconds, UTC. `truefill.test("my_bot.py", s)` then gives the report as a
+dict. It takes a fee of 0.028% a side; give your venue's with `fee=0.0005`. The first 300 bars only warm up the bot
+(`i0=300`), so a shorter file gives no trade, and these candles carry no funding. In the app, a CSV of candles comes in
+from the Data screen.
+
 ## How much of a backtest survives the book
 
-We are measuring this study again: long trades only, and with a 1% price limit on every order. The earlier table
-counted short trades, which a spot market does not offer, used orders without a price limit, and at each minute
-read Kuru's book just after its next change. It comes back with 0.1.5, with the code to run it yourself.
+| Kuru on Monad, 8 to 14 Dec 2026 | Gap per trade, median: $100 · $1k | Profit kept by the bots that made money on candles: $100 · $1k | Entries the 1% limit could not fill: $100 · $1k |
+|---|---|---|---|
+| WETH, 5m bars | 7.5 · 8.4 bps | 16% · 29% | 0 · 6% |
+| cbBTC, 5m bars | 9.6 · 11.6 bps | became a loss · 31% | 0 · 14% |
+| MON, 5m bars | 28.4 · 28.9 bps | became a loss · became a loss | 7 · 8% |
+| WETH, 15m bars | 8.3 · 9.0 bps | 37% · 16% | 0 · 6% |
+| MON, 15m bars | 28.1 · 27.0 bps | 34% · 57%¹ | 8 · 8% |
+
+Every starter bot was tested on candles, then again with true fill on Kuru's own order book of the same seconds,
+with Kuru's fee of 0.02% a side and its whole deposit in each order. Long trades only, as a spot market allows, and a
+1% price limit on every order, which the study sets and the screens do not: an entry the book could fill only further than 1% from the last trade is not made. Its
+trade is in neither column, so both describe only the trades that could be made. On WETH and cbBTC the median trade
+lost 7.5 to 11.6 bps to the book, on MON 27.0 to 28.9, beside the fee.
+This table covers orders of $100 and $1,000. Larger sizes can be run with the same study.
+
+MON, WETH and cbBTC are three of Kuru's ten markets, the three coins among them: the other seven are tokens of gold,
+stocks and funds. The result holds for these three in this week, with each starter's own settings, not for a quieter
+market. How many bots stayed up is a count for that week, not a forecast. ¹ Partly the luck of that week: 38 trades
+could not be sold whole by their first order, and the later orders sold them $381 better than the candles. True fill
+cannot see hidden orders or anyone reacting to yours. The method, every bot and the worst trades are in
+[docs/proof-2026-12.md](docs/proof-2026-12.md).
+
+```
+# the days must be among the last 28, the ones the app lists; a folder of its own, without the app's three example bots
+mkdir -p weth/bots && printf 1 > weth/bots/.seeded
+cargo run --release -p truefill-host --example proof -- run --root weth --python .venv/bin/python --market kuru/WETH/5m \
+  --days 2026-12-08..2026-12-14 --sizes 100,1000 --long-only --limit-bps 100 --out weth.json
+cargo run --release -p truefill-host --example proof -- table weth.json
+```
 
 ## Built on Monte
 
@@ -128,7 +161,7 @@ write bots on candles:
 - Monte is used as a library, unmodified, pinned at one commit in `crates/fill/Cargo.toml` (`monte-simulator`,
   `monte-core`, `monte-engine`, `monte-execution`, `monte-feed`). One file drives it: `crates/fill/src/sim.rs`.
 - What Truefill adds around it: candles and funding from five venues kept on your disk, a bar engine with stops, takes,
-  fees, funding and leverage, 140 indicators, bots as plain Python files, the tester's screens, paper trading, and the
+  fees, funding and leverage, the indicators, bots as plain Python files, the tester's screens, paper trading, and the
   recorder that turns a venue's public stream into the recording Monte replays.
 
 Truefill is an independent project. It is not affiliated with Monte's authors or endorsed by them, and the name
@@ -210,7 +243,7 @@ const report = await rpc('test.run', { file: 'ma_cross.py', market: { venue: 'li
 - The answer is always `{"ok": true, "result": …}` or `{"ok": false, "error": {code, message, detail}}`. `code` is
   for the screen to branch on, `message` is a sentence for the person.
 - The areas: `app`, `settings`, `job`, `notify`, `market`, `ind`, `combine`, `bots`, `test`, `fill`, `live`, `paper`,
-  `quote`, `account`.
+  `quote`, `bring`, `files`.
 - Work that takes longer than a click (a download, an optimise run, a long test, a true fill check, a market making
   test) is a **job**:
   the command answers with a job id, the screen asks `job.get` until it ends, and `job.cancel` stops it.
@@ -284,11 +317,16 @@ A candle test fills every order at one price. True fill asks what the same order
    every order rested, removed or filled, block by block (see below).
 2. **The orders.** For every trade of the test that falls inside a recording:
    - the entry is a taker order decided at the open of the entry bar, reaching the venue `delay` ms later;
-   - a stop exit fires at the first moment the recording shows the stop level reached, then a taker order;
+   - a stop exit fires at the first public trade at or beyond the stop level, then a taker order. Lighter and
+     Hyperliquid use their mark price for this, which a recording does not have. Kuru has no stop orders: your bot has
+     to send the sale itself, and true fill sends it at the first trade at the level;
    - a take exit is a limit order resting at the take price from the entry's fill on, keeping its place in the queue;
    - any other exit is a taker order at the open of the exit bar.
 3. **The venue.** Each order is given to Monte's order book exchange simulator, which is fed the recording in its
-   own order. An order takes the best level, then the next, until it is filled. Fees are computed by Truefill.
+   own order. An order takes the best level, then the next, until it is filled. When a bot turns around, the close and
+   the new position need the same side of the book at the same moment: the close goes first, the new one gets what is
+   left. An order the book cannot fill whole is not made, and the check counts its trade as not priced. If it was the
+   close of a turn, the new position is not opened either. Fees are computed by Truefill.
 4. **The answer.** True net against candle net, split into three parts in USD: `delay` (the price moved between the
    decision and the venue acting), `stop` (a stop's fill against its level), and `book` (spread and depth, and a
    take order's better price).
@@ -397,10 +435,11 @@ flowchart LR
 - **The venue.** One simulator for the whole stretch, fed every event once. A quote is a limit order that only rests:
   it reaches the book after the venue's delay and is refused there if it would take at once. It joins the back of
   its price's queue (what trades at its price takes what was ahead first; a drop no trade explains is a cancel,
-  mostly behind it) and fills when trades reach it or the book moves through it. A cancel takes its own delay, and
-  the quote can fill until it lands. The delays a run starts from: Lighter 50 ms for a quote and 350 ms for a cancel
-  (its standard account holds cancels 300 ms and lets an order that only rests straight through), Kuru 400 and 400
-  (each is a transaction), the others 100 and 100.
+  mostly behind it) and fills when trades reach it or the book moves through it. The place in the queue is an estimate:
+  a public book says how much waits at a price, not who left, so a real order can fill sooner or later. A cancel takes
+  its own delay, and the quote can fill until it lands. The delays a run starts from: Lighter 50 ms for a quote and
+  350 ms for a cancel (its standard account holds cancels 300 ms and lets an order that only rests straight through),
+  Kuru 400 and 400 (each is a transaction), the others 100 and 100.
 - **The fee.** The maker fee is a setting. It starts at the venue's base account: Lighter's standard account 0,
   Hyperliquid 0.015%, Binance and OKX 0.02%. Kuru sets its fees per market on the chain, and they are read there
   (`fee_from: "chain"`): the market's own `makerFeePps()` and `takerFeePps()` are caps (1% on all ten markets), and
@@ -418,6 +457,17 @@ flowchart LR
   a quote rested on each side. The newest 2,000 fills are listed; the totals count every one.
 - **Holes.** More than 5 s without an event (65 s on Kuru) is a hole: every quote is taken as gone, the venue starts
   again from the book after it, a markout that falls inside it is not known, and its time is left out of the shares.
+  A market where nothing changes is no hole: Hyperliquid sends its book about twice a second whether it changed or
+  not, and the recording says so once a second. Recordings made before 0.1.5 do not, so on a quiet Hyperliquid
+  market some of their holes are only silence (22 Dec 2026: 15 of 15 on AAVE, LINK and DOGE in 27 minutes).
+- **One trade, one time.** Hyperliquid sends a block's book first and the block's trades just after, both with one
+  time, and the book already shows them. Read there, the trades go in first, or the queue in front of a quote would
+  lose the same coins twice. Up to 0.1.4 it did, for 120 of 871 trades. Every other venue's events stay in the order
+  they came: Lighter's book does not show a trade yet when it is printed, and Kuru's order inside a block is known.
+- **Against the venue's own answers.** `crates/fill/tests/orders.rs` asks about 76 resting orders other people had at the
+  best price of AAVE on Hyperliquid: all 76 fill or do not fill as they really did, 26 of the 30 fills come within a
+  second of the real one and the other four 4 to 11 s late (docs/real-orders.md says what this does not cover). The
+  recording is not in the repo, so the test runs only where `TRUEFILL_ORDERS` names it.
 - **Paging.** A test reads the recording two minutes at a time (a busy day is tens of millions of events).
   `crates/fill/tests/quote.rs` holds the answer equal, bit for bit, to the answer on the whole recording at once and
   to the same events handed over in chunks, as a live feed does, for the rule and for a maker bot;
@@ -502,6 +552,7 @@ tapes/{venue}/{symbol}/{day ms}.day.tape     a day read from the venue's own fil
 tests/                    saved tests and their list
 optimise/                 the last search of each bot
 fills/                    the last true fill check of each bot
+brought/                  each list of trades you brought: `<id>.list.json` its trades, `<id>.json` what they cost on the real book
 paper/                    each paper bot: its state and its own copy of the code (`<id>/` when it imports files of yours: all of them)
 quotes/                   market making: each test on a recording and each quote bot on paper (rule, answer, fills)
 cache/                    markets as .tfd files, handed to a bot's process (`run-*`: the candles and code one run holds on to)
@@ -524,7 +575,7 @@ people keep their data.
   there would break saved bots.
 - **The library describes itself.** The editor's suggestions, the Docs screen and the "Copy for AI" page all draw
   one description that the library produces. No screen holds a name or a signature of its own.
-- **Nothing asks for an account.** Every screen works signed out.
+- **There is no account.** Nothing to sign up for, no key to keep.
 - **Requests carry nothing about the user**: a generic `User-Agent`, no cookies, no key.
 
 ## Tests
@@ -532,7 +583,7 @@ people keep their data.
 | What | Where | What it holds |
 | --- | --- | --- |
 | Golden figures | `cargo test -p truefill-core` | Every indicator, the engine, the 12 ready-made sets and the 136 pairs equal the design's reference maths to 1e-9. MaCross 15 / 140, stop 2%, take 4% on the sample is +$5,066.73 in 118 trades |
-| Worked out twice | `python/tests/test_second.py`, `second.py` | A second engine, written from the contract above and sharing no code with the first, gives the same trades, account, worst drop and Sharpe: every starter, 160 bots that do anything at any time, on 1h, 4h and 1d, with holes in the candles. Candles cut off at some bar change nothing before it. Every indicator reads the same at a price a million times smaller (15 s) |
+| Worked out twice | `python/tests/test_second.py`, `second.py` | A second engine, written from the contract above and sharing no code with the first, gives the same trades, account, worst drop and Sharpe: every starter, 160 bots that do anything at any time, on 1h, 4h and 1d, with holes in the candles. Candles cut off at some bar change nothing before it. Every indicator reads the same at a price a million times smaller, and points the way its sentence in the reference says (15 s) |
 | True fill, twice | `crates/fill/tests/second.rs` | 2,000 random orders against a book kept apart: never better than the book of the moment, never more than was there, the whole delay counted, dearer only by the coins trades had just taken |
 | Unseen days | `crates/host/tests/unseen.rs` | Optimise's search, the searched part of a test and the partners Pairs names are the same when the candles end where the unseen days begin; a test saved before 0.1.4 says what changed |
 | No future | `crates/core/tests/no_future.rs` | Every indicator a bot may call, computed on the whole data and on its first bars only, gives a bot the same lines, figure and direction |
@@ -540,7 +591,8 @@ people keep their data.
 | Starters | `crates/host/tests/starters.rs` | Each of the 37 starter bots runs on the sample without a mistake and trades |
 | Saved tests | `crates/host/tests/saved.rs` | A saved test stays what it was: changed code, its own file or a helper file beside it, makes another test; a run goes on with the code and the candles it began with; the wall of starters holds one set of candles |
 | Paper | `crates/host/tests/paper.rs` | Pause, Resume and Close by hand, replayed, equal a plain test; a helper file changed later changes no paper bot |
-| Alerts | `crates/host/src/cmd/ind.rs` | Every indicator with an alert rings both ways on the sample, and at the bar its words say |
+| Alerts | `crates/host/src/cmd/ind.rs` | Every indicator with an alert rings both ways on the sample (eleven of them on made-up series), and at the bar its words say |
+| Orders of one moment | `crates/fill/tests/together.rs` | A reversal, and a position closed in parts, use the book up once: prices worked out by hand, and the same one trade at a time as all at once |
 | True fill in pages | `crates/fill/tests/paged.rs` | The check a stretch at a time equals the check on the whole recording, bit for bit |
 | Market making | `crates/fill/tests/quote.rs`, `crates/fill/src/quote.rs` | A quoting rule, and a maker bot, over three recordings, whole, a page at a time (40 ms to an hour) and in chunks as a live feed hands them over, gives one answer bit for bit; the queue, refused quotes, cancels that take time, the limit, holes, a bot that goes on after a restart, a maker bot asked on fills and touch moves, its mistake |
 | Maker bots | `crates/host/tests/maker.rs`, `python/tests/test_api.py` | A Python maker bot through the app, read in pages of 1 s, 7 s and an hour, gives one answer; its mistake stops the test at its line; every maker bot of the guide quotes and fills, whole or in pieces |
@@ -710,7 +762,7 @@ golden/       the reference maths the tests compare against
 scripts/      packing the sample market, bundling Python (macOS and Windows), making and signing the disk image,
               every test in one command, every screen in headless Chrome
 .github/      the Windows app and the Python library's wheels, built on GitHub
-docs/         the pictures of this page (img/), and the study of how much of a backtest survives the book (back with 0.1.5)
+docs/         the pictures of this page (img/), and the study of how much of a backtest survives the book
 ```
 
 ## Network and privacy
@@ -740,8 +792,9 @@ docs/         the pictures of this page (img/), and the study of how much of a b
   signed in. The app then collects the page's own key (kept in `published.json`, readable by you only) and posts
   that bot's paper trades as they happen, and every 5 minutes that it is there. Exchange keys, real trades, other
   bots and where the file is never go. Take it down deletes the page at once.
-- No account is needed and no key is ever asked for. An account, if you make one, is a name and a key kept in the
-  keychain of your Mac (Credential Manager on Windows); nothing is sent anywhere.
+- There is no account and no key is ever asked for. Up to 0.1.4 you could make one, a name with a key in the keychain
+  of your Mac. The app no longer reads it: `account.json` in the app's folder and the keychain item
+  `xyz.truefill.account` stay until you delete them, and your bots and results stay where they are.
 - No telemetry. Bots, tests, data and recordings stay in the app's folder, and "Export everything" hands you your
   bots, tests and journal as one zip.
 
@@ -751,15 +804,24 @@ docs/         the pictures of this page (img/), and the study of how much of a b
 - True fill needs a recording of the seconds a trade happened in: one you recorded, or for OKX a past day read from
   the venue's files, or for Kuru a past day read from the chain. A test over a year is checked only where a recording
   covers it.
-- True fill has not been compared with a real executed order, nor paper market making with a real quote.
+- True fill prices each trade by itself. A trade it could not price is left out of the true net, and the trades after
+  it are priced as if it had been closed.
+- True fill sends every order without a price limit. When one side of the book is empty, the order pays whatever is
+  left there, and a few such trades can make most of a bot's loss: in one of our own runs, 7 % of the trades made 95 %
+  of the loss. Look at the largest losses before you judge a bot.
+- A venue's list holds the markets that trade today. One that was taken off is not in it, so a test of last year on
+  today's markets leaves out those that failed, and can look better than it was.
+- True fill has not been compared with a real order of our own, nor paper market making with a real quote of our own.
+  Other people's public orders have been: docs/real-orders.md.
 - A maker bot sees the venue's book as recorded: its own quotes are not in it, and one book is the only market it
   hears. It has no parameters of its own on the Market making screen (they are its code's). Kuru's fee is a new
   account's: a tier of your own is a fee you set.
 - macOS and Windows. The Windows app is built on GitHub, unsigned (SmartScreen warns before its first start), and its
   screens still say "this Mac" in places; there is no Linux app. The macOS build is not signed with a Developer ID nor
   notarised yet (`make_dmg.sh` is ready for both).
-- The Python library is ready for PyPI and not published there yet: build it from this repository (Build and run).
-- Syncing an account between machines is not turned on.
+- The Python library is not on PyPI, and a package of that name there is not ours: build it from this repository
+  (Build and run).
+- Nothing syncs between machines: copy the app's folder, or use "Export everything".
 - Alerts are lines in the app's bell; no system notification is sent.
 
 ## Licence

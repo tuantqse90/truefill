@@ -1,19 +1,19 @@
 //! Paper market making gives the same answer however the events come: the whole recording at once, a page at a
 //! time (pages from 40 ms to an hour) or in chunks of any size as a live feed hands them over.
 //!
-//! The recordings of `paged.rs`: 20 s of Lighter SOL, 75 s of Hyperliquid SOL and twelve made-up minutes with two
+//! The recordings of `paged.rs`: 20 s, 75 s of whole books only, and twelve minutes with two
 //! holes and a thin stretch. Each with several rules: one tick and a few bps from the mid, coins and dollars, both
 //! sides and one, with and without an inventory limit and a skew, with and without the venue's delays. Then a maker
 //! bot (`Maker`, here written in Rust the way a Python one is asked) over the same three: the same three ways.
 
 mod common;
 
-use common::{hyperliquid, lighter, load, made_up, Rng};
+use common::{load, made_up, seventy_five_seconds, twenty_seconds, Rng};
 use truefill_core::tape::Event;
 use truefill_fill::{quote, quote_paged, quote_paged_by, Maker, QuoteCfg, Quoted, Quoter, Rule, Seen, Sides, Size, Spread, Want, Why, KEEP_FILLS};
 
 fn rules(coins: f64) -> Vec<QuoteCfg> {
-    let c = |rule: Rule, submit_ms: u64, cancel_ms: u64| QuoteCfg { rule, submit_ms, cancel_ms, maker_fee: 0.00004, taker_fee: 0.00028, gap_ms: 5_000, tick: None };
+    let c = |rule: Rule, submit_ms: u64, cancel_ms: u64| QuoteCfg { rule, submit_ms, cancel_ms, maker_fee: 0.00004, taker_fee: 0.00028, gap_ms: 5_000, book_first: false, tick: None };
     vec![
         c(Rule { spread: Spread::Ticks(1.0), size: Size::Coins(coins), refresh_ms: 500, max_inv: 5.0 * coins, skew_bps: 5.0, sides: Sides::Both }, 50, 350),
         c(Rule { spread: Spread::Bps(2.0), size: Size::Usd(coins * 100.0), refresh_ms: 2_000, max_inv: coins * 300.0, skew_bps: 0.0, sides: Sides::Bid }, 0, 0),
@@ -92,10 +92,10 @@ fn twelve_made_up_minutes_with_holes() {
 }
 
 #[test]
-fn twenty_seconds_of_lighter() {
-    let ev = lighter();
+fn twenty_made_up_seconds() {
+    let ev = twenty_seconds();
     for (k, cfg) in rules(2.0).iter().enumerate() {
-        let name = format!("Lighter SOL 20 s, rule {k}");
+        let name = format!("20 s, rule {k}");
         let q = same(&name, &ev, cfg, &[40, 333, 3_000, 3_600_000]);
         sound(&name, &q, cfg);
         assert_eq!((q.holes, q.tick), (0, Some(0.001)), "{name}");
@@ -105,10 +105,10 @@ fn twenty_seconds_of_lighter() {
 }
 
 #[test]
-fn seventy_five_seconds_of_hyperliquid() {
-    let ev = hyperliquid();
+fn seventy_five_made_up_seconds() {
+    let ev = seventy_five_seconds();
     for (k, cfg) in rules(2.0).iter().enumerate() {
-        let name = format!("Hyperliquid SOL 75 s, rule {k}");
+        let name = format!("75 s, rule {k}");
         let q = same(&name, &ev, cfg, &[40, 2_500, 20_000, 3_600_000]);
         sound(&name, &q, cfg);
         println!("{name}: {} fills, pnl {:?}, quoted {:?} / {:?}, {} orders, {} cancels, {} refused, tick {:?}", q.fills_n, q.pnl, q.bid_share, q.ask_share, q.orders, q.cancels, q.refused, q.tick);
@@ -172,7 +172,7 @@ fn ladder(coins: f64) -> Box<dyn Maker> { Box::new(Ladder { coins, most: coins *
 /// A maker bot over the three recordings: whole, a page at a time and in chunks, one answer.
 #[test]
 fn a_maker_bot_answers_the_same_however_the_events_come() {
-    for (name, ev, coins, pages) in [("made up", made_up(), 4.0, vec![1_000, 6_100, 3_600_000]), ("Lighter SOL 20 s", lighter(), 2.0, vec![40, 333, 3_600_000]), ("Hyperliquid SOL 75 s", hyperliquid(), 2.0, vec![40, 2_500, 3_600_000])] {
+    for (name, ev, coins, pages) in [("made up", made_up(), 4.0, vec![1_000, 6_100, 3_600_000]), ("20 s", twenty_seconds(), 2.0, vec![40, 333, 3_600_000]), ("75 s", seventy_five_seconds(), 2.0, vec![40, 2_500, 3_600_000])] {
         let cfg = rules(coins)[0];
         let (from, to) = (ev.first().unwrap().t(), ev.last().unwrap().t());
         let all = load(&ev, from, to);

@@ -79,7 +79,7 @@ static FILE_LOCK: Mutex<()> = Mutex::new(());
 static RUNNING: AtomicBool = AtomicBool::new(false);
 
 fn load(h: &Host) -> Book { h.read::<Book>(FILE).unwrap_or_default() }
-fn save(h: &Host, b: &Book) -> Result<(), Fail> { Ok(super::account::write_private(&h.path(FILE), &serde_json::to_vec(b)?)?) }
+fn save(h: &Host, b: &Book) -> Result<(), Fail> { Ok(crate::ctx::write_private(&h.path(FILE), &serde_json::to_vec(b)?)?) }
 fn change(h: &Host, f: impl FnOnce(&mut Book)) -> Result<(), Fail> {
     let _one = FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut b = load(h);

@@ -1,4 +1,4 @@
-//! True fill worked out twice: random orders on two real recordings and a made-up one, against a book kept here that
+//! True fill worked out twice: random orders on three made-up recordings, against a book kept here that
 //! shares no code with the crate. An order is never filled better than the book of the moment it arrived at, never with
 //! more coins than were there, the delay is counted in full, and what happens later changes nothing. It is dearer than
 //! that book only by the coins public trades had just taken from it, and the levels a trade at a worse price shows gone.
@@ -53,13 +53,13 @@ fn after(levels: &[(f64, f64)], side: i8, through: Option<f64>, mut gone: f64) -
 fn recordings() -> Vec<(&'static str, Vec<Event>, i64)> {
     use std::io::{BufRead, BufReader};
     let file = |n: &str| Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(n);
-    let lighter = decode(&std::fs::read(file("sol_lighter_20s.tape")).unwrap(), 0).unwrap();
+    let twenty = decode(&std::fs::read(file("made_up_20s.tape")).unwrap(), 0).unwrap();
     let mut hl = Vec::new();
-    for l in BufReader::new(flate2::read::GzDecoder::new(std::fs::File::open(file("hl_sol_75s.jsonl.gz")).unwrap())).lines() {
+    for l in BufReader::new(flate2::read::GzDecoder::new(std::fs::File::open(file("made_up_75s.jsonl.gz")).unwrap())).lines() {
         let (_, v, m): (i64, String, serde_json::Value) = serde_json::from_str(&l.unwrap()).unwrap();
         if v == "H" { hl.extend(venue::hyperliquid(&m, "SOL")); }
     }
-    vec![("Lighter, 20 s", lighter, 1_000), ("Hyperliquid, 75 s", venue::tape(hl), 30_000), ("made up, 12 min", made_up(), 1_000)]
+    vec![("20 s", twenty, 1_000), ("75 s of whole books", venue::tape(hl), 30_000), ("made up, 12 min", made_up(), 1_000)]
 }
 
 #[test]
@@ -75,14 +75,14 @@ fn no_order_does_better_than_the_recorded_book() {
 
         let mut r = Rng(7);
         let (mut filled, mut same, mut dearer, mut thin, mut refused) = (0, 0, 0, 0, 0);
-        let orders = match name { "Lighter, 20 s" => 400, "Hyperliquid, 75 s" => 1_500, _ => 100 };
+        let orders = match name { "20 s" => 400, "75 s of whole books" => 1_500, _ => 100 };
         for _ in 0..orders {
             let t = t0 + r.below((t1 - t0) as u64 + 1) as i64;
             let side = if r.below(2) == 0 { 1i8 } else { -1 };
             let delay = [0u64, 50, 300, 1_500][r.below(4) as usize];
             let there: f64 = at(t).against(side).iter().map(|x| x.1).sum();
             let coins = [0.01, 1.0, 25.0, there * 0.2, there * 0.9, there * 1.5][r.below(6) as usize];
-            let cfg = |delay_ms: u64| Cfg { delay_ms, taker_fee: 0.0, gap_ms: gap };
+            let cfg = |delay_ms: u64| Cfg { gap_ms: gap, ..Cfg::new(delay_ms, 0.0) };
             let f = match market(&ev, t, side, coins, &cfg(delay)) { Ok(f) => f, Err(FillError::BadOrder) if coins <= 0.0 => continue, Err(_) => { refused += 1; continue; } };
             filled += 1;
             let arrives = t + delay as i64;

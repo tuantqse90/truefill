@@ -5,6 +5,7 @@ import { money, pct, tone } from '../../fmt';
 import { A } from '../../router';
 import { rpc, RpcError, useRpc } from '../../rpc';
 import { B2, Coin, Confirm, Grow, Icon, Named, Note } from '../../ui';
+import { BRING } from '../bring';
 import { BotRow, makerOnly, marketName, sameMarket, Spark, troubleLine } from './parts';
 
 type PaperBot = { id: string; file: string; state: string };
@@ -119,6 +120,7 @@ export default function Bots() {
         ) : null}
         <Grow />
         {all.filter((b) => b.last).length > 1 ? <B2 to="compare" icon="copy" h={42} style={{ borderRadius: 10 }}>Compare</B2> : null}
+        {BRING ? <B2 to="bring" icon="file" h={42} style={{ borderRadius: 10 }} title="A list of trades from backtesting.py, Freqtrade, vectorbt or a CSV, priced on the real order book">Bring trades</B2> : null}
         <B2 kind="main" to="bots/new" icon="plus" h={42} style={{ borderRadius: 10 }}>New bot</B2>
       </div>
       {fail ? <div role="alert" style={{ flex: 'none', margin: '0 0 8px', padding: '10px 14px', borderRadius: 10, background: 'var(--dn)', color: 'var(--inkon)', fontSize: 13, fontWeight: 600 }}>{fail}</div> : null}

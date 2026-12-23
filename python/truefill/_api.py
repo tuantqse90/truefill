@@ -202,6 +202,25 @@ class FollowTheFlow(Maker):
 '''
 
 
+_PORTED = '''\
+from truefill import Bot, Param, cross_down, cross_up, sma
+
+
+class SmaCross(Bot):
+    """The quick start of backtesting.py: long when the short average crosses above, short when it crosses below."""
+
+    n1 = Param(10, 5, 60)
+    n2 = Param(20, 10, 200)
+
+    def on_bar(self, bar):
+        fast, slow = sma(self.n1), sma(self.n2)
+        if cross_up(fast, slow):
+            self.buy()
+        elif cross_down(fast, slow):
+            self.sell()
+'''
+
+
 def _guide(refused: list[str], blind: list[str]) -> list[dict]:
     """The pages a person reads first. A block is a paragraph `p`, a list `list`, or code (`run` marks a whole bot)."""
     from . import Bot, Maker
@@ -230,9 +249,11 @@ def _guide(refused: list[str], blind: list[str]) -> list[dict]:
             {"p": "A value can be given by its name: `bollinger(bars=20, width=2.5)`. Pass a series first to compute an indicator on it instead of the price: `ema(rsi(14), 5)`."},
             {"p": "Before an indicator has the bars it needs its value is not a number and its `.direction` is 0, so `x.direction.last == 1` is simply False there. A long setting needs more than the 300 bars a test starts after: `ichimoku(9, 120, 240)` has no cloud until bar 360."},
             {"p": "A day is the UTC day and a week starts on Monday, for every indicator that says day or week (`prev_day`, `prev_week`, the pivots, `opening_range`). Their levels are made from the day before, hold from the first bar of the day to its last, and are the same on every timeframe. They are not a number during the first day (or week) of the data."},
+            {"p": "`opening_range` counts candles: on 1h its 4 hours are the first 4 candles of the day. Where candles are missing it takes longer than 4 hours."},
+            {"p": "`atr(14)` is the plain average of the last 14 ranges, as in MetaTrader 5. `natr`, `keltner` and `starc` use Wilder's average, which is `atr(14, \"smoothed\")`; `keltner` always takes it over 10 bars. On the app's sample market the two averages are 10 % apart on average, and on single bars up to 80 %, so `natr(14)` is not `atr(14)` divided by the close."},
             {"p": "`price(\"close\")` is the market's own column as a series (also \"open\", \"high\", \"low\", \"volume\"). `bar.close` is the one number of the bar that has just closed."},
             {"p": "`series[-k]` reaches back as far as there are bars. `series.tolist()` gives the closed bars as plain numbers for Python's own `min`, `max` and `sum`: `min(bollinger_width(20, 2).tolist()[-120:])` is the narrowest of the last 120 bars. A band's `.size` is its `.high` minus its `.low`; MACD's `.hist` is its `.macd` minus its `.signal`."},
-            {"p": "Until an indicator has enough bars its value is not a number, and a comparison with it (`>`, `<`) is False. The ranges in the reference are what the app's sliders offer: a bot may pass a value outside them."},
+            {"p": "Until an indicator has enough bars its value is not a number, and a comparison with it (`>`, `<`) is False. The exponential averages (`ema` and what is made of them) have a number from the first bar, as in MetaTrader 5: they start at the first close and take a while to forget it. `ema(480)` at bar 300 is still 29 % that close. The ranges in the reference are what the app's sliders offer: a bot may pass a value outside them."},
         ]},
         {"id": "orders", "title": "Orders and the account", "blocks": [
             {"code": _ORDERS},
@@ -240,8 +261,11 @@ def _guide(refused: list[str], blind: list[str]) -> list[dict]:
                 "Every order is a market order at the next open. There are no limit orders. An order with no `stop` has no stop, and one with no `take` has no take profit.",
                 "A plain number as the size is USD: `self.buy(0.5)` buys half a dollar. A share is `\"50%\"` or a part of the cash, and a share kept in a `Param(\"50%\")` reads as 0.5, so size with it as `self.buy(self.cash * self.share)`.",
                 "Several orders placed on one bar all fill at the next open, in the order they were called: `self.close(\"Out\")` then `self.buy()` while long closes the long and opens a new one; `self.buy()` then `self.sell()` opens a long and turns it short at the same price, for two fees.",
-                "`stop` and `take` are distances from the entry price, as a share: `\"2%\"`, `\"1.5%\"` or 0.02. The test closes the position when price reaches one. A bar that reaches both is closed at the stop.",
+                "`stop` and `take` are distances from the entry price, as a share: `\"2%\"`, `\"1.5%\"` or 0.02. The test closes the position when price reaches one. A bar that reaches both is closed at the stop. A bar that opens beyond the stop closes it at that open, which is worse; one that opens beyond the take still closes it at the take's own price, never better.",
                 "An order placed at one bar is filled before `on_bar` runs for the next, so `self.position` already shows it there. Closing a position ends its stop and take.",
+                "A position still open on the last candle of a test is closed at that candle's close, and pays the fee for it.",
+                "A loss that reaches the whole balance ends the account: the trade is `Liquidated`, and nothing opens after it. An order whose two fees, in and out, the balance can not pay is not opened. So no account ends below zero.",
+                "The Sharpe ratio is the mean of the account's daily changes over their deviation, times the square root of 365. A day is 24 hours by the clock, counted from the first bar of the test, on every timeframe; a day without candles counts as a day the account did not move.",
                 "A stop or a take reached inside a bar has closed the position before `on_bar` runs for that bar: `self.position` is 0 there and the bot may order again. A stop can be reached on the very bar whose open filled the order.",
                 "`self.cash` is the balance, `self.equity` adds what the open position has made or lost, `self.entry` is the entry price. `self.bars_held` is how long it has been held: 1 on the bar whose open filled the order, and 1 again on the bar that filled a turn to the other side.",
                 "`self.funding` is the funding of each bar as a share (0.0001 is 0.01 %): every charge the venue made during the bar, added up, so a 4h bar on a venue that charges hourly holds four. Above zero, longs pay it and shorts receive it; below zero, longs are paid. The indicators count it in percent: `funding_paid(24)` is the sum of what a long paid over the last 24 hours, `funding_yearly(24)` the same rate held for a year. A value an indicator calls hours is hours on every timeframe.",
@@ -280,10 +304,23 @@ def _guide(refused: list[str], blind: list[str]) -> list[dict]:
             ]},
             {"code": _FLOW, "maker": True},
         ]},
+        {"id": "port", "title": "A bot from another tester", "blocks": [
+            {"p": "A bot written for backtesting.py, Freqtrade, Pine or MQL5 has to be written again as a class with `on_bar`. An assistant can do it from this page and your file. Then test both on the same candles and compare the two lists of trades: Export report writes ours, one line a trade."},
+            {"code": _PORTED, "run": True},
+            {"list": [
+                "Sizes: a plain number is dollars here. `buy(size=0.5)` of backtesting.py is half the balance: `self.buy(\"50%\")`. A size in coins (`qty` in Pine, a whole number in backtesting.py) is `self.buy(coins * bar.close)`.",
+                "Stops: `stop` and `take` are distances, not prices. `sl=` and `tp=` of backtesting.py, `stop=` and `limit=` of Pine's `strategy.exit` and MetaTrader's SL and TP are prices: a long's stop at `level` is `stop=(bar.close - level) / bar.close`. Freqtrade's `stoploss = -0.10` is `stop=\"10%\"`.",
+                "Indicators of one name are not always one formula. Ours follow MetaTrader 5. For the figures of Pine and TA-Lib (Freqtrade) write `atr(14, \"smoothed\")`, `adx_wilder(14)` and `macd(12, 26, 9, \"exponential\")`. `rsi`, `ema`, `sma` and `bollinger` are the same in all of them.",
+                "The bar that has just closed is `[-1]` here, `iloc[-1]` in Freqtrade, `[0]` in Pine and `[1]` in MQL5.",
+                "Names: `next` of backtesting.py is `on_bar`, its `crossover` and Pine's `ta.crossover` are `cross_up(a, b)`, `ta.crossunder` is `cross_down(a, b)`, `self.position.close()` and `strategy.close` are `self.close()`. A row with `enter_long` in Freqtrade is a `self.buy()`, one with `exit_long` a `self.close()`.",
+                "A trailing stop is kept by hand and looked at once a bar: remember the best close on `self`, and call `self.close(\"Trail\")` when the close has fallen far enough from it.",
+                "These have no counterpart: limit orders, adding to a position, several markets in one bot, an order inside a bar. A bot that lives on one of them gives another result here, not the same one.",
+            ]},
+        ]},
         {"id": "limits", "title": "What a bot can not do", "blocks": [
             {"list": [
                 "It can not read a bar that has not closed. These indicators redraw old bars or read ahead, so a bot is refused them: " + ", ".join(f"`{n}`" for n in refused) + ".",
-                "These give a bot a direction but no figure: " + ", ".join(f"`{n}`" for n in blind) + ".",
+                "These are drawings for the chart and give a bot neither a figure nor a direction: " + ", ".join(f"`{n}`" for n in blind) + ".",
                 "It can not add to a position: an order on the side already held is ignored.",
                 "A `Param` can not take the name of something a bot does or reads: " + ", ".join(f"`{n}`" for n in taken) + "; in a maker bot, " + ", ".join(f"`{n}`" for n in taken_m) + ". The class is refused with a sentence that says so. `stop` and `take` may be Params.",
                 "Only Python's standard library and `truefill` are there to import.",
@@ -497,7 +534,7 @@ def docs() -> str:
             if not e["bot"]:
                 bits.append("Refused in a bot.")
             elif not e["figure"]:
-                bits.append("In a bot: direction only.")
+                bits.append("For the chart only: no figure in a bot.")
             bits += e["notes"]
             out.append(f"- `{e['sig']}`: " + " ".join(bits))
         out.append("")

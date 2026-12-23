@@ -1,9 +1,9 @@
 //! Every trade of a candle test, priced again on the recording.
 //!
 //! * The entry is a taker order decided at `t_in` (the open of the entry bar).
-//! * A `Stop` exit: from the entry's fill on, the first moment the recording shows the stop level reached (a
-//!   public trade at or beyond it, or the touch the exit would sell into or buy from at or beyond it), then a
-//!   taker order decided at that moment. The stop level is the trade's `out`.
+//! * A `Stop` exit: from the entry's fill to the end of the exit's bar, the first public trade at or beyond the stop
+//!   level, then a taker order decided at that moment. The stop level is the trade's `out`. Lighter and Hyperliquid go by their mark price, which
+//!   a recording does not have. Kuru has no stop orders: this is the sale the bot sends itself.
 //! * A `Take` exit: a limit order resting at the take price (`out`) from the entry's fill on. The venue keeps
 //!   its place in the queue: it fills when trades reach it through what was ahead of it, when a trade prints
 //!   through its price, or when the book shows the other side at or through it. At its price or better.
@@ -23,11 +23,66 @@
 //! (`tests/paged.rs`).
 
 use crate::replay::Tape;
-use crate::{sim, take_on, Amount, Cfg, Fill, FillError, DUST, LEAD_MS};
+use crate::{sim, take_after, Amount, Cfg, Fill, FillError, Limit, DUST, LEAD_MS};
+use std::collections::HashMap;
 use std::ops::Deref;
 use serde::Serialize;
 use truefill_core::engine::Trade;
 use truefill_core::tape::{Book, Event};
+
+/// An order a trade was a part of, as the venue got it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Order {
+    /// Its whole size in coins. More than the trade's when it opened or closed other trades of the list too.
+    pub coins: f64,
+    /// Coins another order of the list took from the same side of the book just before it, at the same moment.
+    pub ahead: f64,
+}
+
+impl Order {
+    fn alone(q: f64) -> Order { Order { coins: q, ahead: 0.0 } }
+}
+
+/// The entry and the exit order of every trade of a list. Given one trade at a time, a check does not see that the book was used
+/// already, so every way to check a list takes them from here.
+///
+/// * Trades that open at one moment, on one side and at one price are one order, and so are trades that close together: a list
+///   names a position that was closed in parts once for each part. All of them get the average price of the whole.
+/// * A trade that closes at the moment another opens the other way takes from the side of the book the new one needs. The close
+///   goes first, the open gets what is left. It is seen by the time and the side, whatever word the exit has.
+///
+/// A neighbour outside the recording or in a hole of it counts though it has no price itself: its order was sent. One whose entry
+/// the book did not make had no position to close, and takes nothing ([`not_made`]).
+pub fn orders(trades: &[Trade]) -> Vec<[Order; 2]> {
+    let entry = |t: &Trade| (t.t_in, t.side.signum(), t.inp.to_bits());
+    let (mut open, mut close, mut turned) = (HashMap::new(), HashMap::new(), HashMap::<(i64, i8), f64>::new());
+    for t in trades.iter().filter(|t| t.q > 0.0 && t.q.is_finite()) {
+        *open.entry(entry(t)).or_insert(0.0) += t.q;
+        *close.entry(exit(t)).or_insert(0.0) += t.q;
+        if kind(t).is_empty() { *turned.entry((t.t_out, t.side.signum())).or_insert(0.0) += t.q; }
+    }
+    trades.iter().map(|t| [
+        Order { coins: open.get(&entry(t)).copied().unwrap_or(t.q), ahead: turned.get(&(t.t_in, -t.side.signum())).copied().unwrap_or(0.0) },
+        Order::alone(close.get(&exit(t)).copied().unwrap_or(t.q)),
+    ]).collect()
+}
+
+// an order at the market has no word here: two reasons can be one order. The end of a test is a bar later than its time says
+fn kind(t: &Trade) -> String { match t.why.as_str() { w @ ("Stop" | "Liquidated" | "Take" | "End") => w.to_string(), _ => String::new() } }
+fn exit(t: &Trade) -> (i64, i8, u64, String) { (t.t_out, t.side.signum(), t.out.to_bits(), kind(t)) }
+
+/// The orders of the trades after trade `i` of a list, once its entry was refused for `why`: it had no position, so its close
+/// takes nothing from an open the other way at that moment. A refusal outside the recording or in a hole of it changes nothing:
+/// the order was sent all the same. Every way to check a list calls this after each trade it could not open, in the list's
+/// order, and so must a caller of [`crate::check_one`]. (Parts of a position that leave together stay one order of all their
+/// coins: a part priced before the one refused is priced already.)
+pub fn not_made(own: &mut [[Order; 2]], trades: &[Trade], i: usize, why: FillError) {
+    let Some(t) = trades.get(i) else { return };
+    if matches!(why, FillError::Outside | FillError::Gap) || !kind(t).is_empty() || !(t.q > 0.0) || !t.q.is_finite() { return; }
+    for (u, o) in trades.iter().zip(own.iter_mut()) {
+        if u.t_in == t.t_out && u.side.signum() == -t.side.signum() { o[0].ahead = if o[0].ahead - t.q > DUST { o[0].ahead - t.q } else { 0.0 }; }
+    }
+}
 
 /// One trade of a candle test, priced again.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -49,6 +104,31 @@ pub struct Row {
     pub exit: f64,
     pub t_entry: i64,
     pub t_exit: i64,
+    /// Orders sent to close it, and when the first was decided: more than one only under a price limit
+    /// ([`Cfg::limit`]), where an exit is tried until it is sold.
+    pub tries: u32,
+    pub asked: i64,
+}
+
+/// The candles of the test: open times and closes, and the length of a bar. Under a price limit an order is counted
+/// from the close of the last bar that had closed when the bot decided, the last trade it knew.
+#[derive(Clone, Copy, Debug)]
+pub struct Bars<'a> {
+    pub t: &'a [i64],
+    pub c: &'a [f64],
+    pub step: i64,
+    /// Where the recording ends: an order under a price limit is tried until then, and nothing after it is asked for.
+    pub end: i64,
+}
+
+impl Bars<'_> {
+    /// The close of the last bar closed at or before `at`.
+    pub fn before(&self, at: i64) -> Option<f64> {
+        let k = self.t.partition_point(|x| x.saturating_add(self.step) <= at).min(self.c.len());
+        k.checked_sub(1).map(|k| self.c[k]).filter(|x| x.is_finite() && *x > 0.0)
+    }
+    /// The open of the first bar after `at`.
+    fn next(&self, at: i64) -> Option<i64> { self.t.get(self.t.partition_point(|x| *x <= at)).copied() }
 }
 
 /// A trade that could not be priced.
@@ -211,11 +291,14 @@ impl Check {
     }
 }
 
-pub(crate) fn run(tape: &Tape, trades: &[Trade], bars_step_ms: i64, cfg: &Cfg) -> Check {
+pub(crate) fn run(tape: &Tape, trades: &[Trade], bars_step_ms: i64, cfg: &Cfg, bars: Option<&Bars>) -> Check {
     let mut out = blank();
     (out.from, out.to) = (tape.from().unwrap_or(0), tape.to().unwrap_or(0));
+    let mut own = orders(trades);
     for (i, tr) in trades.iter().enumerate() {
-        out.add(i, tr, price(&mut Roll::Whole(tape), i, tr, bars_step_ms, cfg));
+        let r = price(&mut Roll::Whole(tape), i, tr, own[i], bars_step_ms, cfg, bars);
+        if let Err(("entry", why)) = r { not_made(&mut own, trades, i, why); }
+        out.add(i, tr, r);
     }
     out.done()
 }
@@ -228,12 +311,20 @@ pub(crate) fn reach(tr: &Trade, bars_step_ms: i64, cfg: &Cfg) -> i64 {
 
 /// The same check with the recording read a stretch at a time. Each trade is priced as if the recording were
 /// `load(t_in - pad, reach)`: nothing after its reach is asked for.
-pub(crate) fn run_paged(load: &mut Load, trades: &[Trade], bars_step_ms: i64, cfg: &Cfg, page_ms: i64) -> Check {
+pub(crate) fn run_paged(load: &mut Load, trades: &[Trade], mut own: Vec<[Order; 2]>, bars_step_ms: i64, cfg: &Cfg, page_ms: i64, bars: Option<&Bars>) -> Check {
     let mut out = blank();
     let mut span = (i64::MAX, i64::MIN);
     for (i, tr) in trades.iter().enumerate() {
-        let mut roll = Roll::paged(&mut *load, reach(tr, bars_step_ms, cfg), page_ms, cfg);
-        let r = price(&mut roll, i, tr, bars_step_ms, cfg);
+        let o = own[i];
+        // an exit under a price limit is tried until it is sold: as far as the recording goes. Never further: a reader answers
+        // for any time, with nothing, and a walk to the end of time does not end
+        // A take is left alone by the limit (the Kuru study's rule): it rests as far as without one, so it gets the same price
+        // or none, never a fill days after its bar.
+        let tried = cfg.limit.is_some() && tr.why != "Take";
+        let hi = reach(tr, bars_step_ms, cfg).max(match (tried, bars) { (true, Some(b)) => b.end, _ => i64::MIN });
+        let mut roll = Roll::paged(&mut *load, hi, page_ms, cfg);
+        let r = price(&mut roll, i, tr, o, bars_step_ms, cfg, bars);
+        if let Err(("entry", why)) = r { not_made(&mut own, trades, i, why); }
         let s = roll.span();
         if s != (0, 0) { span = (span.0.min(s.0), span.1.max(s.1)); }
         out.add(i, tr, r);
@@ -242,46 +333,91 @@ pub(crate) fn run_paged(load: &mut Load, trades: &[Trade], bars_step_ms: i64, cf
     out.done()
 }
 
-/// A taker order that must fill whole.
-fn whole(roll: &mut Roll, t: i64, side: i8, coins: f64, cfg: &Cfg) -> Result<Fill, FillError> {
+/// A taker order that must fill whole. `reference` is the candle test's own price for it, what a price limit
+/// ([`Cfg::limit`], off unless set) is counted from.
+fn whole(roll: &mut Roll, t: i64, side: i8, o: Order, reference: f64, cfg: &Cfg) -> Result<Fill, FillError> {
     let (tape, end) = roll.near(t, t.saturating_add(cfg.delay()));
-    let r = take_on(&tape, t, side, Amount::Coins(coins), cfg).map(|x| x.0);
+    let r = take_after(&tape, t, side, Amount::Coins(o.coins), o.ahead, cfg, Some(reference)).map(|x| x.0);
     let f = seen_whole(roll, r, tape.from().is_some_and(|f| f <= t), end)?;
     if f.left > DUST { return Err(FillError::Thin); }
     Ok(f)
 }
 
-fn price(roll: &mut Roll, i: usize, tr: &Trade, bars_step_ms: i64, cfg: &Cfg) -> Result<Row, (&'static str, FillError)> {
+/// An exit, sold whole. Under a price limit it is tried until it is, the rule of the Kuru study (docs/proof-2026-12.md):
+/// at once, once more when the refusal is known (one delay later), then with twice the limit; then the same three at
+/// the open of every next bar, from that bar's reference, while there are bars. What is still not sold when the
+/// recording ends is [`FillError::Limit`]. Without a limit: one order, as always. The fill, the orders sent, when the
+/// first was decided.
+fn sell(roll: &mut Roll, at: i64, side: i8, o: Order, reference: f64, bars: Option<&Bars>, cfg: &Cfg) -> Result<(Fill, u32, i64), FillError> {
+    let Some(lim) = cfg.limit else { return whole(roll, at, side, o, reference, cfg).map(|f| (f, 1, at)) };
+    let wider = Cfg { limit: Some(Limit { share: lim.share * 2.0, ..lim }), ..*cfg };
+    let (mut t, mut r, mut tries) = (at, reference, 0u32);
+    loop {
+        for (k, c) in [(0i64, cfg), (1, cfg), (2, &wider)] {
+            tries += 1;
+            match whole(roll, t.saturating_add(k * cfg.delay()), side, o, r, c) {
+                Ok(f) => return Ok((f, tries, at)),
+                Err(FillError::Limit) => {}
+                // past the recording's end after a refusal: still not sold when it ends
+                Err(FillError::Outside) if tries > 1 => return Err(FillError::Limit),
+                Err(e) => return Err(e),
+            }
+        }
+        let Some(next) = bars.and_then(|b| b.next(t)) else { return Err(FillError::Limit) };
+        r = bars.and_then(|b| b.before(next)).unwrap_or(r);
+        t = next;
+    }
+}
+
+/// The book is walked for the orders the trade was a part of ([`orders`]). It gets their prices, and its costs on its own size.
+fn price(roll: &mut Roll, i: usize, tr: &Trade, [mut first, last]: [Order; 2], bars_step_ms: i64, cfg: &Cfg, bars: Option<&Bars>) -> Result<Row, (&'static str, FillError)> {
     let s = tr.side.signum();
     let (sf, q) = (s as f64, tr.q);
     if s == 0 || !(q > 0.0) || !q.is_finite() || !tr.inp.is_finite() || !tr.out.is_finite() { return Err(("entry", FillError::BadOrder)); }
 
-    let e = whole(roll, tr.t_in, s, q, cfg).map_err(|x| ("entry", x))?;
+    // under a price limit, from the last trade the bot knew (with no candles given, the candle test's own price)
+    let known = |at: i64, or: f64| bars.and_then(|b| b.before(at)).unwrap_or(or);
+    let r_in = known(tr.t_in, tr.inp);
+    // The close of a turn goes first. One the book cannot fill whole is not made: the position stays as it was, and this open is
+    // not made either, nor does it take anything. A close its price limit refused took nothing, and the open gets the whole book.
+    if first.ahead > 0.0 {
+        match whole(roll, tr.t_in, s, Order::alone(first.ahead), r_in, cfg) {
+            Err(FillError::Thin | FillError::NoBook) => return Err(("entry", FillError::Turn)),
+            Err(FillError::Limit) => first.ahead = 0.0,
+            _ => {}
+        }
+    }
+    let e = whole(roll, tr.t_in, s, first, r_in, cfg).map_err(|x| ("entry", x))?;
     // Entry: the delay is the mid's move while the order travelled, the rest is spread and depth.
     let mut delay = -sf * q * (e.mid_at - e.mid_before);
     let mut book = -sf * q * (e.avg - tr.inp) - delay;
     let mut stop = 0.0;
+    // the end of the exit's bar, and a moment so near to it that a quiet market is no reason to say the recording ended
+    let step = bars_step_ms.max(0);
+    let closes = tr.t_out.saturating_add(step);
+    let over = closes.saturating_sub((step / 20).min(cfg.gap_ms.max(0)));
+    let held = if cfg.exit_bar { e.t_fill.max(tr.t_out) } else { e.t_fill };
 
-    let (exit, t_exit) = match tr.why.as_str() {
-        // a liquidation is the venue's stop: it sells when the price is reached
+    let (exit, t_exit, tries, asked) = match tr.why.as_str() {
+        // a liquidation is the venue's stop: it sells when the price is reached; a stop is counted from its own level
         "Stop" | "Liquidated" => {
-            let at = trigger(roll, e.t_fill, s, tr.out, cfg.gap_ms).map_err(|x| ("exit", x))?;
-            let x = whole(roll, at, -s, q, cfg).map_err(|x| ("exit", x))?;
+            let at = trigger(roll, held, s, tr.out, (over, closes), cfg.gap_ms).map_err(|x| ("exit", x))?;
+            let (x, n, asked) = sell(roll, at, -s, last, tr.stop.filter(|_| tr.why == "Stop").unwrap_or(tr.out), bars, cfg).map_err(|x| ("exit", x))?;
             stop = sf * q * (x.avg - tr.out);
-            (x.avg, x.t_fill)
+            (x.avg, x.t_fill, n, asked)
         }
         "Take" => {
-            let (px, at) = rest(roll, e.t_fill, -s, tr.out, q, cfg).map_err(|x| ("exit", x))?;
+            let (px, at) = rest(roll, held, -s, tr.out, last.coins, cfg).map_err(|x| ("exit", x))?;
             book += sf * q * (px - tr.out);
-            (px, at)
+            (px, at, 1, held)
         }
         why => {
             let at = if why == "End" { tr.t_out.saturating_add(bars_step_ms.max(0)) } else { tr.t_out };
-            let x = whole(roll, at, -s, q, cfg).map_err(|x| ("exit", x))?;
+            let (x, n, asked) = sell(roll, at, -s, last, known(at, tr.out), bars, cfg).map_err(|x| ("exit", x))?;
             let d = sf * q * (x.mid_at - x.mid_before);
             delay += d;
             book += sf * q * (x.avg - tr.out) - d;
-            (x.avg, x.t_fill)
+            (x.avg, x.t_fill, n, asked)
         }
     };
 
@@ -289,7 +425,7 @@ fn price(roll: &mut Roll, i: usize, tr: &Trade, bars_step_ms: i64, cfg: &Cfg) ->
     let fee = cfg.taker_fee * q * (e.avg + exit);
     book -= fee - tr.fee;
     let true_net = sf * q * (exit - e.avg) - fee - tr.fund;
-    Ok(Row { i, t_in: tr.t_in, side: s, why: tr.why.clone(), candles: tr.net, true_net, delay, stop, book, entry: e.avg, exit, t_entry: e.t_fill, t_exit })
+    Ok(Row { i, t_in: tr.t_in, side: s, why: tr.why.clone(), candles: tr.net, true_net, delay, stop, book, entry: e.avg, exit, t_entry: e.t_fill, t_exit, tries, asked })
 }
 
 /// What a walk forward has seen of the recording's clock: the last event, and the holes it passed.
@@ -318,37 +454,52 @@ impl Seen {
         if self.holes.iter().any(|(p, q)| t > *p && t < *q) { return Err(FillError::Gap); }
         Ok(())
     }
+
+    /// Whether the walk can say that nothing happened up to `over`: it was seen to then, and without a hole.
+    fn all(&self, over: i64) -> Result<(), FillError> {
+        if self.last.is_none_or(|l| l < over) { return Err(FillError::Outside); }
+        if !self.holes.is_empty() { return Err(FillError::Gap); }
+        Ok(())
+    }
 }
 
-/// The first moment from `t0` on at which the recording shows `level` reached against a position on `side`
-/// (1 long: the price falls to it, -1 short: the price rises to it).
-fn trigger(roll: &mut Roll, t0: i64, side: i8, level: f64, gap_ms: i64) -> Result<i64, FillError> {
+/// The first public trade from `t0` on at or beyond `level`, the stop of a position on `side` (1 long: the price falls to it,
+/// -1 short: the price rises to it), before `closes`, the end of the bar the candle test was stopped in. A trade after it is
+/// another bar's. When the recording was seen to `over`, just before that end, it can say that nobody traded there.
+///
+/// Not the first quote there: a candle is made of trades, and the book gets to a level before anybody trades at it, sometimes
+/// minutes before. A stop sent then was filled at its own level, which no venue gives (22 Dec 2026: on Kuru's MON 26 bps a stop).
+fn trigger(roll: &mut Roll, t0: i64, side: i8, level: f64, (over, closes): (i64, i64), gap_ms: i64) -> Result<i64, FillError> {
     let beyond = |p: f64| if side > 0 { p <= level } else { p >= level };
+    let traded = |e: &Event| matches!(e, Event::Trade { price, .. } if beyond(*price));
     // The touch the exit order would meet: the best bid for a long's sell, the best ask for a short's buy.
     let touched = |b: &Book| !b.is_empty() && !b.crossed() && crate::touch(b, -side).is_some_and(beyond);
     let (mut tape, mut end) = roll.from(t0);
     let mut i = tape.upto(t0);
+    // a trade of the very moment the position was there counts
+    if t0 < closes && (0..i).rev().take_while(|&k| tape.at[k] == t0).any(|k| traded(&tape.ev[k])) { return Ok(t0); }
     let mut book = tape.book(i);
-    if touched(&book) { return Ok(t0); }
     let mut seen = Seen::new(i.checked_sub(1).map(|n| tape.at[n]), gap_ms);
     let mut after_hole = false;
     loop {
         while i < tape.ev.len() {
             let e = &tape.ev[i];
+            if tape.at[i] >= closes {
+                // a silence across the end of the bar may be a hole in it; one that begins after `over` is not
+                if seen.last.is_none_or(|l| l < over) { seen.moment(tape.at[i]); }
+                return seen.all(over).and(Err(FillError::Untouched));
+            }
             if seen.last != Some(tape.at[i]) { after_hole = seen.moment(tape.at[i]); }
             book.apply(e);
-            // The book is judged once a moment's events are all in: half a message can look crossed. (A stretch
-            // ends between two moments, never inside one.)
+            // Right after a hole the level was reached somewhere inside it, by a trade nobody recorded: when and at what
+            // price is not known. The book is judged once a moment's events are all in: half a message can look crossed.
+            // (A stretch ends between two moments, never inside one.)
             let moment_done = i + 1 == tape.ev.len() || tape.at[i + 1] > tape.at[i];
-            let hit = matches!(e, Event::Trade { price, .. } if beyond(*price)) || (moment_done && touched(&book));
-            if hit {
-                // Right after a hole the level was reached somewhere inside it: when and at what price is not known.
-                if after_hole { return Err(FillError::Gap); }
-                return Ok(tape.at[i]);
-            }
+            if after_hole && (traded(e) || (moment_done && touched(&book))) { return Err(FillError::Gap); }
+            if traded(e) { return Ok(tape.at[i]); }
             i += 1;
         }
-        let Some((next, to)) = roll.next(end) else { return Err(FillError::Outside) };
+        let Some((next, to)) = roll.next(end) else { return seen.all(over).and(Err(FillError::Untouched)) };
         i = next.upto(end);
         (tape, end) = (next, to);
     }
@@ -362,7 +513,7 @@ fn rest(roll: &mut Roll, t0: i64, side: i8, price: f64, coins: f64, cfg: &Cfg) -
     let n0 = seen_whole(roll, tape.fresh(t0, cfg.gap_ms), tape.from().is_some_and(|f| f <= t0), end)?;
     let first = tape.first.ok_or(FillError::Outside)?;
     let ns = tape.upto(t0.saturating_sub(LEAD_MS)).max(first + 1).min(n0);
-    let mut exch = sim::Sim::new(cfg.delay_ms);
+    let mut exch = sim::Sim::new(cfg.delay_ms, cfg.book_first);
     exch.seed(tape.at[ns - 1], &tape.book(ns));
     exch.feed(&tape.ev[ns..n0], &tape.at[ns..n0]);
     exch.rest(t0, side, price, coins).map_err(|_| FillError::BadOrder)?;

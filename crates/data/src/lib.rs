@@ -168,6 +168,15 @@ pub fn book_days(venue: &str, symbol: &str, from: i64, to: i64) -> Result<Vec<Bo
     }
 }
 
+/// The days of `[from, to]` a venue also gives as a lighter file (OKX: the book once a second), to price a long list of
+/// trades on. [`book_day`] reads them like the others. None for the other venues.
+pub fn light_days(venue: &str, symbol: &str, from: i64, to: i64) -> Result<Vec<BookDay>, Error> {
+    match venue {
+        "okx" => Okx::new().light_days(symbol, from, to),
+        _ => Ok(Vec::new()),
+    }
+}
+
 /// Reads one of those days into a recording's events, oldest first.
 pub fn book_day(
     venue: &str,

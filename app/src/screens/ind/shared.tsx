@@ -27,6 +27,10 @@ export type CrossAlert = { market: Market; id: string; label: string; level: num
 /** One computed indicator (`ind.run`, or one item of `ind.many`). */
 export type Answer = { id: string; name: string; label: string; code: string; p: Record<string, number | string>; own: boolean; range: [number, number] | null; levels: number[]; mid: number | null; unit: string;
   future: number; from: number; n: number; plots: any[]; value: (number | null)[]; vote: number[] | null; cross: Cross | null; hidden?: boolean; error?: { code: string; message: string } };
+/** Eleven indicators draw figures of Binance or of a second venue (open interest, who is long, takers, funding gaps).
+ *  The app does not download those yet, so on a market without them this is what is said. */
+export const noFigures = (x: Info, a: Answer) => !!x.source && (a.value.every((q) => q === null) || a.plots.some((e) => e.k === 'c' && typeof e.cb === 'string' && /^l*$/.test(e.cb)));
+export const NOT_YET = 'Truefill has no figures for it yet.';
 export type BarsAnswer = { n: number; from: number; total: number; step: number; t: number[]; o: number[]; h: number[]; l: number[]; c: number[]; v: number[] };
 
 /** The walls, in the order of their tabs. */

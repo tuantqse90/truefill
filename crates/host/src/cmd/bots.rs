@@ -572,6 +572,20 @@ fn starters(h: &Arc<Host>, a: &Value) -> Res {
 /// The `n`th thing Python put between quotes in a message.
 fn quoted(s: &str, n: usize) -> &str { s.split('\'').nth(1 + 2 * n).unwrap_or("") }
 
+/// Other testers a bot may have been written for, by the module it imports.
+const TESTERS: [(&str, &str); 9] = [("backtesting", "backtesting.py"), ("freqtrade", "Freqtrade"), ("vectorbt", "vectorbt"), ("vectorbtpro", "vectorbt"), ("backtrader", "Backtrader"),
+    ("nautilus_trader", "NautilusTrader"), ("hftbacktest", "hftbacktest"), ("AlgorithmImports", "QuantConnect"), ("MetaTrader5", "MetaTrader 5")];
+
+/// A module that is not there: `(short, means)`. The app runs bots in the Python it carries, so a package the person
+/// did install is not found either, and "not on this computer" would be untrue.
+fn no_module(module: &str) -> (String, String) {
+    let top = module.split('.').next().unwrap_or(module);
+    if let Some((_, name)) = TESTERS.iter().find(|(m, _)| *m == top) {
+        return (format!("This bot is written for {name}"), "Truefill runs its own kind of bot: a class with `on_bar`. To have an assistant rewrite this one, press Copy for AI in Docs and give it that page with your file.".to_string());
+    }
+    (format!("There is no module {top}"), format!("Bots run in Truefill's own Python. It has the standard library and truefill, so a package you installed yourself is not found. If {top} is a file of yours, put {top}.py beside the bot."))
+}
+
 /// Python's error with what it means: `title` (when it stopped), `short` (one line), `means` (what to know; code
 /// between backticks),
 /// `hint` (a "did you mean", only when Python's own message carries one), `here` (the line is in this file).
@@ -593,7 +607,7 @@ pub fn explain(e: &Value, file: &str, loads: bool) -> Value {
             (format!("{who} has no attribute {what}"), means)
         }
         "NameError" | "UnboundLocalError" if !q(0).is_empty() => (format!("{} is not defined", q(0)), format!("The code uses {} before anything was given that name. Check the spelling, or import it from truefill.", q(0))),
-        "ModuleNotFoundError" => (format!("There is no module {}", q(0)), format!("Python can not find a module called {} on this Mac.", q(0))),
+        "ModuleNotFoundError" => no_module(q(0)),
         "ImportError" if first.starts_with("cannot import name") => (format!("{} has no {}", bare(q(1)), q(0)), format!("Nothing called {} can be imported from {}. Check the spelling.", q(0), bare(q(1)))),
         "IndentationError" | "TabError" => (first.clone(), "The spaces at the start of this line do not line up with the lines around it.".to_string()),
         "SyntaxError" => (first.clone(), "Python can not read this line as it is written. Look for a missing bracket, quote or colon, here or on the line above.".to_string()),

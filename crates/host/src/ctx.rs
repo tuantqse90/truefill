@@ -287,13 +287,13 @@ fn what_is(rel: &str) -> String {
         "alerts.json" | "crossings.json" => "Your alerts".into(),
         "tests/index.json" => "The list of saved tests".into(),
         "bots/.meta.json" => "The notes on your bots".into(),
-        "account.json" | "account.known.json" => "Your account on this Mac".into(),
         "published.json" => "The list of your published bots".into(),
         r if r.starts_with("tests/") => "A saved test".into(),
         r if r.starts_with("paper/") => "A paper bot".into(),
         r if r.starts_with("quotes/") => "A market making run".into(),
         r if r.starts_with("optimise/") => "An optimise run".into(),
         r if r.starts_with("fills/") => "A true fill result".into(),
+        r if r.starts_with("brought/") => "A list of trades you brought".into(),
         r => r.to_string(),
     }
 }
@@ -304,6 +304,23 @@ pub fn write_atomic(p: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let tmp = p.with_extension(format!("tmp{}-{n}", std::process::id()));
     std::fs::write(&tmp, bytes)?;
     std::fs::rename(&tmp, p).inspect_err(|_| { let _ = std::fs::remove_file(&tmp); })
+}
+
+/// Write a file only its owner can read, whole or not at all.
+pub(crate) fn write_private(p: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let tmp = p.with_extension(format!("tmp{}", std::process::id()));
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    { use std::os::unix::fs::OpenOptionsExt; o.mode(0o600); }
+    let mut f = o.open(&tmp)?;
+    #[cfg(unix)]
+    { use std::os::unix::fs::PermissionsExt; f.set_permissions(std::fs::Permissions::from_mode(0o600))?; }
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    drop(f);
+    std::fs::rename(&tmp, p)
 }
 
 #[cfg(test)]

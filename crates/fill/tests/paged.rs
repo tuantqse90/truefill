@@ -1,13 +1,13 @@
 //! A recording read a stretch at a time gives the check the whole recording gives, bit for bit.
 //!
-//! Three recordings: 20 s of Lighter SOL, 75 s of Hyperliquid SOL (whole books only) and twelve made-up minutes
+//! Three made-up recordings: 20 s of every level change, 75 s of whole books only, and twelve minutes
 //! with a whole book every 30 s, two holes (one a reconnect with a new whole book, one silent) and a thin stretch.
 //! Hundreds of trades of every exit kind are priced twice: on `load(from, to)` of the trade's whole reach at once,
 //! and through `check_paged` with pages from 40 ms (a second on the long one) to an hour.
 
 mod common;
 
-use common::{hyperliquid, lighter, load, made_up};
+use common::{load, made_up, seventy_five_seconds, twenty_seconds};
 use truefill_core::engine::Trade;
 use truefill_core::tape::Event;
 use truefill_fill::{check, check_paged, reach, Cfg, FillError};
@@ -100,22 +100,22 @@ fn twelve_made_up_minutes_with_holes() {
 }
 
 #[test]
-fn twenty_seconds_of_lighter() {
-    let ev = lighter();
+fn twenty_made_up_seconds() {
+    let ev = twenty_seconds();
     let list = trades(&ev, 700, 265.0, 0.001, &[900, 4_000, 11_000]);
     for (delay, gap) in [(350u64, 5_000i64), (0, 300)] {
         let cfg = Cfg { gap_ms: gap, ..Cfg::new(delay, 0.00028) };
-        let (rows, _) = same(&format!("Lighter SOL 20 s, delay {delay} ms, hole {gap} ms"), &ev, &list, 2_000, &cfg, &[40, 333, 3_000, 3_600_000]);
+        let (rows, _) = same(&format!("20 s, delay {delay} ms, hole {gap} ms"), &ev, &list, 2_000, &cfg, &[40, 333, 3_000, 3_600_000]);
         assert!(rows > 50, "{rows}");
     }
 }
 
 #[test]
-fn seventy_five_seconds_of_hyperliquid() {
-    let ev = hyperliquid();
+fn seventy_five_made_up_seconds() {
+    let ev = seventy_five_seconds();
     let list = trades(&ev, 2_300, 30.0, 0.01, &[1_500, 9_000, 40_000]);
     let cfg = Cfg::new(100, 0.00045);
-    let (rows, _) = same("Hyperliquid SOL 75 s", &ev, &list, 5_000, &cfg, &[40, 2_500, 20_000, 3_600_000]);
+    let (rows, _) = same("75 s", &ev, &list, 5_000, &cfg, &[40, 2_500, 20_000, 3_600_000]);
     assert!(rows > 50, "{rows}");
 }
 
@@ -123,12 +123,12 @@ fn seventy_five_seconds_of_hyperliquid() {
 /// it holds ends in silence.
 #[test]
 fn a_hole_is_a_hole_whatever_the_stretch() {
-    let mut ev = lighter();
+    let mut ev = twenty_seconds();
     let from = ev[0].t();
     // seven seconds of silence in the middle
     ev.retain(|e| e.t() < from + 6_000 || e.t() > from + 13_000);
     let cfg = Cfg::new(300, 0.00028);
     let list = trades(&ev, 450, 100.0, 0.001, &[600, 9_000]);
-    let (rows, why) = same("Lighter SOL 20 s with 7 s cut out", &ev, &list, 1_000, &cfg, &[40, 500, 2_000, 3_600_000]);
+    let (rows, why) = same("20 s with 7 s cut out", &ev, &list, 1_000, &cfg, &[40, 500, 2_000, 3_600_000]);
     assert!(rows > 20 && count(&why, FillError::Gap) > 20, "{rows} priced, {why:?}");
 }

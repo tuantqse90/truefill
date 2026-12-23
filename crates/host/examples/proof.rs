@@ -20,11 +20,18 @@
 //!
 //! `real` sets true fill against orders that really happened (`docs/real-orders.md`). A Kuru order is a transaction
 //! hash: what it filled is read from its receipt, the market's book from the chain up to the block before it, and
-//! the same order is priced on that book. It needs no folder and no Python.
+//! the same order is priced on that book. It needs no folder and no Python. A Hyperliquid order is a line of
+//! `scripts/real_orders.py` (what the venue says happened) and is priced on Truefill's own recording of that coin,
+//! `<tapes>/<COIN>.tape` (`cargo run -p truefill-live --example watch -- hyperliquid AAVE 5400 tapes/AAVE.tape`).
 //!
 //! ```text
-//! cargo run --release -p truefill-host --example proof -- real --orders orders.txt --out real.json
+//! cargo run --release -p truefill-host --example proof -- real --orders orders.txt --tapes tapes --out real.json
 //! ```
+//!
+//! The lines, one an order, times in ms:
+//! `kuru,<transaction hash>`
+//! `hyperliquid,<coin>,<buy|sell>,<coins>,<average price>,<time>`
+//! `hyperliquid-limit,<coin>,<buy|sell>,<price>,<coins>,<placed>,<cancelled, or when it would have been>,<filled, or ->`
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -39,6 +46,8 @@ use truefill_host::{dispatch, Config, Host};
 const DAY_MS: i64 = 86_400_000;
 /// The bars a test reads before its first trade (`cmd/test.rs` `Setup::read`, `warm`).
 const WARM: i64 = 300;
+/// Two distances from the real price nearer than this, in bps, are the same (`docs/real-orders.md`: a tie counts for neither).
+const TIE: f64 = 1e-6;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -49,11 +58,11 @@ fn main() {
         Some("moments") => moments(&args[1..]),
         Some("real") => real(&args[1..]),
         _ => {
-            eprintln!("proof run --root <folder> --python <python> --market venue/symbol/tf --days yyyy-mm-dd..yyyy-mm-dd --sizes 1000,10000 --out <file.json> [--bots a,b] [--at-once 6]");
+            eprintln!("proof run --root <folder> --python <python> --market venue/symbol/tf --days yyyy-mm-dd..yyyy-mm-dd --sizes 1000,10000 --out <file.json> [--bots a,b] [--at-once 6] [--long-only] [--limit-bps 100 [--limit-ref mid]]");
             eprintln!("proof table <file.json>...");
             eprintln!("proof book --root <folder> --python <python> --market venue/symbol/tf --at <ms> --side 1|-1 --usd 1000");
             eprintln!("proof moments --root <folder> --python <python> --market venue/symbol/tf --days yyyy-mm-dd..yyyy-mm-dd --usd 100");
-            eprintln!("proof real --orders <file> [--blocks 2000] [--fee 0.0002] --out <file.json>");
+            eprintln!("proof real --orders <file> [--tapes <folder>] [--blocks 2000] [--fee 0.0002] --out <file.json>");
             std::process::exit(2);
         }
     }
@@ -129,6 +138,12 @@ fn run(args: &[String]) {
     let sizes: Vec<f64> = need(args, "--sizes").split(',').map(|s| s.parse().expect("a size is a number of USD")).collect();
     let only: Option<Vec<&str>> = opt(args, "--bots").map(|s| s.split(',').collect());
     let at_once: usize = opt(args, "--at-once").and_then(|s| s.parse().ok()).unwrap_or(6).max(1);
+    // the Kuru study of 0.1.5: long only (a spot market has no short), and a price limit on every order, counted from
+    // the last trade the bot knew (`trade`, the close of the bar before) or from the book's mid (`mid`)
+    let long_only = args.iter().any(|a| a == "--long-only");
+    let limit_bps: Option<f64> = opt(args, "--limit-bps").map(|s| s.parse().expect("--limit-bps is a number of bps"));
+    let limit_ref = opt(args, "--limit-ref").unwrap_or("trade");
+    assert!(limit_ref == "trade" || limit_ref == "mid", "--limit-ref is trade or mid");
 
     let h = Host::open(Config { root, python, pythonpath: None }).expect("the folder can be made");
     let mk = json!({ "venue": venue, "symbol": symbol });
@@ -158,16 +173,26 @@ fn run(args: &[String]) {
     assert!(info["first"].as_i64() == Some(from), "the candles start at {} and should start at {from}: use a folder of its own (--root)", info["first"]);
     assert!(info["gaps"].as_array().is_none_or(|g| g.is_empty()), "the candles have gaps: {}", info["gaps"]);
 
-    // 3. every starter, as New bot makes it
+    // 3. every starter, as New bot makes it; long only, with one line after its code that turns a short signal into a
+    // close, so the bot stays flat (a bot made of rules sells through `self.sell` too)
     let bots: Vec<(&str, &str, &str)> = TEMPLATES.iter().filter(|t| t.0 != "blank").filter(|t| only.as_ref().is_none_or(|o| o.contains(&t.0))).map(|t| (t.0, t.1, t.2)).collect();
-    for (id, _, _) in &bots {
+    for (id, class, _) in &bots {
         let file = h.path("bots").join(format!("{id}.py"));
         let code = TEMPLATES.iter().find(|t| t.0 == *id).unwrap().4;
+        let code = if long_only {
+            format!("{}\n\n# Long only: a spot market has no short. A short signal closes, and the bot stays flat.\n{class}.sell = lambda self, *a, **k: self.close(\"Short signal\")\n", code.trim_end())
+        } else { code.to_string() };
         match std::fs::read_to_string(&file) {
-            Ok(c) => assert!(c == code, "{id}.py in the folder is not the starter's code"),
-            Err(_) => { let made = call(&h, "bots.new", json!({ "name": id, "template": id })); assert_eq!(made["file"], format!("{id}.py")); }
+            Ok(c) => assert!(c == code, "{id}.py in the folder is not the starter's code{}: use a folder of its own (--root)", if long_only { " made long only" } else { "" }),
+            Err(_) => {
+                let made = call(&h, "bots.new", json!({ "name": id, "template": id }));
+                assert_eq!(made["file"], format!("{id}.py"));
+                if long_only { std::fs::write(&file, &code).expect("the bot can be made long only"); }
+            }
         }
     }
+    // the candles, for the age of the last trade at each order: the bar before it had none
+    let d = h.store.data(venue, symbol, tf).expect("the candles are on disk");
 
     // 4. each size: the deposit of a new test, then every bot through true fill, a few at once
     let settings = call(&h, "settings.get", json!({}));
@@ -181,7 +206,9 @@ fn run(args: &[String]) {
         loop {
             while going.len() < at_once {
                 let Some(bot) = queue.next() else { break };
-                let job = call(&h, "fill.start", json!({ "file": format!("{}.py", bot.0), "market": key }));
+                let mut fa = json!({ "file": format!("{}.py", bot.0), "market": key });
+                if let Some(b) = limit_bps { fa["limit_bps"] = json!(b); fa["limit_ref"] = json!(limit_ref); }
+                let job = call(&h, "fill.start", fa);
                 going.push((bot, job["job"].clone()));
             }
             if going.is_empty() { break; }
@@ -196,7 +223,7 @@ fn run(args: &[String]) {
                         // the candle test once more, the same call the Report makes, for the price each trade was
                         // filled at on candles (its size in USD is coins at that price)
                         let test = call(&h, "test.run", json!({ "file": format!("{}.py", bot.0), "market": key }));
-                        let r = brief(bot, size, &j["result"], &test);
+                        let r = brief(bot, size, &j["result"], &test, &d);
                         eprintln!("[{:>5.0}s] ${size:<9} {:<18} trades {:>4} inside {:>4} priced {:>4} skipped {:>3}  candles {:>11.2}  true {:>11.2}",
                             started.elapsed().as_secs_f64(), bot.0, r["trades"], r["inside"], r["covered"], r["skipped"], r["candles"].as_f64().unwrap_or(0.0), r["true_net"].as_f64().unwrap_or(0.0));
                         runs.push(r);
@@ -211,6 +238,7 @@ fn run(args: &[String]) {
         "venue": venue, "symbol": symbol, "tf": tf, "days": days.iter().map(|d| date(*d)).collect::<Vec<_>>(),
         "recording": { "from": rec["from"], "to": rec["to"], "events": rec["events"], "bytes": rec["bytes"] },
         "candles_from": from, "fee": fee, "sizes": sizes, "made": truefill_host::ctx::now_ms(), "runs": runs,
+        "long_only": long_only, "limit_bps": limit_bps, "limit_ref": limit_bps.map(|_| limit_ref),
     });
     // the delay every check ran with: the venue's default, as the screen starts from
     all["delay_ms"] = call(&h, "fill.state", json!({ "market": key }))["delay_ms"].clone();
@@ -218,8 +246,15 @@ fn run(args: &[String]) {
     eprintln!("written {} ({} runs, {:.0} s)", out.display(), all["runs"].as_array().map(|r| r.len()).unwrap_or(0), started.elapsed().as_secs_f64());
 }
 
+/// Was the bar that had closed last before `at` without a trade: the last trade the bot knew is older than a bar.
+fn quiet(d: &truefill_core::data::Data, at: i64) -> Option<bool> {
+    let step = d.t.get(1).zip(d.t.first()).map(|(b, a)| b - a)?;
+    let k = d.t.partition_point(|x| x + step <= at).checked_sub(1)?;
+    Some(!(d.v[k] > 0.0))
+}
+
 /// What one `fill.start` answered, with each priced trade's size, kept for the tables.
-fn brief(bot: &(&str, &str, &str), size: f64, r: &Value, test: &Value) -> Value {
+fn brief(bot: &(&str, &str, &str), size: f64, r: &Value, test: &Value, d: &truefill_core::data::Data) -> Value {
     if !r["error"].is_null() { panic!("{} did not run: {}", bot.0, r["error"]); }
     // matched by time and side: a bar that closed since may add a trade at the end, never inside the days checked
     let candle: Vec<&Value> = test["all"]["trades"].as_array().map(|t| t.iter().collect()).unwrap_or_default();
@@ -229,14 +264,30 @@ fn brief(bot: &(&str, &str, &str), size: f64, r: &Value, test: &Value) -> Value 
             "t_in": x["t_in"], "t_out": x["t_out"], "t_entry": x["t_entry"], "t_exit": x["t_exit"], "side": x["side"], "why": x["why"], "q": x["q"],
             "inp": c["inp"], "out": c["out"], "entry": x["entry"], "exit": x["exit"],
             "candles": x["candles"], "true_net": x["true_net"], "delay": x["delay"], "stop": x["stop"], "book": x["book"],
+            "tries": x["tries"], "asked": x["asked"],
         })
     }).collect();
-    let skips: Vec<Value> = r["skips"].as_array().into_iter().flatten().map(|x| json!({ "t_in": x["t_in"], "at": x["at"], "why": x["why"] })).collect();
+    // a skip with its candle trade: its dollars (an exit still not sold when the recording ends is listed with them), and
+    // what a reader needs to price it by hand: the size (a turn's close takes its coins first, priced or not), the prices
+    // and how it ended (`exit_why`: `why` is the skip's reason). A skip names no side, so a trade of its time that a priced
+    // row already is does not count; `same_time` says how many candle trades were left to choose from (1: no doubt).
+    let priced = |c: &Value| rows.iter().any(|x| x["t_in"] == c["t_in"] && x["side"] == c["side"]);
+    let skips: Vec<Value> = r["skips"].as_array().into_iter().flatten().map(|x| {
+        let left: Vec<&&Value> = candle.iter().filter(|c| c["t_in"] == x["t_in"] && !priced(c)).collect();
+        let c = left.first();
+        let of = |k: &str| c.map(|c| c[k].clone());
+        json!({ "t_in": x["t_in"], "at": x["at"], "why": x["why"], "side": of("side"), "candles": of("net"), "t_out": of("t_out"),
+            "q": of("q"), "inp": of("inp"), "out": of("out"), "exit_why": of("why"), "same_time": left.len() })
+    }).collect();
+    // the age of the last trade at each order counted from it: every entry, and every exit a bot asked for at a bar's open
+    let mut moments: Vec<i64> = rows.iter().chain(skips.iter()).filter_map(|x| x["t_in"].as_i64()).collect();
+    moments.extend(rows.iter().filter(|x| !matches!(x["why"].as_str(), Some("Stop" | "Take" | "Liquidated"))).filter_map(|x| x["asked"].as_i64()));
+    let older = moments.iter().filter(|t| quiet(d, **t) == Some(true)).count();
     json!({
         "bot": bot.0, "class": bot.1, "title": bot.2, "size": size, "params": r["params"], "delay_ms": r["delay_ms"], "fee": r["fee"],
         "trades": r["trades"], "inside": r["inside"], "covered": r["covered"], "skipped": r["skipped"],
         "candles": r["candles"], "true_net": r["true_net"], "delay": r["delay"], "stop": r["stop"], "book": r["book"],
-        "rows": rows, "skips": skips,
+        "rows": rows, "skips": skips, "orders": moments.len(), "older": older,
     })
 }
 
@@ -430,6 +481,40 @@ fn table(files: &[String]) {
         }
     }
 
+    // the Kuru study's price limit: an entry the book can not fill inside it is left out of both columns and counted;
+    // an exit is tried until it is sold (see crates/fill/src/check.rs, `sell`), and one still open at the end is listed
+    if sets.iter().any(|s| s["limit_bps"].is_number()) {
+        println!("\n## The price limit\n");
+        println!("| Market | Size | Limit | Entries not filled (left out of both columns) | Exits that took more than one order: trades, most orders, longest wait | Still open when the recording ends | Orders where the bar before had no trade |");
+        println!("|---|---|---|---|---|---|---|");
+        let mut still: Vec<String> = Vec::new();
+        for set in &sets {
+            let Some(bps) = set["limit_bps"].as_f64() else { continue };
+            for size in set["sizes"].as_array().unwrap() {
+                let runs = at_size(set, size);
+                let skips: Vec<(&Value, &Value)> = runs.iter().flat_map(|r| r["skips"].as_array().into_iter().flatten().map(move |k| (*r, k))).collect();
+                let entries = skips.iter().filter(|(_, k)| k["at"] == "entry" && k["why"] == "limit").count();
+                let open: Vec<&(&Value, &Value)> = skips.iter().filter(|(_, k)| k["at"] == "exit" && k["why"] == "limit").collect();
+                let rows: Vec<&Value> = runs.iter().flat_map(|r| r["rows"].as_array().into_iter().flatten()).collect();
+                let again: Vec<&&Value> = rows.iter().filter(|x| x["tries"].as_u64().unwrap_or(1) > 1).collect();
+                let most = again.iter().filter_map(|x| x["tries"].as_u64()).max().unwrap_or(0);
+                let wait = again.iter().map(|x| x["t_exit"].as_i64().unwrap_or(0) - x["asked"].as_i64().unwrap_or(0)).max().unwrap_or(0);
+                let (orders, older) = runs.iter().fold((0, 0), |(a, b), r| (a + r["orders"].as_u64().unwrap_or(0), b + r["older"].as_u64().unwrap_or(0)));
+                let open_usd: f64 = open.iter().map(|(_, k)| f(&k["candles"])).sum();
+                println!("| {} | {} | {} bps from {} | {} | {} | {} | {} of {} |", market_name(set), size_name(f(size)), bps,
+                    if set["limit_ref"] == "mid" { "the mid" } else { "the last trade" }, entries,
+                    if again.is_empty() { "0".to_string() } else { format!("{}, {} orders, {} min", again.len(), most, (wait + 59_999) / 60_000) },
+                    if open.is_empty() { "0".to_string() } else { format!("{} ({} on candles)", open.len(), usd(open_usd)) }, older, orders);
+                for (r, k) in open {
+                    let t = k["t_in"].as_i64().unwrap_or(0);
+                    still.push(format!("- {} {}, {}: in at {} {:02}:{:02} UTC, {} on candles, not sold by the end of the recording", market_name(set), size_name(f(size)),
+                        r["title"].as_str().unwrap_or(""), date(t), t.rem_euclid(DAY_MS) / 3_600_000, t.rem_euclid(3_600_000) / 60_000, usd(f(&k["candles"]))));
+                }
+            }
+        }
+        if !still.is_empty() { println!("\n{}", still.join("\n")); }
+    }
+
     println!("\n## Where the gap went (USD; delay + stop + book and fees = gap)\n");
     println!("| Market | Size | Delay | Stop | Book and fees | Gap |");
     println!("|---|---|---|---|---|---|");
@@ -550,10 +635,21 @@ fn real(args: &[String]) {
                 let counted = tk.others.is_empty() && tk.before == 0;
                 Ok(json!({ "n": n, "venue": "kuru", "symbol": tk.symbol, "tx": tx, "block": tk.block, "t": t, "side": tk.side, "coins": tk.coins,
                     "usd": tk.coins * tk.avg, "fills": tk.fills, "real": tk.avg, "true_fill": f.avg, "levels": f.levels, "touch": f.touch, "mid": f.mid_before,
-                    "candle": candle, "true_bps": tb, "candle_bps": cb, "closer": cb.map(|c| tb < c), "counted": counted, "note": note }))
+                    "candle": candle, "true_bps": tb, "candle_bps": cb, "closer": cb.map(|c| tb < c - TIE), "further": cb.map(|c| tb > c + TIE), "counted": counted, "note": note }))
             })(),
-            _ => Err(format!("line {n}: only `kuru,<transaction hash>` is read so far")),
+            ["hyperliquid", coin, side, coins, avg, t] => hl_taker(args, n, coin, side, coins, avg, t),
+            ["hyperliquid-limit", coin, side, price, coins, placed, ended, filled] => hl_limit(args, n, coin, side, price, coins, placed, ended, filled),
+            _ => Err(format!("line {n}: not an order this reads (see the head of this file)")),
         };
+        if let Ok(r) = &row {
+            if r["kind"] == "limit" {
+                let when = |k: &str| r[k].as_i64().map_or("not filled".to_string(), |x| format!("after {:.1} s", (x - r["placed"].as_i64().unwrap_or(x)) as f64 / 1e3));
+                println!("{n:>3}  {:<5} {:>4} limit {} x {}: real {}, true fill {}  {}", r["symbol"].as_str().unwrap_or(""), if r["side"] == 1 { "buy" } else { "sell" },
+                    r["coins"], r["price"], when("real_filled"), when("true_filled"), r["note"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join("; "));
+                rows.push(r.clone());
+                continue;
+            }
+        }
         match row {
             Ok(r) => {
                 let f = |k: &str| r[k].as_f64().map_or("-".to_string(), |x| format!("{x:.6}"));
@@ -566,12 +662,102 @@ fn real(args: &[String]) {
             Err(e) => { println!("{n:>3}  {e}"); rows.push(json!({ "n": n, "error": e })); }
         }
     }
-    let counted: Vec<&Value> = rows.iter().filter(|r| r["counted"] == true).collect();
+    let limits: Vec<&Value> = rows.iter().filter(|r| r["kind"] == "limit" && r["counted"] == true).collect();
+    let counted: Vec<&Value> = rows.iter().filter(|r| r["counted"] == true && r["kind"] != "limit").collect();
     let closer = counted.iter().filter(|r| r["closer"] == true).count();
+    let further = counted.iter().filter(|r| r["further"] == true).count();
     let mut gaps: Vec<f64> = counted.iter().filter_map(|r| r["true_bps"].as_f64()).collect();
     gaps.sort_by(f64::total_cmp);
     let median = if gaps.is_empty() { None } else { Some(gaps[gaps.len() / 2]) };
-    println!("\ncounted {} of {} (one book, first in its block): true fill closer than the candle on {closer}; median true fill gap {} bps",
-        counted.len(), rows.len(), median.map_or("-".to_string(), |m| format!("{m:.2}")));
-    std::fs::write(out, serde_json::to_string_pretty(&json!({ "rows": rows, "counted": counted.len(), "closer": closer, "median_true_bps": median })).unwrap()).expect("the out file");
+    println!("\ntaker orders counted {} of {}: true fill closer than the candle on {closer}, the same on {}, further on {further}; median true fill gap {} bps",
+        counted.len(), rows.iter().filter(|r| r["kind"] != "limit").count(), counted.len() - closer - further, median.map_or("-".to_string(), |m| format!("{m:.2}")));
+    let (right, in_time) = (limits.iter().filter(|r| r["right"] == true).count(), limits.iter().filter(|r| r["in_time"] == true).count());
+    let both = limits.iter().filter(|r| r["in_time"].is_boolean()).count();
+    if !limits.is_empty() { println!("limit orders counted {}: filled or not as predicted on {right}; of {both} filled in both, {in_time} within the time of the mark", limits.len()); }
+    std::fs::write(out, serde_json::to_string_pretty(&json!({ "rows": rows, "counted": counted.len(), "closer": closer, "further": further, "median_true_bps": median,
+        "limits": limits.len(), "limits_right": right, "limits_filled_in_both": both, "limits_in_time": in_time })).unwrap()).expect("the out file");
+}
+
+/// Hyperliquid's fees at the base tier.
+const HL_TAKER: f64 = 0.00045;
+const HL_MAKER: f64 = 0.00015;
+
+fn side_of(s: &str) -> Result<i8, String> { match s { "buy" => Ok(1), "sell" => Ok(-1), _ => Err(format!("{s}: a side is buy or sell")) } }
+fn number<T: std::str::FromStr>(s: &str) -> Result<T, String> { s.parse().map_err(|_| format!("{s} is not a number")) }
+
+/// Truefill's recording of one coin around `[from, to]`.
+fn hl_tape(args: &[String], coin: &str, from: i64, to: i64) -> Result<Vec<truefill_core::tape::Event>, String> {
+    let file = PathBuf::from(opt(args, "--tapes").ok_or("a Hyperliquid order needs --tapes <folder>")?).join(format!("{coin}.tape"));
+    let ev = truefill_live::read(&file, from, to).map_err(|e| format!("{}: {e}", file.display()))?;
+    if ev.is_empty() { return Err(format!("{} holds nothing of that time", file.display())); }
+    Ok(ev)
+}
+
+/// A taker order: priced on the last book before the venue's own time of it. That book is from an earlier block:
+/// the venue stamps a book and the trades it already holds with the same time.
+fn hl_taker(args: &[String], n: usize, coin: &str, side: &str, coins: &str, avg: &str, t: &str) -> Result<Value, String> {
+    use truefill_core::tape::Event;
+    use truefill_fill::Cfg;
+    let (side, coins, real, t): (i8, f64, f64, i64) = (side_of(side)?, number(coins)?, number(avg)?, number(t)?);
+    let ev = hl_tape(args, coin, t - 600_000, t + 10_000)?;
+    let f = truefill_fill::market(&ev, t - 1, side, coins, &Cfg { book_first: true, ..Cfg::new(0, HL_TAKER) }).map_err(|e| e.to_string())?;
+    let candle = ev.iter().rev().find_map(|e| match e { Event::Trade { t: at, price, .. } if *at < t => Some(*price), _ => None });
+    let (tb, cb) = (bps(f.avg, real), candle.map(|c| bps(c, real)));
+    let mut note = Vec::new();
+    if f.left > 0.0 { note.push("the book ran out"); }
+    if candle.is_none() { note.push("no trade before it in the recording"); }
+    Ok(json!({ "n": n, "venue": "hyperliquid", "kind": "taker", "symbol": coin, "t": t, "side": side, "coins": coins, "usd": coins * real, "real": real,
+        "true_fill": f.avg, "levels": f.levels, "touch": f.touch, "mid": f.mid_before, "candle": candle, "true_bps": tb, "candle_bps": cb,
+        "closer": cb.map(|c| tb < c - TIE), "further": cb.map(|c| tb > c + TIE), "counted": candle.is_some(), "note": note }))
+}
+
+/// One order resting from a moment on until another, or until it is filled.
+struct Resting {
+    side: i8,
+    price: f64,
+    coins: f64,
+    from: i64,
+    to: i64,
+}
+
+impl truefill_fill::Maker for Resting {
+    fn refresh_ms(&self) -> i64 { 0 }
+    fn on_fill(&self) -> bool { false }
+    fn on_touch(&self) -> bool { false }
+    fn decide(&mut self, seen: &truefill_fill::Seen) -> Result<Option<Vec<truefill_fill::Want>>, String> {
+        let there = seen.t >= self.from && seen.t < self.to && (seen.fills == 0 || !seen.quotes.is_empty());
+        Ok(Some(if there { vec![truefill_fill::Want { side: self.side, price: self.price, coins: self.coins }] } else { Vec::new() }))
+    }
+}
+
+/// A limit order: put on Truefill's quoting venue behind everything the last book before it showed at its price, with
+/// no delay (the venue's own record says when it came and went), and left there as long as the real one.
+#[allow(clippy::too_many_arguments)]
+fn hl_limit(args: &[String], n: usize, coin: &str, side: &str, price: &str, coins: &str, placed: &str, ended: &str, filled: &str) -> Result<Value, String> {
+    use truefill_fill::{QuoteCfg, Quoter, Rule, Sides, Size, Spread, GAP_MS};
+    let (side, price, coins, placed, ended): (i8, f64, f64, i64, i64) = (side_of(side)?, number(price)?, number(coins)?, number(placed)?, number(ended)?);
+    let real: Option<i64> = if filled == "-" { None } else { Some(number(filled)?) };
+    let ev = hl_tape(args, coin, placed - 60_000, ended)?;
+    let from = ev.iter().map(|e| e.t()).take_while(|t| *t < placed).fold(i64::MIN, i64::max);
+    if from == i64::MIN { return Err("the recording begins after the order".into()); }
+    // the venue's prices have five significant figures
+    let tick = 10f64.powi((price.log10().floor() as i32 - 4).min(0));
+    let rule = Rule { spread: Spread::Ticks(1.0), size: Size::Coins(coins), refresh_ms: 0, max_inv: 0.0, skew_bps: 0.0, sides: Sides::Both };
+    let cfg = QuoteCfg { rule, submit_ms: 0, cancel_ms: 0, maker_fee: HL_MAKER, taker_fee: HL_TAKER, gap_ms: GAP_MS, book_first: true, tick: Some(tick) };
+    let mut q = Quoter::new(cfg).with_maker(Box::new(Resting { side, price, coins, from, to: ended }));
+    q.push(&ev);
+    q.finish();
+    let a = q.answer();
+    // what is still open at the end was not filled
+    let whole = a.fills.iter().map(|f| f.coins).sum::<f64>() >= coins * (1.0 - 1e-9);
+    let sim = a.fills.last().filter(|_| whole).map(|f| f.t);
+    let last = ev.iter().map(|e| e.t()).fold(i64::MIN, i64::max);
+    let mut note: Vec<String> = Vec::new();
+    if a.holes > 0 { note.push(format!("{} hole(s) in the recording", a.holes)); }
+    if a.refused > 0 { note.push("it would have taken liquidity on the recorded book".into()); }
+    if last < ended - GAP_MS && real.is_none_or(|r| last < r) { note.push("the recording ends before the order".into()); }
+    let counted = a.holes == 0 && note.iter().all(|x| !x.starts_with("the recording ends"));
+    let in_time = match (real, sim) { (Some(r), Some(s)) => Some((r - s).abs() as f64 <= f64::max(30_000.0, 0.25 * (r - placed) as f64)), _ => None };
+    Ok(json!({ "n": n, "venue": "hyperliquid", "kind": "limit", "symbol": coin, "side": side, "price": price, "coins": coins, "usd": coins * price,
+        "placed": placed, "ended": ended, "real_filled": real, "true_filled": sim, "right": real.is_some() == sim.is_some(), "in_time": in_time, "counted": counted, "note": note }))
 }

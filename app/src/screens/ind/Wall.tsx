@@ -11,7 +11,7 @@ import { Market, useRpc } from '../../rpc';
 import { P } from '../../theme';
 import { B2, Icon, Named, Note } from '../../ui';
 import { BookWall } from '../../chart/BookInd';
-import { Answer, IndBar, Info, marketName, px, Spec, useBars, useChartList, useIndList, VIEWS } from './shared';
+import { Answer, IndBar, Info, marketName, noFigures, px, NOT_YET, Spec, useBars, useChartList, useIndList, VIEWS } from './shared';
 import { Sheet } from './Sheet';
 
 /** Bars asked for: the widest picture shows 400 of them. */
@@ -28,7 +28,7 @@ const Tile = memo(function Tile({ x, name, cat, sm, tw, d, ans, back, on, venue,
   const [over, setOver] = useState(false), R = useRef<PaneOut | null>(null);
   const plots: Plot[] | null = useMemo(() => (ans && !ans.error ? fixPlots(ans.plots) : null), [ans]);
   const ok = !!(d && plots && ans && ans.n === d.n);
-  const i = ok ? d!.n - 1 - (back || 0) : -1, v = ok ? ans!.value[i] : null, side = ok && ans!.vote ? ans!.vote[i] : 0;
+  const none = ok && noFigures(x, ans!), i = ok ? d!.n - 1 - (back || 0) : -1, v = ok && !none ? ans!.value[i] : null, side = ok && !none && ans!.vote ? ans!.vote[i] : 0;
   // nothing to show at all: the market has no such data (open interest on a venue that does not publish it)
   const blank = ok && ans!.value.every((q) => q === null) && !plots!.some((e) => e.m?.length || e.bx?.length || e.sg?.length || e.zs?.length || e.q?.length);
   return (
@@ -39,10 +39,10 @@ const Tile = memo(function Tile({ x, name, cat, sm, tw, d, ans, back, on, venue,
         <span data-v="" style={{ fontSize: sm ? 11.5 : 13, fontWeight: 600, whiteSpace: 'nowrap', color: side > 0 ? 'var(--up)' : side < 0 ? 'var(--dn)' : 'var(--mid)' }}>{v === null || v === undefined ? '' : short(v, x.unit)}</span>
       </div>
       <div style={{ flex: 1, minHeight: 0, padding: '4px 0 6px', position: 'relative' }}>
-        {ans?.error || blank ? <div style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', padding: '0 14px', textAlign: 'center', fontSize: 12, color: 'var(--low)' }}>{ans?.error ? ans.error.message : `${venue} has no ${x.source ? x.source + ' ' : ''}data for it`}</div> : null}
+        {ans?.error || none || blank ? <div style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', padding: '0 14px', textAlign: 'center', fontSize: 12, color: 'var(--low)' }}>{ans?.error ? ans.error.message : none ? NOT_YET : `${venue} has no data for it`}</div> : null}
         <Surface label={`${name}: ${x.about}`} style={{ cursor: 'pointer', touchAction: 'auto' }}
           paint={(g, w, h) => {
-            if (!ok) return;
+            if (!ok || none) return;
             const n = Math.round(w / tw), k = VIEWS[x.id], view: [number, number] = [d!.n - (k ? Math.min(k, x.id === 'cross' ? 260 : 400) : n), d!.n + (x.future || 1)];
             const r = pane(g, [0, 0, w, h], d!, plots!, view, { own: x.own, rg: x.range, lv: x.levels, grey: 1, tiny: 1, pad: 0.07, keep: 0.5, thin: w < 220 ? 0.85 : 1 });
             R.current = r;

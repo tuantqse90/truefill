@@ -96,6 +96,9 @@ pub struct QuoteCfg {
     pub taker_fee: f64,
     /// A stretch with no event longer than this is a hole.
     pub gap_ms: i64,
+    /// The venue sends the book of a moment before the trades it already shows ([`crate::Cfg::book_first`]).
+    #[serde(default)]
+    pub book_first: bool,
     /// The book's price step. `None`: read from the first whole book (the largest step every price is a multiple of).
     pub tick: Option<f64>,
 }
@@ -532,7 +535,7 @@ impl Quoter {
             None => {
                 // the venue starts from the first book that can be priced on, as it stands after this moment
                 if sound_mid(&self.book).is_some() {
-                    let mut sim = Sim::with(self.cfg.submit_ms, self.cfg.cancel_ms);
+                    let mut sim = Sim::with(self.cfg.submit_ms, self.cfg.cancel_ms, self.cfg.book_first);
                     sim.seed(t, &self.book);
                     self.sim = Some(sim);
                     if self.grid.is_none() {
@@ -787,7 +790,7 @@ mod tests {
     use super::*;
 
     fn cfg(rule: Rule, submit_ms: u64, cancel_ms: u64) -> QuoteCfg {
-        QuoteCfg { rule, submit_ms, cancel_ms, maker_fee: 0.0002, taker_fee: 0.0005, gap_ms: 5_000, tick: None }
+        QuoteCfg { rule, submit_ms, cancel_ms, maker_fee: 0.0002, taker_fee: 0.0005, gap_ms: 5_000, book_first: false, tick: None }
     }
     fn rule(spread: Spread, size: Size) -> Rule { Rule { spread, size, refresh_ms: 1_000_000, max_inv: 0.0, skew_bps: 0.0, sides: Sides::Both } }
     fn book(t: i64, bids: &[(f64, f64)], asks: &[(f64, f64)]) -> Event { Event::Book { t, bids: bids.to_vec(), asks: asks.to_vec() } }
@@ -851,6 +854,44 @@ mod tests {
         // both sides rested from the first moment to the end
         assert_eq!((a.covered_ms, a.bid_ms, a.ask_ms), (13_000, 2_000, 13_000));
         assert_eq!((a.orders, a.cancels, a.refused, a.holes), (2, 0, 0, 0));
+    }
+
+    /// Hyperliquid sends the book of a block first and the block's trades after it, with one time. The book already
+    /// shows the trade: the 3 coins sold are gone from the queue once, not twice.
+    #[test]
+    fn a_trade_after_the_book_that_shows_it_is_counted_once() {
+        let first = book(1_000, &[(99.0, 5.0), (98.0, 10.0)], &[(101.0, 5.0), (102.0, 10.0)]);
+        let end = |left: f64| vec![lv(3_000, 1, 99.0, left), lv(4_000, -1, 102.0, 9.0)];
+        let ask = QuoteCfg { book_first: true, ..cfg(rule(Spread::Ticks(1.0), Size::Coins(1.0)), 0, 0) };
+        for sold in [3.0, 5.0] {
+            let left = 5.0 - sold;
+            let as_it_came = [vec![first.clone(), lv(2_000, 1, 99.0, left), tr(2_000, 99.0, sold, -1)], end(left)].concat();
+            let trade_first = [vec![first.clone(), tr(2_000, 99.0, sold, -1), lv(2_000, 1, 99.0, left)], end(left)].concat();
+            let (a, b) = (quote(&as_it_came, &ask), quote(&trade_first, &ask));
+            assert_eq!((a.fills_n, b.fills_n), (0, 0), "{sold} sold of the 5 ahead: {:?}", a.fills);
+            // one coin more than was ahead is ours, in either order
+            let more = |ev: Vec<Event>| quote(&[ev, vec![tr(5_000, 99.0, left + 1.0, -1), lv(5_000, 1, 99.0, 0.0)]].concat(), &ask);
+            for q in [more(as_it_came), more(trade_first)] { assert_eq!((q.fills_n, q.fills[0].t, q.fills[0].coins), (1, 5_000, 1.0)); }
+        }
+    }
+
+    /// Lighter prints a trade up to 100 ms before the book that shows it, often just after a book of the same time that
+    /// does not: there the order the events came in is the true one, and it stays.
+    #[test]
+    fn a_trade_the_book_does_not_show_yet_keeps_its_place() {
+        let ev = vec![
+            book(1_000, &[(99.0, 5.0), (98.0, 10.0)], &[(101.0, 5.0), (102.0, 10.0)]),
+            // one more joins behind ours; the book of this moment does not show the sale of 3 yet, 100 ms later it does
+            lv(2_000, 1, 99.0, 6.0), tr(2_000, 99.0, 3.0, -1), lv(2_100, 1, 99.0, 3.0),
+            // 2 more: what was left ahead; and one more, ours
+            tr(3_000, 99.0, 2.0, -1), lv(3_100, 1, 99.0, 1.0),
+            tr(4_000, 99.0, 1.0, -1), lv(4_100, -1, 102.0, 9.0),
+        ];
+        let c = cfg(rule(Spread::Ticks(1.0), Size::Coins(1.0)), 0, 0);
+        let q = quote(&ev, &c);
+        assert_eq!((q.fills_n, q.fills[0].t, q.fills[0].coins), (1, 4_000, 1.0));
+        // read as if the book came first, the sale would be taken for coins that left, and ours would fill too early
+        assert_eq!(quote(&ev, &QuoteCfg { book_first: true, ..c }).fills[0].t, 3_000);
     }
 
     /// A quote that would take when it reaches the book is refused; a cancel takes its time and the quote can

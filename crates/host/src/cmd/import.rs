@@ -40,7 +40,7 @@ fn days(y: i64, m: i64, d: i64) -> i64 {
 /// A time as a file writes it, in milliseconds UTC: a count of seconds, milliseconds, microseconds or nanoseconds
 /// since 1970, or a date with the year first (`2026-03-01`, `2026.03.01 14:00`, `2026-03-01T14:00:00Z`,
 /// `2026-03-01 14:00:00+02:00`). A time without a zone is read as UTC.
-fn when(s: &str) -> Option<i64> {
+pub(super) fn when(s: &str) -> Option<i64> {
     let s = s.trim().trim_matches('"');
     if s.is_empty() { return None; }
     if s.bytes().all(|b| b.is_ascii_digit() || b == b'.') && !s.contains(['-', '/']) && s.matches('.').count() <= 1 && s.split('.').next().is_some_and(|i| i.len() >= 9) {
@@ -77,7 +77,7 @@ fn when(s: &str) -> Option<i64> {
 }
 
 /// A column's name as the file writes it, bare: `<OPEN>`, `"Open"` and `open` are the same.
-fn bare(s: &str) -> String { s.trim().trim_matches(['"', '<', '>', '\u{feff}']).to_ascii_lowercase().replace([' ', '_'], "") }
+pub(super) fn bare(s: &str) -> String { s.trim().trim_matches(['"', '<', '>', '\u{feff}']).to_ascii_lowercase().replace([' ', '_'], "") }
 
 /// Read a CSV of candles. Columns by their names when the first line names them (time or date, open, high, low,
 /// close, volume, in any order; a `date` and a `time` column are one time), else in the usual order: time, open,

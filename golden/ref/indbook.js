@@ -1,4 +1,4 @@
-// ---- order book indicators, read from the recorded SOL book: 100 seconds, four looks a second ----
+// ---- order book indicators, read from a made-up book: 100 seconds, four looks a second ----
 const BK = new Float32Array(TH * TW); for (let r = 0; r < TH; r++) for (let c = 0; c < TW; c++) BK[r * TW + c] = LV[lvl(r, c)];
 const IBK = (() => { const f = IX.f, px = (r) => (r + TAPE.lo) / 1000, mid = f.mk(TW, (i) => (px(TAPE.ba[i]) + px(TAPE.bb[i])) / 2), v = new Float64Array(TW), s = new Float64Array(TW); for (const [t, , z, w] of TAPE.trades) { const i = clamp(Math.floor(t / 250), 0, TW - 1); v[i] += z; s[i] += z * w; }
   const d = { n: TW, t: f.mk(TW, (i) => TAPE.t0 + i * 250), o: mid, h: mid, l: mid, c: mid, v, s, line: 1 }; return d; })();

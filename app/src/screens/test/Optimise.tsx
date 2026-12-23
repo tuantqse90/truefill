@@ -142,7 +142,8 @@ const Optimise: Screen = ({ params }) => {
   useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
 
   const nums = about?.bots[0]?.params || [];
-  const showResult = useCallback((r: Result) => { setRes(r); setSel(r.honest ?? r.best ?? 0); setMode('Searched'); setForm(false); }, []);
+  // opens on what the search alone found: `honest` was picked by looking at the unseen days, its figure there is too good (#844)
+  const showResult = useCallback((r: Result) => { setRes(r); setSel(r.best ?? 0); setMode('Searched'); setForm(false); }, []);
   /** Watch a search until it ends: its result is shown and kept, a stopped one changes nothing. */
   const watch = useCallback(async (id: string) => {
     const me = turn.current;
@@ -288,7 +289,7 @@ const Optimise: Screen = ({ params }) => {
               <div>
                 <div style={{ fontSize: 30, fontWeight: 650, letterSpacing: '-.03em', lineHeight: 1.1 }}>{two ? `${res.both} of ${res.cells} made money in both periods` : `${res.cells} tested, no days kept unseen`}</div>
                 <div style={{ display: 'flex', gap: 6, marginTop: 12 }}>{chip('Best in the search', res.best)}{chip('Best on both', res.honest)}</div>
-                {two && res.honest !== null && sel === res.honest ? <div style={{ fontSize: 12.5, color: 'var(--mid)', marginTop: 8 }}>Picked with the unseen days, so for this setting they are no longer unseen</div> : null}
+                {two && res.honest !== null && res.honest !== res.best && sel === res.honest ? <div style={{ fontSize: 12.5, color: 'var(--mid)', marginTop: 8 }}>Picked with the unseen days, so for this setting they are no longer unseen</div> : null}
               </div>
               <Grow />
               {two ? <div style={{ pointerEvents: 'auto' }}><Pills list={['Searched', 'Unseen'] as const} value={mode} onChange={setMode} h={38} onBg={mode === 'Unseen' ? 'var(--yel)' : 'var(--ink)'} onFg={mode === 'Unseen' ? '#060708' : 'var(--app)'} label="Which days" /></div> : null}

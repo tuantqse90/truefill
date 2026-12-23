@@ -65,12 +65,14 @@ pub fn made_up() -> Vec<Event> {
     ev
 }
 
-pub fn lighter() -> Vec<Event> {
-    decode(&std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sol_lighter_20s.tape")).expect("the Lighter fixture"), 0).unwrap()
+/// Twenty made-up seconds, every level change and trade (`scripts/made_up_books.py`).
+pub fn twenty_seconds() -> Vec<Event> {
+    decode(&std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/made_up_20s.tape")).expect("the 20 s recording"), 0).unwrap()
 }
 
-pub fn hyperliquid() -> Vec<Event> {
-    let file = std::fs::File::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/hl_sol_75s.jsonl.gz")).expect("the Hyperliquid fixture");
+/// Seventy-five made-up seconds in the shape of Hyperliquid's messages: a whole book about every 18 s.
+pub fn seventy_five_seconds() -> Vec<Event> {
+    let file = std::fs::File::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/made_up_75s.jsonl.gz")).expect("the 75 s recording");
     let mut ev = Vec::new();
     for line in BufReader::new(GzDecoder::new(file)).lines() {
         let (_, v, m): (i64, String, Value) = serde_json::from_str(&line.unwrap()).unwrap();

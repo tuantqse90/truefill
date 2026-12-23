@@ -117,8 +117,7 @@ fn state(h: &Arc<Host>) -> Res {
     Ok(json!({
         "version": env!("CARGO_PKG_VERSION"),
         "settings": settings(h),
-        "account": super::account::summary(h),
-        "markets_held": super::account::markets(h),
+        "markets_held": super::files::markets(h),
         "indicators": super::ind::total(),
         "folder": h.cfg.root.display().to_string(),
     }))
@@ -180,7 +179,7 @@ fn search(h: &Arc<Host>, q: &str) -> Res {
     let sym = m0.as_ref().and_then(|m| m["symbol"].as_str()).map(String::from);
     let mut go: Vec<Value> = Vec::new();
     let screens: [(&str, &str, &str); 10] = [("Test a bot", "bots/new", "flask"), ("Download data", "data/add", "down2"), ("All bots", "bots", "bot"), ("Paper account", "paper", "play"), ("Data on this Mac", "data", "db"),
-        ("Indicators", "ind", "ind"), ("Combine indicators", "combine", "layers"), ("Settings", "settings", "gear"), ("Account", "account", "user"), ("What's new", "update", "book")];
+        ("Indicators", "ind", "ind"), ("Combine indicators", "combine", "layers"), ("Settings", "settings", "gear"), ("Your files", "files", "fold"), ("What's new", "update", "book")];
     for (i, (t, to, icon)) in screens.iter().enumerate() {
         let title = match (&sym, i) { (Some(s), 0) => format!("Test a bot on {s}"), (Some(s), 1) => format!("Download {s} data"), _ => t.to_string() };
         if q.is_empty() && i > 3 { continue; }

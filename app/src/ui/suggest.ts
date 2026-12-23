@@ -161,7 +161,7 @@ function entryCard(e: Entry): HTMLElement {
     const way = e.direction ? ' and .direction' : '';
     d.appendChild(el('div', 'cm-tf-text', e.returns === 'Lines' ? `Gives lines: ${(e.lines || []).map((n) => '.' + n).join(' ')}${way}` : 'Gives a series.'));
     if (!e.bot) d.appendChild(el('div', 'cm-tf-warn', 'A bot can not use it: it redraws old bars.'));
-    else if (e.figure === false) d.appendChild(el('div', 'cm-tf-warn', 'In a bot it has a direction but no figure.'));
+    else if (e.figure === false) d.appendChild(el('div', 'cm-tf-warn', 'A drawing for the chart: in a bot it has neither a figure nor a direction.'));
     if (e.notes?.length) d.appendChild(rich(e.notes.join(' '), 'cm-tf-text'));
   }
   return d;
