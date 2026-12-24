@@ -6,6 +6,7 @@ import { dtime, fix, money, tfName } from '../../fmt';
 import { A, go } from '../../router';
 import { Market, rpc, useRpc } from '../../rpc';
 import { B2, baseOf, Coin, Icon, Note, Pills } from '../../ui';
+import { TRAY } from '../../ui/os';
 
 type Param = { name: string; value: number | string | boolean | null; percent: boolean; whole: boolean };
 type Plan = {
@@ -74,7 +75,7 @@ export default function Start({ params }: { params: Record<string, string> }) {
               <span style={{ color: 'var(--mid)', width: 64, textAlign: 'right' }}>{money(money_ * cut / 100, 0, false)}</span>
             </span>
           ))}
-          {row('When the window is closed', <span style={strong}>Keeps running in the menu bar</span>)}
+          {row('When the window is closed', <span style={strong}>Keeps running in the {TRAY}</span>)}
           {p.running.length && !note ? (
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '12px 24px', borderTop: '1px solid var(--ln)', fontSize: 13.5, color: 'var(--mid)' }}>
               {name} already runs on paper on this market.<A to={'paper/' + p.running[0]} style={{ color: 'var(--up)', fontWeight: 600 }}>Open it</A>

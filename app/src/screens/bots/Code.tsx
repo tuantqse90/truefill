@@ -14,6 +14,7 @@ import { CodeEditor, Num } from '../../ui/CodeEditor';
 import { useLibrary } from '../../ui/library';
 import { usePasted } from '../../ui/theirs';
 import { About, BotRow, Changed, Market, Trouble, troubleLine, marketName } from './parts';
+import { HERE } from '../../ui/os';
 
 type Trade = { t_in: number; t_out: number; side: number; inp: number; out: number; why: string; net: number };
 type Figures = { net: number; n: number; eq: number[] };
@@ -328,7 +329,7 @@ function Editor({ file }: { file: string }) {
   ) : hostFail ? (
     <Card style={{ gridRow: '1 / span 2' }}>
       {hostFail.code === 'not_found' && bot.meta
-        ? <Note title={`${marketName(bot.meta.market)} is not on this Mac`} action={<B2 kind="main" to="data/add" icon="db">Get the data</B2>} />
+        ? <Note title={`${marketName(bot.meta.market)} is not on ${HERE}`} action={<B2 kind="main" to="data/add" icon="db">Get the data</B2>} />
         : <Note title="The test could not start" action={<B2 onClick={flush}>Try again</B2>}>{hostFail.message}</Note>}
     </Card>
   ) : err && bad ? (

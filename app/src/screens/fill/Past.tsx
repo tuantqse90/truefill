@@ -7,6 +7,7 @@ import { follow, Job, Market, rpc } from '../../rpc';
 import { B2, Icon, Note } from '../../ui';
 import { about, Meter, Opt, plural, Sheet } from '../data/kit';
 import { Past as Listed, PastDone, PastProg } from './types';
+import { HERE } from '../../ui/os';
 
 const QUICK: [number, string][] = [[1, 'Newest day'], [3, '3 days'], [7, '7 days'], [14, '14 days']];
 const same = (a: number[], b: number[]) => a.length === b.length && a.every((x) => b.includes(x));
@@ -97,7 +98,7 @@ export function Past({ market, name, venue, onClose, onGot }: { market: Market; 
           const i = asked.indexOf(d.t), now = running && p?.day === d.t, waits = running && i > at && at >= 0;
           if (d.held || (running && i >= 0 && i < at)) {
             return (
-              <div key={d.t} title="On this Mac" style={{ ...tile, display: 'flex', boxSizing: 'border-box', border: '1px solid var(--ln)', padding: '9px 11px' }}>
+              <div key={d.t} title={`On ${HERE}`} style={{ ...tile, display: 'flex', boxSizing: 'border-box', border: '1px solid var(--ln)', padding: '9px 11px' }}>
                 <span style={{ fontSize: 15, fontWeight: 650 }}>{dday(d.t)}</span>
                 <span style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 12.5, fontWeight: 500, color: 'var(--mid)', whiteSpace: 'nowrap' }}><Icon n="check" s={13} w={2} c="var(--up)" />{bytes(d.keeps)}</span>
               </div>
@@ -134,8 +135,8 @@ export function Past({ market, name, venue, onClose, onGot }: { market: Market; 
           <span style={{ fontSize: 14, color: 'var(--mid)', lineHeight: 1.4 }}>
             {plan?.days ? <>
               <span style={{ display: 'block' }}>{plural(plan.days, 'day')} to download, {about(plan.seconds)}</span>
-              <span style={{ display: 'block' }}>{bytes(plan.keeps)} on this Mac after</span>
-            </> : !days.length ? `${venue} lists no day for ${name}` : !open.length ? 'Every day listed is on this Mac' : past.held?.days ? `${plural(past.held.days, 'day')} on this Mac, ${bytes(past.held.bytes)}. Pick more days` : 'Pick the days'}
+              <span style={{ display: 'block' }}>{bytes(plan.keeps)} on {HERE} after</span>
+            </> : !days.length ? `${venue} lists no day for ${name}` : !open.length ? `Every day listed is on ${HERE}` : past.held?.days ? `${plural(past.held.days, 'day')} on ${HERE}, ${bytes(past.held.bytes)}. Pick more days` : 'Pick the days'}
           </span>
           <span style={{ flex: 1 }} />
           <B2 kind="main" icon="down2" h={50} disabled={!plan?.days} style={{ fontSize: 17, borderRadius: 11, padding: '0 28px' }} onClick={() => void start()}>Download</B2>

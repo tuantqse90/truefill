@@ -13,6 +13,7 @@ import { FONT, P } from '../../theme';
 import { B2, baseOf, Card, Coin, Confirm, Icon, Named, Note, Panel } from '../../ui';
 import Publish from './Publish';
 import { BotRow, fillName, FillRow, HandOff, marketName, OfflineBar, Offline, px, stateName, TradeRow, usePaper } from './parts';
+import { HERE } from '../../ui/os';
 
 type Spread = { rank: number; lo: number; hi: number; bins: number[]; me: number; n: number; bars: number; days: number };
 type Answer = {
@@ -225,7 +226,7 @@ export default function Bot({ params }: { params: Record<string, string> }) {
       <main style={{ ...GRID, gridTemplateColumns: 'minmax(0,1fr) 360px' }}>
         <Card>
           {d ? <StackChart bars={d} items={items} start={{ n: Math.min(Math.max(since + Math.round(since * 0.15) + 24, 80), 700, d.n + 12), to: d.n + 8 }} resetKey={id} opts={{ ph: 132 }} over={over} />
-            : <Note title="No bars to show" tone={data.bars_error ? 'dn' : 'low'}>{data.bars_error || 'The market of this bot holds no bars on this Mac.'}</Note>}
+            : <Note title="No bars to show" tone={data.bars_error ? 'dn' : 'low'}>{data.bars_error || `The market of this bot holds no bars on ${HERE}.`}</Note>}
         </Card>
         <div style={{ display: 'grid', gridTemplateRows: 'auto auto minmax(0,1fr)', gap: 8, minHeight: 0, minWidth: 0 }}>
           <Holding b={b} />

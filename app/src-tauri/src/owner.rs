@@ -53,7 +53,12 @@ pub fn take(root: &Path) -> Result<(), Other> {
     Ok(())
 }
 
-fn program() -> String { std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default() }
+/// Where this program is. An AppImage unpacks into a new folder at every start, so of one the file itself counts (its runtime says
+/// which): a second start would else find "another" Truefill at work and not bring its window back.
+fn program() -> String {
+    let image = if cfg!(target_os = "linux") { std::env::var("APPIMAGE").ok().filter(|p| !p.is_empty()) } else { None };
+    image.unwrap_or_else(|| std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default())
+}
 
 /// The copy at work is this very program: ask it for its window. False = another copy, this one must wait.
 pub fn hand_over(root: &Path, o: &Other) -> bool {

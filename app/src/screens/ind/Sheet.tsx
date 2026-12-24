@@ -11,6 +11,7 @@ import { FONT, P } from '../../theme';
 import { B2, Grow, Icon, Named, Note, useDebounced } from '../../ui';
 import { Switch } from '../settings/parts';
 import { Answer, css, Info, marketName, newest, Spec, useBars, useChartList, useFigures, VIEWS } from './shared';
+import { HERE } from '../../ui/os';
 
 /** Bars asked for: the picture shows the newest 150 to 900 of them, the rest is there to drag back into. */
 const LAST = 1200;
@@ -123,7 +124,7 @@ export function Sheet({ info, at, onClose }: { info: Info; at: number | null; on
         </header>
         <div style={{ flex: 1, minHeight: 0, display: 'grid', gridTemplateColumns: 'minmax(0,1fr) 372px', borderTop: '1px solid var(--ln)' }}>
           <div ref={box} style={{ minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column', background: 'var(--well)' }}>
-            {bars.error ? <Note title={bars.error.code === 'not_found' ? `${marketName(m)} is not on this Mac yet` : 'The chart could not be read'} action={<B2 kind="main" to="data/add">Get the data</B2>}>{bars.error.code === 'not_found' ? null : bars.error.message}</Note>
+            {bars.error ? <Note title={bars.error.code === 'not_found' ? `${marketName(m)} is not on ${HERE} yet` : 'The chart could not be read'} action={<B2 kind="main" to="data/add">Get the data</B2>}>{bars.error.code === 'not_found' ? null : bars.error.message}</Note>
               : run.error ? <Note title="It could not be computed" tone="dn">{run.error.message}</Note>
               : ready && h ? <StackChart bars={d!} items={[item!]} start={view} resetKey={info.id + m.venue + m.symbol + m.tf} opts={{ ph: item!.own ? Math.round(h * 0.44) : 0, head: 1.2 }} over={over} /> : null}
           </div>

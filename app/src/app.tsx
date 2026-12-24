@@ -22,6 +22,7 @@ import data from './screens/data';
 import docs from './screens/docs';
 import start from './screens/start';
 import settings from './screens/settings';
+import { MAC, TRAY } from './ui/os';
 
 const ROUTES: Route[] = [...chart, ...ind, ...combine, ...bots, ...bring, ...test, ...fill, ...paper, ...quote, ...data, ...docs, ...start, ...settings, ...update];
 know(ROUTES);
@@ -48,14 +49,14 @@ function Top({ active }: { active?: string }) {
   useEffect(() => { count(); window.addEventListener('truefill:notes', count); return () => window.removeEventListener('truefill:notes', count); }, [count]);
   useEvents((e) => { if (e.kind === 'notify') count(); });
   return (
-    <header data-tauri-drag-region style={{ height: 52, flex: 'none', display: 'flex', alignItems: 'center', gap: 16, padding: '0 16px', paddingLeft: inApp() && navigator.platform.startsWith('Mac') ? 84 : 16, borderBottom: '1px solid var(--ln)', fontSize: 12.5, boxSizing: 'border-box' }}>
+    <header data-tauri-drag-region style={{ height: 52, flex: 'none', display: 'flex', alignItems: 'center', gap: 16, padding: '0 16px', paddingLeft: inApp() && MAC ? 84 : 16, borderBottom: '1px solid var(--ln)', fontSize: 12.5, boxSizing: 'border-box' }}>
       {inApp() ? null : <div style={{ display: 'flex', gap: 8 }} aria-hidden="true">{['#EC6A5E', '#F4BF4F', '#61C554'].map((c) => <span key={c} style={{ width: 12, height: 12, borderRadius: '50%', background: c }} />)}</div>}
       <A to="" style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 650, fontSize: 15, letterSpacing: '-.01em', color: 'var(--ink)' }}><Mark s={18} />Truefill</A>
       <nav style={{ display: 'flex', gap: 2 }}>
         {NAV.map(([n, to, i]) => <A key={n} to={to} style={{ display: 'flex', alignItems: 'center', gap: 7, height: 28, padding: '0 13px', borderRadius: 6, fontWeight: n === active ? 600 : 500, color: n === active ? 'var(--ink)' : 'var(--mid)', background: n === active ? 'var(--rai)' : 'transparent' }}><Icon n={i} s={15} />{n}</A>)}
       </nav>
       <span style={{ flex: 1 }} data-tauri-drag-region />
-      <button type="button" onClick={() => open('search')} style={{ display: 'flex', alignItems: 'center', gap: 9, width: 270, height: 32, boxSizing: 'border-box', padding: '0 10px', borderRadius: 8, border: 0, background: 'var(--rai)', color: 'var(--low)', fontSize: 12.5 }}><Icon n="search" s={14} />Search<span style={{ flex: 1 }} /><span>{navigator.platform.startsWith('Mac') ? '⌘K' : 'Ctrl K'}</span></button>
+      <button type="button" onClick={() => open('search')} style={{ display: 'flex', alignItems: 'center', gap: 9, width: 270, height: 32, boxSizing: 'border-box', padding: '0 10px', borderRadius: 8, border: 0, background: 'var(--rai)', color: 'var(--low)', fontSize: 12.5 }}><Icon n="search" s={14} />Search<span style={{ flex: 1 }} /><span>{MAC ? '⌘K' : 'Ctrl K'}</span></button>
       <button type="button" aria-label={unread ? `Notifications, ${unread} not read` : 'Notifications'} onClick={() => open('notifications')} style={{ position: 'relative', width: 32, height: 32, display: 'grid', placeItems: 'center', color: 'var(--mid)', border: 0, background: 'transparent' }}><Icon n="bell" s={17} />{unread ? <span style={{ position: 'absolute', top: 5, right: 5, width: 8, height: 8, borderRadius: '50%', background: 'var(--yel)', outline: '2px solid var(--app)' }} /> : null}</button>
       <A to="settings" label="Settings" style={{ width: 32, height: 32, display: 'grid', placeItems: 'center', color: 'var(--mid)' }}><Icon n="gear" s={17} /></A>
     </header>
@@ -142,7 +143,7 @@ export function App() {
     <div style={{ height: '100%', display: 'flex' }} data-tauri-drag-region>
       <Note title="Another Truefill is open">
         {other.version ? `Truefill ${other.version}` : 'It'} has your bots and data now. Two at once would run every paper bot twice, so this one waits.
-        Click its icon in the menu bar and choose Quit Truefill. This one starts then.
+        Click its icon in the {TRAY} and choose Quit Truefill. This one starts then.
       </Note>
     </div>
   );

@@ -7,9 +7,10 @@
 #                                        line that goes public holds a machine path, a key or text that is not English
 #   sh scripts/check_all.sh --network   also the tests that call the venues and Monad's chain, one at a time
 #                                        (Binance bans bursts; OKX's day of files is ~200 MB; a few minutes of Kuru live),
-#                                        and bots' entries of yesterday against the book Kuru's contract itself gives.
+#                                        bots' entries of yesterday against the book Kuru's contract itself gives,
+#                                        and a bot's trades priced from the command line (a few MB of day files).
 #                                        Before every release: a book that runs ahead of its time shows only here.
-#                                        These two run one after the other, beside the steps that need no network
+#                                        These run one after the other, beside the steps that need no network
 #   sh scripts/check_all.sh --screens   also scripts/screens.ts: every screen through the dev bridge in Chrome
 #   sh scripts/check_all.sh --app       also builds the debug app with its Python inside and runs its --self-check
 #
@@ -101,13 +102,13 @@ step "golden files (node golden/export.mjs)" node golden/export.mjs
 step "Python library built (.venv)" python_env
 step "data files are on scripts/data_files.txt" "$PY" -I scripts/data_files.py
 step "public text: no path, key or Vietnamese" "$PY" -I scripts/text_scan.py
-# The two network steps wait for answers most of their time, so they run beside the steps below, in a process group of their
-# own that ends with this script. One after the other: both ask Kuru's chain.
+# The network steps wait for answers most of their time, so they run beside the steps below, in a process group of their
+# own that ends with this script. One after the other: they share the venues they ask.
 NET=""
 if [ "$NETWORK" = 1 ]; then
   trap 'kill -- "-$NET" 2>/dev/null || kill "$NET" 2>/dev/null; exit 130' INT TERM
   set -m
-  { run venues cargo test -p truefill-data --test live -- --ignored --test-threads=1; run kuru kuru_entries; } &
+  { run venues cargo test -p truefill-data --test live -- --ignored --test-threads=1; run kuru kuru_entries; run cli cargo test -p truefill-cli --test cli -- --ignored; } &
   NET=$!
   set +m
 fi
@@ -116,7 +117,7 @@ step "Rust: data (venues offline, the store)" cargo test -p truefill-data
 step "Rust: fill (true fill, quoting)" cargo test -p truefill-fill
 step "Rust: live (streams, recordings)" cargo test -p truefill-live
 step "Rust: host (commands, paper, self-check)" cargo test -p truefill-host
-step "Rust: truefill test (the command line)" cargo test -p truefill-cli
+step "Rust: truefill (the command line)" cargo test -p truefill-cli
 step "Python: the library against the design" "$PY" python/tests/test_golden.py
 step "Python: the library describes itself" "$PY" python/tests/test_api.py
 step "Python: a bot or a helper file of any name" "$PY" python/tests/test_names.py
@@ -124,14 +125,16 @@ step "Python: every figure worked out twice" "$PY" python/tests/test_second.py
 step "python/DOCS.md is the library's page" docs_current
 step "screens type-check" screens_types
 step "an error report holds nothing private" bun scripts/report_check.ts
+step "the price beside a thin order book" bun scripts/price_check.ts
 if [ "$SCREENS" = 1 ]; then
   if [ -f scripts/screens.ts ]; then step "screens in Chrome" bun scripts/screens.ts; SCREENS_RAN=1; else echo "screens in Chrome: scripts/screens.ts is not here yet"; fi
 fi
 if [ "$NETWORK" = 1 ]; then
   wait "$NET"
-  for k in venues kuru; do
+  for k in venues kuru cli; do
     N=$((N + 1)); name="network: venues and Kuru's chain"
-    [ "$k" = venues ] || name="network: bots' entries on Kuru's own book"
+    [ "$k" = kuru ] && name="network: bots' entries on Kuru's own book"
+    [ "$k" = cli ] && name="network: true fill from the command line"
     printf '%-44s ' "$name"; tell "$k" "$name"
   done
   NETWORK_RAN=1

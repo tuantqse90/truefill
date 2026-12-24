@@ -2,8 +2,9 @@
 // everything the person may do on this Mac. Once per file, while the app is open.
 import { ClipboardEvent, DragEvent, ReactNode, useCallback, useRef, useState } from 'react';
 import { Confirm } from './index';
+import { THING } from './os';
 
-export const THEIRS = 'If somebody else wrote this file: Chord has not read it. It runs with full access to your Mac.';
+export const THEIRS = `If somebody else wrote this file: Chord has not read it. It runs with full access to your ${THING}.`;
 
 const asked = new Set<string>();
 /** The person said yes to this file (`bots/…` or `indicators/…`). */

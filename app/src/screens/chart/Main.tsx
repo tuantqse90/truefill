@@ -15,7 +15,9 @@ import { Navigator } from './Navigator';
 import { IndicatorsPanel } from '../ind/Panel';
 import { START, useFigures } from '../ind/shared';
 import { closeTab, openMarket, tabsOf } from './open';
+import { lastOf, Now, WIDE } from './now';
 import { BotRun, Terminal } from './Terminal';
+import { HERE } from '../../ui/os';
 
 type Row = { venue: string; symbol: string; name: string; price: number | null; change_24h: number | null; volume_24h: number | null; funding: number | null; open_interest: number | null; price_decimals: number | null; size_decimals: number | null; held: string[] };
 type List = { venue: string; markets: Row[]; why: string | null };
@@ -30,12 +32,19 @@ const caughtUp = new Map<string, number>();
 /** The indicators panel stays open across a visit to an indicator's sheet and back. */
 let panelOpen = false;
 
-/** The big price: the middle of the live book beside it, so the two never say different things; without a book, the
- *  venue's list. It alone is drawn again when the book moves. */
-function Big({ listed, book }: { listed: number; book: { current: (x: number | null) => void } }) {
-  const [mid, setMid] = useState<number | null>(null), x = mid ?? listed;
-  useEffect(() => { book.current = setMid; return () => { book.current = () => {}; }; }, [book]);
-  return <div style={{ fontSize: 60, lineHeight: 0.98, fontWeight: 650, letterSpacing: '-.04em' }}>{x === x ? price(x) : ''}</div>;
+/** The big price: the one the live book beside it gives (now.ts), so the two never say different things; without a book, the
+ *  venue's list. It alone is drawn again when the book moves. The day's change is the list's, so it is not put beside a price
+ *  far from the list's own. */
+function Big({ listed, change, book }: { listed: number; change: number | null; book: { current: (x: Now | null) => void } }) {
+  const [now, setNow] = useState<Now | null>(null), x = now ? now.price ?? NaN : listed;
+  useEffect(() => { book.current = (n) => setNow((o) => (o && n && o.price === n.price && o.why === n.why ? o : n)); return () => { book.current = () => {}; }; }, [book]);
+  if (now && now.price === null) return <div style={{ maxWidth: 300, color: 'var(--mid)', fontSize: 14, lineHeight: 1.4 }}>{now.why}</div>;
+  return (
+    <>
+      <div style={{ fontSize: 60, lineHeight: 0.98, fontWeight: 650, letterSpacing: '-.04em' }}>{x === x ? price(x) : ''}</div>
+      {change !== null && !(Math.abs(listed / x - 1) > WIDE) ? <span style={{ height: 28, display: 'flex', alignItems: 'center', padding: '0 10px', borderRadius: 7, background: toneMove(change), color: 'var(--inkon)', fontWeight: 650, fontSize: 14 }}>{pct(change)}</span> : null}
+    </>
+  );
 }
 
 export default function Main({ query }: { params: Params; query: URLSearchParams }) {
@@ -93,7 +102,7 @@ export default function Main({ query }: { params: Params; query: URLSearchParams
   // the last stored close stands in only when the venue's list has answered, or can not: it may be hours old
   const listed = venue === m.venue ? list : mine, away = venues.find((x) => x.id === m.venue)?.state === 'offline';
   const last = row?.price ?? (d && d.n && (listed.data || listed.error || away) ? d.c[d.n - 1] : NaN);
-  const mid = useRef<(x: number | null) => void>(() => {});
+  const now = useRef<(x: Now | null) => void>(() => {});
   const tfs = venues.find((x) => x.id === m.venue)?.timeframes || TFS, tabs = tabsOf(chart, m);
   const pick = (symbol: string) => { const t = venues.find((x) => x.id === venue)?.timeframes || TFS; void set(openMarket(chart, m, { venue, symbol, tf: t.includes(m.tf) ? m.tf : '1h' }, 'replace')); };
 
@@ -144,8 +153,7 @@ export default function Main({ query }: { params: Params; query: URLSearchParams
           <Btn kind="main" icon="flask" href="#/bots/new" style={{ height: 30 }}>Test a bot here</Btn>
         </div>
         <div style={{ height: 84, flex: 'none', display: 'flex', alignItems: 'center', gap: 16, padding: '0 18px', borderBottom: '1px solid var(--ln)' }}>
-          <Big key={m.venue + '/' + m.symbol} listed={last} book={mid} />
-          {row && row.change_24h !== null ? <span style={{ height: 28, display: 'flex', alignItems: 'center', padding: '0 10px', borderRadius: 7, background: toneMove(row.change_24h), color: 'var(--inkon)', fontWeight: 650, fontSize: 14 }}>{pct(row.change_24h)}</span> : null}
+          <Big key={m.venue + '/' + m.symbol} listed={last} change={row?.change_24h ?? null} book={now} />
           <Grow />
           {row ? (
             <div style={{ display: 'flex', gap: 26 }}>
@@ -156,7 +164,7 @@ export default function Main({ query }: { params: Params; query: URLSearchParams
           ) : null}
         </div>
         {bars.error ? (
-          <Note title={bars.error.code === 'not_found' ? `${m.symbol} ${tfName(m.tf)} is not on this Mac yet` : 'The chart could not be read'} action={<Btn kind="main" href={`#/data/add?${new URLSearchParams({ venue: m.venue, symbol: m.symbol, tf: m.tf })}`}>Get the data</Btn>}>{bars.error.code === 'not_found' ? 'Download its candles once and it opens at once from then on.' : bars.error.message}</Note>
+          <Note title={bars.error.code === 'not_found' ? `${m.symbol} ${tfName(m.tf)} is not on ${HERE} yet` : 'The chart could not be read'} action={<Btn kind="main" href={`#/data/add?${new URLSearchParams({ venue: m.venue, symbol: m.symbol, tf: m.tf })}`}>Get the data</Btn>}>{bars.error.code === 'not_found' ? 'Download its candles once and it opens at once from then on.' : bars.error.message}</Note>
         ) : d ? (
           <StackChart bars={d} items={items} start={jump.view || { n: Math.min(250, Math.max(30, d.n)), to: d.n + 9 }} resetKey={m.venue + m.symbol + m.tf + jump.key}
             over={(g, out, v) => { if (trades.length && out[0]) drawTrades(g, out[0], [0, out[0].y, out.W, out[0].h], d, trades, [v.to - v.n, v.to]); }}
@@ -178,7 +186,7 @@ export default function Main({ query }: { params: Params; query: URLSearchParams
       </section>
       {panel
         ? <div style={{ gridColumn: 3, gridRow: '1 / span 2', minWidth: 0, minHeight: 0, display: 'flex' }}><IndicatorsPanel onClose={() => setPanel(false)} /></div>
-        : <Depth m={m} pd={row?.price_decimals ?? null} sd={row?.size_decimals ?? 2} onMid={(x) => mid.current(x)} />}
+        : <Depth m={m} pd={row?.price_decimals ?? null} sd={row?.size_decimals ?? 2} last={lastOf(m.venue, row?.price)} onNow={(x) => now.current(x)} />}
       <Terminal narrow={panel} run={run} symbol={m.symbol} onPick={(t) => { if (d) setJump((j) => ({ view: { n: 160, to: barAt(d.t, t.t_out) + 60 }, key: j.key + 1 })); }} />
     </main>
   );

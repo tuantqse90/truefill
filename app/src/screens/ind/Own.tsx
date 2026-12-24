@@ -14,6 +14,7 @@ import { CodeEditor, Num } from '../../ui/CodeEditor';
 import { useLibrary } from '../../ui/library';
 import { usePasted } from '../../ui/theirs';
 import { After, IndBar, marketName, useBars, useChartList, useIndList } from './shared';
+import { HERE } from '../../ui/os';
 
 /** Bars asked for: the picture shows the newest 190, the rest is there to drag back into. */
 const LAST = 600;
@@ -176,7 +177,7 @@ export default function Own({ query }: { params: Params; query: URLSearchParams 
             <div style={{ minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column', gap: 8 }}>
               <Card style={{ flex: 1, minHeight: 0 }}>
                 <div ref={box} style={{ flex: 1, minHeight: 0, minWidth: 0, display: 'flex', flexDirection: 'column', background: 'var(--well)', opacity: bad && good ? 0.45 : 1 }}>
-                  {missing ? <Note title={`${marketName(m)} is not on this Mac yet`} action={<B2 kind="main" to="data/add">Get the data</B2>}>Download its candles once and your indicator draws on them.</Note>
+                  {missing ? <Note title={`${marketName(m)} is not on ${HERE} yet`} action={<B2 kind="main" to="data/add">Get the data</B2>}>Download its candles once and your indicator draws on them.</Note>
                     : err || bars.error ? <Note title="It could not be run" tone="dn">{(err || bars.error)!.message}</Note>
                     : ready && h ? <StackChart bars={d!} items={[item!]} start={{ n: 195, to: d!.n + 5 }} resetKey={file + mk} opts={{ ph: good!.own ? Math.round(h * 0.44) : 0, head: 1.2 }} over={over} />
                     : bad && !good ? <Note title="Nothing to draw yet">The picture comes back when the code runs.</Note> : null}
@@ -195,7 +196,7 @@ export default function Own({ query }: { params: Params; query: URLSearchParams 
             </div>
           </div>
         )}
-      {del && file ? <Confirm title={`Delete ${file}?`} yes="Delete" onYes={remove} onNo={() => setDel(false)}>The file is removed from this Mac. This can not be undone.</Confirm> : null}
+      {del && file ? <Confirm title={`Delete ${file}?`} yes="Delete" onYes={remove} onNo={() => setDel(false)}>The file is removed from {HERE}. This can not be undone.</Confirm> : null}
     </main>
   );
 }

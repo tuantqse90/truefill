@@ -10,6 +10,7 @@ import { B2, baseOf, Card, Grow, Icon } from '../../ui';
 import { Local, many } from './api';
 import { CrossAlert } from '../ind/shared';
 import { BigRow, CARD, Page, Switch, Ttl } from './parts';
+import { FILES, HERE, MOD, SYSTEM } from '../../ui/os';
 
 type Css = CSSProperties;
 type Pal = { app: string; pan: string; up: string; dn: string };
@@ -20,7 +21,7 @@ const LIGHT: Pal = { app: '#E6E8EA', pan: '#FFFFFF', up: '#0A63C7', dn: '#C43F18
 const half = (a: string, b: string) => `linear-gradient(90deg,${a} 50%,${b} 50%)`;
 const BOTH: Pal = { app: half(DARK.app, LIGHT.app), pan: half(DARK.pan, LIGHT.pan), up: DARK.up, dn: DARK.dn };
 const BARS: [number, boolean][] = [[40, true], [62, true], [50, false], [74, true], [58, false], [88, true], [70, false], [96, true]];
-const LOOKS: [Theme, string, Pal][] = [['dark', 'Dark', DARK], ['light', 'Light', LIGHT], ['system', 'Same as macOS', BOTH]];
+const LOOKS: [Theme, string, Pal][] = [['dark', 'Dark', DARK], ['light', 'Light', LIGHT], ['system', `Same as ${SYSTEM}`, BOTH]];
 
 /** A small picture of a theme: the choice in use has the yellow frame. */
 function Mini({ p, t, on, onClick }: { p: Pal; t: string; on: boolean; onClick: () => void }) {
@@ -102,7 +103,7 @@ export default function Settings() {
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3,minmax(0,1fr))', gap: 12, padding: '6px 20px 20px' }}>
         {LOOKS.map(([id, t, p]) => <Mini key={id} p={p} t={t} on={s.theme === id} onClick={() => void change({ theme: id })} />)}
       </div>
-      {s.theme === 'system' ? <div style={{ padding: '0 20px 18px', fontSize: 14, color: 'var(--mid)' }}>macOS is {sys ? 'light' : 'dark'} now</div> : null}
+      {s.theme === 'system' ? <div style={{ padding: '0 20px 18px', fontSize: 14, color: 'var(--mid)' }}>{SYSTEM} is {sys ? 'light' : 'dark'} now</div> : null}
       {saveErr ? <div role="alert" style={{ padding: '0 20px 18px', fontSize: 14, color: 'var(--dn)' }}>{saveErr}</div> : null}
     </Card>
   );
@@ -113,8 +114,8 @@ export default function Settings() {
       <Line right={<B2 kind="ghost" onClick={() => go('update')}>Open</B2>}>What's new</Line>
       <Line right={<Switch on={s.updates !== false} onChange={(v) => void change({ updates: v })} label="Look for a new version once a day" />}>Look for a new version once a day</Line>
       <Line right={<span style={BIG}>{state.indicators.toLocaleString('en-US')}</span>}>Indicators</Line>
-      <Line right={<span style={BIG}>{state.markets_held.toLocaleString('en-US')}</span>}>Markets on this Mac</Line>
-      <Line right={<><B2 kind="ghost" onClick={() => open('search')} style={{ marginRight: 4 }}>Open</B2><Kbd>{navigator.platform.startsWith('Mac') ? '⌘' : 'Ctrl'}</Kbd><Kbd>K</Kbd></>}>Search</Line>
+      <Line right={<span style={BIG}>{state.markets_held.toLocaleString('en-US')}</span>}>Markets on {HERE}</Line>
+      <Line right={<><B2 kind="ghost" onClick={() => open('search')} style={{ marginRight: 4 }}>Open</B2><Kbd>{MOD}</Kbd><Kbd>K</Kbd></>}>Search</Line>
     </Card>
   );
   const tests = (
@@ -147,7 +148,7 @@ export default function Settings() {
   );
   const data = (
     <Card style={CARD}>
-      <Ttl right={<B2 kind="ghost" h={30} onClick={() => void folder()}>Open in Finder</B2>}>Data on this Mac</Ttl>
+      <Ttl right={<B2 kind="ghost" h={30} onClick={() => void folder()}>Open in {FILES}</B2>}>Data on {HERE}</Ttl>
       <div style={{ padding: '0 20px 20px', flex: 1, display: 'flex', flexDirection: 'column', justifyContent: 'center', gap: 16, minHeight: 0 }}>
         {local.error && !l ? <span role="alert" style={{ fontSize: 15, color: 'var(--dn)' }}>{local.error.message}</span>
           : <span style={{ fontSize: 96, lineHeight: 1, fontWeight: 650, letterSpacing: '-.045em', whiteSpace: 'nowrap' }}>{l ? bytes(l.bytes) : ' '}</span>}

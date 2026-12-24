@@ -82,7 +82,9 @@ fn what_is_wrong_is_said_with_exit_code_2() {
         (vec!["test", &b, "--data", &no_close], "No column is called close."),
         (vec!["test", &b, "--data", &three], "holds 3 candles: the range holds no bars to trade"),
         (vec!["test", &b, "--data", &tfd], "python -m truefill test reads a .tfd"),
-        (vec!["test", &b, "--data", &three, "--fill"], "not in this version"),
+        // true fill: what does not belong together is refused before anything is asked of a venue
+        (vec!["test", &b, "--data", &three, "--market", "SOL"], "--market goes with --fill"),
+        (vec!["test", &b, "--data", &three, "--fill", "--zone", "+7"], "--zone belongs to a list of trades"),
         // a bot or a parameter that is not there, and a share written as a whole number: said before the test
         (vec!["test", &b, "--data", &three, "--name", "Other"], "has no bot called Other: it has MaCross."),
         (vec!["test", &b, "--data", &three, "--set", "nope=3"], "MaCross has no parameter called nope: it has fast, slow, stop, take."),
@@ -224,6 +226,55 @@ fn what_the_bot_prints_and_where_it_stopped_is_said() {
     let _ = std::fs::remove_dir_all(d);
 }
 
+/// True fill from the command line, for real: OKX's own candles as a CSV, a bot that trades on one day of them, and that day's
+/// file. The bot's list is the same one the command `fill` reads, so both ways give one figure.
+#[test]
+#[ignore = "calls OKX (about 40 requests and a few MB of day files)"]
+fn a_bots_trades_are_priced_on_okxs_day_files() {
+    let d = dir("fill");
+    let host = truefill_host::Host::open(truefill_host::Config { root: d.join("host"), python: python(), pythonpath: None }).unwrap();
+    let ask = |cmd: &str, a: Value| { let v = truefill_host::dispatch(&host, cmd, a); assert_eq!(v["ok"], true, "{cmd}: {v}"); v["result"].clone() };
+    let day = 86_400_000i64;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+    // whole days, and OKX has had two days to publish the last of them
+    let to = now - now % day - 2 * day;
+    let key = serde_json::json!({ "venue": "okx", "symbol": "SUSHI-USDT-SWAP", "tf": "15m" });
+    let job = ask("market.download", serde_json::json!({ "market": key, "from": to - 9 * day, "to": to }))["job"].clone();
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    while ask("job.get", serde_json::json!({ "id": job }))["state"] == "running" { assert!(std::time::Instant::now() < end, "the candles took two minutes"); std::thread::sleep(std::time::Duration::from_millis(200)); }
+    let b = ask("market.bars", serde_json::json!({ "market": key }));
+    let col = |k: &str| b[k].as_array().unwrap().clone();
+    let (t, o, h, l, c, v) = (col("t"), col("o"), col("h"), col("l"), col("c"), col("v"));
+    let write = |name: &str, times: f64| {
+        let mut s = String::from("time,open,high,low,close,volume\n");
+        for i in 0..t.len() { let x = |s: &[Value]| s[i].as_f64().unwrap() * times; s += &format!("{},{:?},{:?},{:?},{:?},{}\n", t[i], x(&o), x(&h), x(&l), x(&c), v[i]); }
+        let p = d.join(name);
+        std::fs::write(&p, s).unwrap();
+        p.display().to_string()
+    };
+    let (csv, other) = (write("SUSHI_15m.csv", 1.0), write("SUSHI_other.csv", 1.0013));
+    // four trades of $200 within the last whole day: in at 02:00, 08:00, 14:00 and 20:00, out two hours later
+    let bot = d.join("four.py");
+    std::fs::write(&bot, format!("from truefill import Bot\n\nclass Four(Bot):\n    def on_bar(self, bar):\n        at = (int(bar.time) - {}) // 900000\n        if 0 <= at < 96 and at % 24 == 8: self.buy(200)\n        if 0 <= at < 96 and at % 24 == 16: self.close()\n", to - day)).unwrap();
+    let (bot, py) = (bot.display().to_string(), ["test", "", "--fill", "--data"]);
+    let on = |csv: &str, more: &[&str]| { let mut a = vec![py[0], &bot, py[2], py[3], csv]; a.extend(more); truefill(&a) };
+
+    let (code, out, err) = on(&csv, &[]);
+    assert!(code == 1 && out.contains("On SUSHI-USDT-SWAP. Every trade: 4 trades, 1 file, ") && err.starts_with("No day was read yet: add --yes."), "{code} {out} {err}");
+    let (code, out, err) = on(&csv, &["--yes", "--json"]);
+    let doc: Value = serde_json::from_str(out.trim()).unwrap();
+    let r = &doc["fill"]["list"]["result"];
+    assert!(code == 0 && r["priced"] == 4 && r["none"] == 0 && r["rows"].as_array().unwrap().len() == 4, "{code} {err} {r}");
+    // it pays the spread both ways: worse than the candles by a little, not by a lot
+    let (mine, real) = (r["mine"].as_f64().unwrap(), r["net"].as_f64().unwrap());
+    assert!((mine - doc["test"]["all"]["net"].as_f64().unwrap()).abs() < 1e-6 && real < mine && mine - real < 8.0, "{real} of {mine}");
+    // candles of nobody's: no figure
+    let (code, out, err) = on(&other, &["--yes"]);
+    assert!(code == 1 && !out.contains("What a real fill leaves") && err.contains("Too few candles match the prices of OKX or Binance perpetuals of SUSHI exactly."), "{code} {out} {err}");
+    drop(host);
+    let _ = std::fs::remove_dir_all(d);
+}
+
 #[test]
 fn version_and_help() {
     let (mut out, mut err) = (Vec::new(), Vec::new());
@@ -233,5 +284,6 @@ fn version_and_help() {
     assert_eq!(run(&["--help".into()], &mut Io { out: &mut out, err: &mut err, live: false }), 0);
     let help = String::from_utf8_lossy(&out);
     assert!(help.contains("A time that carries no zone is read as UTC") && help.contains("like any program on this computer, with your rights"));
+    assert!(help.contains("truefill fill <trades>") && help.contains("Without it the command says how many trades OKX has the book for"));
     assert_eq!(run(&[], &mut Io { out: &mut out, err: &mut err, live: false }), 2);
 }

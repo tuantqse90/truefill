@@ -13,6 +13,7 @@ import { B2, Icon, Named, Note } from '../../ui';
 import { BookWall } from '../../chart/BookInd';
 import { Answer, IndBar, Info, marketName, newest, px, Spec, useBars, useChartList, useFigures, useIndList, VIEWS } from './shared';
 import { Sheet } from './Sheet';
+import { HERE } from '../../ui/os';
 
 /** Bars asked for: the widest picture shows 400 of them. */
 const LAST = 402;
@@ -107,7 +108,7 @@ export default function Wall({ params, query }: { params: Params; query: URLSear
       <IndBar on={cat} list={L} right={now} />
       {all.error ? <Note title="The indicators could not be listed" tone="dn">{all.error.message}</Note>
         : params.id && L && !open ? <Note title="There is no such indicator" action={<B2 to="ind">All indicators</B2>} />
-        : bars.error && cat !== 'book' ? <Note title={missing ? `${marketName(m)} is not on this Mac yet` : 'The chart could not be read'} action={<B2 kind="main" to="data/add">Get the data</B2>}>{missing ? 'Download its candles once and every indicator draws on them.' : bars.error.message}</Note>
+        : bars.error && cat !== 'book' ? <Note title={missing ? `${marketName(m)} is not on ${HERE} yet` : 'The chart could not be read'} action={<B2 kind="main" to="data/add">Get the data</B2>}>{missing ? 'Download its candles once and every indicator draws on them.' : bars.error.message}</Note>
         : many.error && cat !== 'book' ? <Note title="The indicators could not be computed" tone="dn">{many.error.message}</Note>
         : cat === 'book' ? <BookWall market={m} />
         : (

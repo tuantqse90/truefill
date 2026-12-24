@@ -6,7 +6,8 @@
 //! stays is the list and the prices. A trade whose day OKX does not have says so and gets no figure.
 //!
 //! `bring.tests` names the saved tests a list can be laid beside, `bring.beside` lays it beside one of them, trade by trade
-//! (`bring/beside.rs`). Both read what is on this Mac and nothing else.
+//! (`bring/beside.rs`). Both read what is on this Mac and nothing else. `bring.candles` says whose candles a test ran on, for the days
+//! its trades would be priced on (`brought/candles.rs`, the command line's).
 //!
 //! On this Mac: `brought/<id>.list.json` = the trades of the file, `brought/<id>.json` = what was read, chosen and priced.
 
@@ -28,6 +29,8 @@ use super::bring::{bar, late, read, Brought};
 use super::bring_price::{days_of, in_bar, Gone, Pricer, Unpriced, ABOUT};
 use crate::ctx::{bad, failed, missing, now_ms, str_of, Fail, Host, Key, Res};
 use crate::jobs::Run;
+
+mod candles;
 
 const DAY: i64 = 86_400_000;
 const HOUR: i64 = 3_600_000;
@@ -177,6 +180,7 @@ pub fn call(h: &Arc<Host>, verb: &str, a: &Value) -> Res {
         "remove" => remove(h, a),
         "tests" => which(h, a),
         "beside" => lay(h, a),
+        "candles" => candles::call(h, a),
         _ => super::unknown("bring", verb),
     }
 }
@@ -190,9 +194,9 @@ fn id_of(a: &Value) -> Result<&str, Fail> {
 }
 fn head_file(id: &str) -> String { format!("brought/{id}.json") }
 fn list_file(id: &str) -> String { format!("brought/{id}.list.json") }
-fn head(h: &Host, a: &Value) -> Result<Head, Fail> { h.read::<Head>(&head_file(id_of(a)?)).ok_or_else(|| missing("That list of trades is not on this Mac any more.")) }
+fn head(h: &Host, a: &Value) -> Result<Head, Fail> { h.read::<Head>(&head_file(id_of(a)?)).ok_or_else(|| missing(format!("That list of trades is not on {} any more.", crate::ctx::HERE))) }
 fn lot(h: &Host, x: &Head) -> Result<Lot, Fail> {
-    let mut l = h.read::<List>(&list_file(&x.id)).ok_or_else(|| missing("The trades of that file are not on this Mac any more. Bring the file again."))?;
+    let mut l = h.read::<List>(&list_file(&x.id)).ok_or_else(|| missing(format!("The trades of that file are not on {} any more. Bring the file again.", crate::ctx::HERE)))?;
     if x.market >= l.markets.len() { return Err(bad("The file has no such market.")); }
     Ok(l.markets.swap_remove(x.market))
 }
@@ -270,7 +274,7 @@ fn take(h: &Arc<Host>, a: &Value) -> Res {
 /// length of a bar shows on the right clock only.
 fn on_clock(h: &Host, x: &mut Head, z: i64) -> Result<(), Fail> {
     if x.zoned || x.zone == z { x.zone = z; return Ok(()); }
-    let l = h.read::<List>(&list_file(&x.id)).ok_or_else(|| missing("The trades of that file are not on this Mac any more. Bring the file again."))?;
+    let l = h.read::<List>(&list_file(&x.id)).ok_or_else(|| missing(format!("The trades of that file are not on {} any more. Bring the file again.", crate::ctx::HERE)))?;
     x.zone = z;
     x.step = bar(l.markets.iter().flat_map(|m| &m.trades).flat_map(|t| [t.t_in - z * 60_000, t.t_out - z * 60_000]));
     Ok(())

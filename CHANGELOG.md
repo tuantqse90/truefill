@@ -4,6 +4,17 @@ What changed in Truefill, newest first. The download page (getchord.xyz/truefill
 so a new entry goes here, in the same shape: `## <version> · <day> <month> <year>`, one line that says what the version
 is, then one bullet per change.
 
+## 0.1.7 · 24 Dec 2026
+
+True fill from the command line.
+
+- **`truefill test my_bot.py --data candles.csv --fill`** runs the test and prices its trades on a real order book, as Bring trades does in the app. **`truefill fill trades.csv`** does it for the list of another tester. Both first say how many trades can be checked and how much has to be downloaded, and read nothing until you add `--yes`. For now the command is built from the source (README).
+- On the command line your bot's candles are compared with the venue's own on every day that would be priced. When one of those days differs, it is named and there is no figure: the file is another venue's, or its times are not UTC all year.
+- Bring trades now says under the result when a list is a report of Truefill's own: such a report is not compared with a venue's prices.
+- The Chart's large price is the last price when one side of the order book is all but empty, and when there is no such price it says so. Before, it was the middle of that book, far from any trade: MON on Kuru once read 0.0145 while it traded at 0.0087.
+- With one side of the book empty, Depth shows the other side and the trades. Before, it said that it was still connecting.
+- Monte, the order book simulator under true fill, moves to 0.4.0 without moving one fill.
+
 ## 0.1.6 · 24 Dec 2026
 
 The trades of another tester on a real order book, and a price limit at true fill.

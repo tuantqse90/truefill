@@ -7,6 +7,7 @@ import { rpc, RpcError, useRpc } from '../../rpc';
 import { B2, Coin, Confirm, Grow, Icon, Named, Note } from '../../ui';
 import { BRING } from '../bring';
 import { BotRow, makerOnly, marketName, sameMarket, Spark, troubleLine } from './parts';
+import { HERE } from '../../ui/os';
 
 type PaperBot = { id: string; file: string; state: string };
 type Filter = 'All' | 'On paper' | 'Tested' | 'Not tested';
@@ -128,7 +129,7 @@ export default function Bots() {
         : !list.data ? <div style={{ flex: 1 }} />
         : !rows.length && !helpers.length ? <Note title={NONE[filter]} action={filter === 'All' ? <B2 kind="main" to="bots/new" icon="plus">New bot</B2> : <B2 onClick={() => setFilter('All')}>Show all</B2>} />
         : <div className="scroll" style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', gap: 8 }}>{[...rows, ...helpers].map(row)}</div>}
-      {gone ? <Confirm title={`Delete ${gone.file}?`} yes="Delete" onYes={remove} onNo={() => setGone(null)}>{gone.used_by?.length ? `${gone.used_by.join(', ')} ${gone.used_by.length === 1 ? 'imports' : 'import'} it. ` : ''}The file is removed from this Mac. This can not be undone.</Confirm> : null}
+      {gone ? <Confirm title={`Delete ${gone.file}?`} yes="Delete" onYes={remove} onNo={() => setGone(null)}>{gone.used_by?.length ? `${gone.used_by.join(', ')} ${gone.used_by.length === 1 ? 'imports' : 'import'} it. ` : ''}The file is removed from {HERE}. This can not be undone.</Confirm> : null}
     </main>
   );
 }

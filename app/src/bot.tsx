@@ -5,6 +5,7 @@ import { tfName } from './fmt';
 import { A, seg } from './router';
 import { rpc } from './rpc';
 import { B2, baseOf, Coin, Icon, IconName } from './ui';
+import { HERE } from './ui/os';
 
 export type Market = { venue: string; symbol: string; tf: string };
 export type BotMeta = {
@@ -51,7 +52,7 @@ export function MarketPick({ market, onPick }: { market: Market; onPick: (m: Mar
       </button>
       {open ? (
         <div role="listbox" style={{ position: 'absolute', zIndex: 30, top: 38, left: 0, minWidth: 260, maxHeight: 320, overflow: 'auto', background: 'var(--pan)', border: '1px solid var(--ln)', borderRadius: 10, padding: 5, boxShadow: '0 12px 32px rgba(0,0,0,.35)' }}>
-          {held === null ? null : held.length === 0 ? <div style={{ padding: '10px 12px', color: 'var(--mid)', fontSize: 12.5 }}>No market on this Mac yet</div> : held.map((h) => {
+          {held === null ? null : held.length === 0 ? <div style={{ padding: '10px 12px', color: 'var(--mid)', fontSize: 12.5 }}>No market on {HERE} yet</div> : held.map((h) => {
             const on = h.venue === market.venue && h.symbol === market.symbol && h.tf === market.tf;
             return (
               <button key={`${h.venue}/${h.symbol}/${h.tf}`} type="button" role="option" aria-selected={on} onClick={() => { setOpen(false); if (!on) onPick({ venue: h.venue, symbol: h.symbol, tf: h.tf }); }}

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { fix, span, tfName } from '../../fmt';
 import { Market, rpc, RpcError, useEvents } from '../../rpc';
 import { baseOf, Icon } from '../../ui';
+import { HERE } from '../../ui/os';
 
 export type State = 'running' | 'waiting' | 'stopped' | 'failed';
 /** An open position. `price` is the venue's price when `live`, else the last close; `profit` is after the entry fee and funding. */
@@ -89,7 +90,7 @@ export function OfflineBar({ off, onRetry, busy }: { off: Offline; onRetry: () =
   return (
     <div role="status" title={off.why} style={{ margin: '8px 8px 0', borderRadius: 10, background: 'var(--dn)', color: 'var(--inkon)', height: 56, flex: 'none', display: 'flex', alignItems: 'center', gap: 14, padding: '0 10px 0 18px', fontSize: 16, fontWeight: 650, whiteSpace: 'nowrap', minWidth: 0 }}>
       <Icon n="warn" s={20} w={2} />
-      {off.code === 'io' ? 'The disk refused a write' : held ? `${off.name} told this Mac to wait` : `${off.name} stopped answering`} {since(off.since, now)}
+      {off.code === 'io' ? 'The disk refused a write' : held ? `${off.name} told ${HERE} to wait` : `${off.name} stopped answering`} {since(off.since, now)}
       <span style={{ fontWeight: 500, fontSize: 14, overflow: 'hidden', textOverflow: 'ellipsis' }}>{off.bots === 1 ? '1 bot holds its position and trades' : `${off.bots} bots hold their positions and trade`} nothing until it is back</span>
       <span style={{ flex: 1 }} />
       {held ? null : <button type="button" onClick={onRetry} disabled={busy} style={{ height: 36, padding: '0 16px', borderRadius: 8, border: 0, background: 'var(--inkon)', color: 'var(--dn)', font: '650 14px/1 var(--font)', opacity: busy ? 0.6 : 1 }}>{busy ? 'Asking' : 'Try now'}</button>}

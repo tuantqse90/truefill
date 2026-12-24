@@ -89,7 +89,7 @@ fn state(h: &Host, start: bool) -> Value {
     let news: Vec<&Entry> = if newer.is_some() { k.news.iter().filter(|e| release::later(&e.version, VERSION)).collect() } else { vec![] };
     json!({
         "version": VERSION,
-        "chip": if cfg!(windows) { "Windows" } else if std::env::consts::ARCH == "x86_64" { "Intel" } else { "Apple silicon" },
+        "chip": if cfg!(windows) { "Windows" } else if cfg!(target_os = "linux") { "Linux" } else if std::env::consts::ARCH == "x86_64" { "Intel" } else { "Apple silicon" },
         "on": on(h),
         "checked": if k.checked > 0 { json!(k.checked) } else { Value::Null },
         "error": k.error,

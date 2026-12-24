@@ -6,6 +6,7 @@ import { CSSProperties, ReactNode, useEffect, useState } from 'react';
 import { pct } from '../../fmt';
 import { rpc, useEvents } from '../../rpc';
 import { B2, Icon } from '../../ui';
+import { HERE } from '../../ui/os';
 
 type State = {
   state: 'none' | 'waiting' | 'published'; name: string; by: string; say: string; lines: number; code: string;
@@ -104,7 +105,7 @@ export default function Publish({ id, market, onClose }: { id: string; market: s
             <Row icon="up">Every paper trade from now on</Row>
           </div>
           <div>
-            <div style={label}>Stays on this Mac</div>
+            <div style={label}>Stays on {HERE}</div>
             <Row icon="lock">Exchange keys</Row>
             <Row icon="lock">Real trades</Row>
             <Row icon="lock">Other bots and data</Row>

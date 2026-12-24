@@ -7,6 +7,7 @@ import { Market, rpc, useRpc } from '../../rpc';
 import { Coin, Icon, IconName, tidy, useDebounced } from '../../ui';
 import { IC } from '../../ui/icons';
 import { openMarket } from './open';
+import { HERE } from '../../ui/os';
 
 type Hit = { kind: 'market' | 'bot' | 'ind' | 'do'; title: string; sub?: string | null; value?: number | null; to?: string; market?: Market | null; symbol?: string; icon?: string; held?: boolean; error?: boolean };
 type Found = { q: string; groups: { group: string; items: Hit[] }[] };
@@ -57,7 +58,7 @@ function Search({ onClose }: { onClose: () => void }) {
                   <button key={g.group + me} type="button" onClick={() => void act(h)} onPointerMove={() => { if (at !== me) setAt(me); }} style={{ display: 'flex', alignItems: 'center', gap: 12, height: 46, width: 'calc(100% - 16px)', padding: '0 14px', margin: '0 8px', border: 0, borderRadius: 9, background: on ? 'var(--sel)' : 'transparent', color: 'var(--ink)', fontSize: 15, textAlign: 'left', boxSizing: 'border-box' }}>
                     {h.kind === 'market' ? <Coin s={h.symbol || h.title} z={26} /> : tile((h.kind === 'bot' ? 'bot' : h.kind === 'ind' ? 'ind' : h.icon && h.icon in IC ? h.icon : 'fwd') as IconName)}
                     <span style={{ fontWeight: 600, whiteSpace: 'nowrap' }}>{h.kind === 'market' ? tidy(h.title) : h.title}</span>
-                    <span style={{ color: h.error ? 'var(--dn)' : 'var(--mid)', fontSize: 13.5, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{h.sub}{h.kind === 'market' && h.held ? ', on this Mac' : ''}</span>
+                    <span style={{ color: h.error ? 'var(--dn)' : 'var(--mid)', fontSize: 13.5, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{h.sub}{h.kind === 'market' && h.held ? `, on ${HERE}` : ''}</span>
                     <span style={{ flex: 1 }} />
                     {h.value === null || h.value === undefined ? null : h.kind === 'bot' ? <span style={{ fontSize: 14, fontWeight: 650, color: h.value >= 0 ? 'var(--up)' : 'var(--dn)' }}>{money(h.value, 0)}</span> : <span style={{ fontSize: 14 }}>{price(h.value)}</span>}
                     {on ? <span aria-hidden="true" style={{ width: 24, height: 24, borderRadius: 6, background: 'var(--ink)', color: 'var(--app)', display: 'grid', placeItems: 'center', fontSize: 13 }}>↵</span> : null}

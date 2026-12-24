@@ -7,6 +7,7 @@ import { Market, useRpc } from '../../rpc';
 import { B2, Coin, Icon, Note } from '../../ui';
 import { DataBody } from './Data';
 import { about, Close, Gaps, Meter, num, Sheet, trouble, useDownload } from './kit';
+import { HERE } from '../../ui/os';
 
 const year = (t: number) => new Date(t).getUTCFullYear();
 /** "15 Jun 16:00", or "15 Jun 2025 16:00" where the year has to be said. */
@@ -30,7 +31,7 @@ export default function Gap({ params }: { params: Params; query: URLSearchParams
   );
   let body;
   if (!d) {
-    body = g.error ? <>{head(`${market.symbol} ${tfName(market.tf)}`)}<div style={{ display: 'flex', minHeight: 260 }}><Note title={g.error.code === 'not_found' ? 'This market is not on this Mac' : 'The gaps could not be read'} action={<B2 kind="main" icon="plus" to="data/add">Add data</B2>}>{g.error.message}</Note></div></> : <>{head(`${market.symbol} ${tfName(market.tf)}`)}<div style={{ height: 420 }} /></>;
+    body = g.error ? <>{head(`${market.symbol} ${tfName(market.tf)}`)}<div style={{ display: 'flex', minHeight: 260 }}><Note title={g.error.code === 'not_found' ? `This market is not on ${HERE}` : 'The gaps could not be read'} action={<B2 kind="main" icon="plus" to="data/add">Add data</B2>}>{g.error.message}</Note></div></> : <>{head(`${market.symbol} ${tfName(market.tf)}`)}<div style={{ height: 420 }} /></>;
   } else {
     const x = (t: number) => ((t - d.first) / (d.end - d.first)) * 100;
     const it = job?.progress?.items?.[0], failed = job && job.state === 'failed' ? job.error : !job && d.error ? d.error : null;
@@ -58,7 +59,7 @@ export default function Gap({ params }: { params: Params; query: URLSearchParams
         {head(title)}
         <div style={{ padding: '10px 28px 22px', display: 'flex', alignItems: 'flex-end', gap: 18 }}>
           <span style={{ fontSize: 120, lineHeight: 0.95, fontWeight: 650, letterSpacing: '-.05em', whiteSpace: 'nowrap' }}>{num(d.missing)}</span>
-          <span style={{ fontSize: 17, color: 'var(--mid)', paddingBottom: 12 }}>{d.missing === 1 ? 'bar' : 'bars'} missing in {span(d.end - d.first)}, {pct(d.share, d.share > 0.999 ? 3 : 1, false)} on this Mac</span>
+          <span style={{ fontSize: 17, color: 'var(--mid)', paddingBottom: 12 }}>{d.missing === 1 ? 'bar' : 'bars'} missing in {span(d.end - d.first)}, {pct(d.share, d.share > 0.999 ? 3 : 1, false)} on {HERE}</span>
         </div>
         <div style={{ padding: '0 28px 22px' }}>
           <div role="img" aria-label={`${d.count} gaps on the time line`} style={{ position: 'relative', height: 52, borderRadius: 10, background: 'var(--up)', overflow: 'hidden' }}>
@@ -77,7 +78,7 @@ export default function Gap({ params }: { params: Params; query: URLSearchParams
           ))}
           {d.count > d.gaps.length ? <div style={{ height: 44, display: 'flex', alignItems: 'center', borderTop: '1px solid var(--grid)', color: 'var(--mid)', fontSize: 14 }}>and {num(d.count - d.gaps.length)} more</div> : null}
         </div>
-        {failed ? <div role="alert" style={{ display: 'flex', gap: 10, padding: '16px 28px 0', fontSize: 14, lineHeight: 1.45 }}><Icon n="warn" s={17} c="var(--dn)" w={1.8} style={{ marginTop: 2 }} /><span><b style={{ fontWeight: 650 }}>{trouble(d.venue_name, failed)}.</b> <span style={{ color: 'var(--mid)' }}>{failed.message} What is on this Mac stays.</span></span></div> : null}
+        {failed ? <div role="alert" style={{ display: 'flex', gap: 10, padding: '16px 28px 0', fontSize: 14, lineHeight: 1.45 }}><Icon n="warn" s={17} c="var(--dn)" w={1.8} style={{ marginTop: 2 }} /><span><b style={{ fontWeight: 650 }}>{trouble(d.venue_name, failed)}.</b> <span style={{ color: 'var(--mid)' }}>{failed.message} What is on {HERE} stays.</span></span></div> : null}
         {dl.error ? <div role="alert" style={{ padding: '16px 28px 0', fontSize: 14, color: 'var(--dn)' }}>{dl.error.message}</div> : null}
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 14, padding: '16px 28px 20px', marginTop: 20, borderTop: '1px solid var(--ln)' }}>
           {running ? <>

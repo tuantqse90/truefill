@@ -4,6 +4,7 @@ import { ReactNode, useEffect, useState } from 'react';
 import { rpc } from '../rpc';
 import { B2, Grow } from './index';
 import { Facts, issue, mail, stamp, write } from './report';
+import { HERE } from './os';
 
 const NEVER = ['Your code and your bots\' names', 'Your trades, results and balances', 'Keys and wallet addresses', 'Your name and your folders'];
 
@@ -43,7 +44,7 @@ export default function ErrorReport({ error, whole, at, onClose, onDelete }: { e
             <div style={{ fontWeight: 650, marginTop: 26 }}>Send it yourself, if you want to</div>
             {way(<B2 kind="ink" h={40} disabled={none} onClick={() => void out(mail(text!))}>Write a mail</B2>, 'To hello@getchord.xyz. We see your address and can answer.')}
             {way(<B2 h={40} disabled={none} onClick={() => void out(issue(text!))}>Open an issue on GitHub</B2>, 'Public. Everybody can read it, with your GitHub name.')}
-            {way(<B2 h={40} disabled={none} onClick={() => void save()}>Save as a file</B2>, 'Stays on this Mac.')}
+            {way(<B2 h={40} disabled={none} onClick={() => void save()}>Save as a file</B2>, `Stays on ${HERE}.`)}
             {note ? <div role="status" style={{ marginTop: 16, fontSize: 13, lineHeight: 1.4, color: note.bad ? 'var(--dn)' : 'var(--ink)' }}>{note.text}{saved ? <> <button type="button" onClick={() => void rpc('files.open_folder', { path: saved }).catch(() => {})} style={{ border: 0, padding: 0, background: 'none', color: 'var(--ink)', font: 'inherit', textDecoration: 'underline', textUnderlineOffset: 3, cursor: 'pointer' }}>Show it</button></> : null}</div> : null}
           </div>
         </div>

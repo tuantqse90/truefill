@@ -10,6 +10,7 @@ import { A, seg } from '../../router';
 import { Market, useRpc } from '../../rpc';
 import { B2, Card, Grow, Icon } from '../../ui';
 import { Answer, CATS, css, Ic, Info, marketName, ownFile, Spec, useBars, useChartList, useIndList, VIEWS } from './shared';
+import { HERE } from '../../ui/os';
 
 /** Bars asked for: a small picture shows at most 200 of them. */
 const LAST = 202;
@@ -96,7 +97,7 @@ export function IndicatorsPanel({ onClose }: { onClose: () => void }) {
       </div>
       <div data-k="rows" style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: '0 6px', display: 'flex', flexDirection: 'column', borderTop: '1px solid var(--ln)' }}>
         {all.error ? <div role="alert" style={{ padding: '18px 10px', fontSize: 13, color: 'var(--dn)' }}>The indicators could not be listed. {all.error.message}</div> : null}
-        {bars.error || many.error ? <div role="alert" style={{ padding: '10px 10px 4px', fontSize: 12.5, color: 'var(--mid)' }}>{bars.error?.code === 'not_found' ? `No pictures: ${marketName(m)} is not on this Mac yet.` : `No pictures: ${(bars.error || many.error)!.message}`}</div> : null}
+        {bars.error || many.error ? <div role="alert" style={{ padding: '10px 10px 4px', fontSize: 12.5, color: 'var(--mid)' }}>{bars.error?.code === 'not_found' ? `No pictures: ${marketName(m)} is not on ${HERE} yet.` : `No pictures: ${(bars.error || many.error)!.message}`}</div> : null}
         {rows.map((x) => <Row key={x.id} x={x} d={d} ans={by[x.id] || null} on={onChart.has(x.id)} flip={flip} />)}
         {showBook && book.length ? (
           <A to="ind?cat=book" style={{ display: 'flex', alignItems: 'center', gap: 12, height: 54, flex: 'none', margin: '4px 2px 8px', padding: '0 12px', borderRadius: 10, background: 'var(--rai)', color: 'var(--ink)', fontSize: 14, fontWeight: 650 }}>

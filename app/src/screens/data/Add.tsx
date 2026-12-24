@@ -9,6 +9,7 @@ import { Market, rpc, RpcError, useRpc } from '../../rpc';
 import { B2, Coin, Icon, Note, useDebounced } from '../../ui';
 import { DataBody } from './Data';
 import { about, Close, Item, itemText, Live, Meter, num, Opt, plural, Problem, Sheet, trouble, useDownload, Venue } from './kit';
+import { HERE } from '../../ui/os';
 
 type Listed = { venue: string; symbol: string; name: string; price: number | null; volume_24h: number | null; held: string[] };
 type List = { venue: string; t: number; fresh: boolean; why: string | null; problem: Problem | null; banned_until: number | null; markets: Listed[] };
@@ -137,7 +138,7 @@ export default function Add({ query }: { params: Params; query: URLSearchParams 
             <span style={{ fontSize: 48, lineHeight: 1, fontWeight: 650, letterSpacing: '-.036em', whiteSpace: 'nowrap' }}>{running ? `${Math.round((pr?.share || 0) * 100)}%` : num(got)}</span>
             <span style={{ fontSize: 14, color: job.state === 'failed' ? 'var(--dn)' : 'var(--mid)', minWidth: 0 }}>
               {running ? (pr?.phase === 'waiting' ? `Waiting for ${plural(pr.ahead || 1, 'other download')} on ${v?.name}` : pr && pr.left_s !== null ? `${about(pr.left_s)} left` : 'Starting')
-                : job.state === 'done' ? `new ${got === 1 ? 'bar' : 'bars'} on this Mac` : job.state === 'cancelled' ? `new ${got === 1 ? 'bar' : 'bars'} kept, the download was stopped` : (got ? `new ${got === 1 ? 'bar' : 'bars'} kept. ` : '') + trouble(v?.name || 'The venue', job.error || { code: 'failed' })}
+                : job.state === 'done' ? `new ${got === 1 ? 'bar' : 'bars'} on ${HERE}` : job.state === 'cancelled' ? `new ${got === 1 ? 'bar' : 'bars'} kept, the download was stopped` : (got ? `new ${got === 1 ? 'bar' : 'bars'} kept. ` : '') + trouble(v?.name || 'The venue', job.error || { code: 'failed' })}
             </span>
             <span style={{ flex: 1 }} />
             {running ? <B2 icon="stop" h={50} style={{ fontSize: 17, borderRadius: 11, padding: '0 28px' }} onClick={dl.stop}>Stop</B2> : <>
@@ -173,7 +174,7 @@ export default function Add({ query }: { params: Params; query: URLSearchParams 
               const on = picked.includes(m.symbol), more = rest(m);
               return (
                 <Opt key={m.symbol} on={on} onc="yel" onClick={() => setPicked((s) => toggle(s, m.symbol))} title={`${m.symbol}, ${v?.name}`} style={tile}>
-                  <span style={{ display: 'flex', width: '100%', alignItems: 'flex-start', justifyContent: 'space-between' }}><Coin s={m.symbol} z={30} />{m.held.length ? <span title="On this Mac" style={{ fontSize: 12, fontWeight: 600, opacity: 0.75, whiteSpace: 'nowrap' }}>{m.held.map(tfName).join(' ')}</span> : null}</span>
+                  <span style={{ display: 'flex', width: '100%', alignItems: 'flex-start', justifyContent: 'space-between' }}><Coin s={m.symbol} z={30} />{m.held.length ? <span title={`On ${HERE}`} style={{ fontSize: 12, fontWeight: 600, opacity: 0.75, whiteSpace: 'nowrap' }}>{m.held.map(tfName).join(' ')}</span> : null}</span>
                   <span style={{ display: 'flex', width: '100%', alignItems: 'baseline', justifyContent: 'space-between', gap: 6 }}>
                     <span style={{ fontSize: 18, fontWeight: 650, letterSpacing: '-.02em', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{m.name}</span>
                     {more ? <span style={{ fontSize: 12.5, fontWeight: 500, opacity: 0.75 }}>{more}</span> : null}

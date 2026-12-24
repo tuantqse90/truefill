@@ -5,6 +5,7 @@ import { dday, money, p2, short, tfName } from '../../fmt';
 import { A } from '../../router';
 import { Market, RpcError } from '../../rpc';
 import { B2, Icon, Note, tidy } from '../../ui';
+import { HERE } from '../../ui/os';
 
 /** The two extra line colours of the kit (violet, teal): fixed in both themes. */
 export const EX = { v: '#A78BFA', t: '#2FD3BE' } as const;
@@ -92,7 +93,7 @@ export function IconBtn({ n, label, onClick, style }: { n: 'eye' | 'eyeoff' | 'x
 /** The host could not answer: say what happened and what to do. */
 export function Trouble({ error, market }: { error: RpcError; market: Market }) {
   const gone = error.code === 'not_found';
-  return <Note title={gone ? `${title(market)} is not on this Mac yet` : 'This could not be worked out'} tone={gone ? 'low' : 'dn'} action={gone ? <B2 kind="main" to="data/add">Get the data</B2> : undefined}>{gone ? 'Download its candles once and everything here runs on them.' : error.message}</Note>;
+  return <Note title={gone ? `${title(market)} is not on ${HERE} yet` : 'This could not be worked out'} tone={gone ? 'low' : 'dn'} action={gone ? <B2 kind="main" to="data/add">Get the data</B2> : undefined}>{gone ? 'Download its candles once and everything here runs on them.' : error.message}</Note>;
 }
 
 /**

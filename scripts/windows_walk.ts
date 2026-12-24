@@ -8,7 +8,8 @@
 //        screens through the dev bridge in headless Chrome, on any system: a stand-in for Tauri's invoke is put in the
 //        page, so the walk itself can be tried without Windows)
 //
-// How: the app is started with WebView2's DevTools port open (WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS), and this script
+// How: the app is started with WebView2's DevTools port open (WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS, and the registry value of the
+// same name for this one program: twice the variable alone opened no port on a runner, and why is not known), and this script
 // drives its window over Chrome's DevTools protocol: it sets the route (#/...), waits until the screen's own calls to
 // the host have answered, and looks. Nothing is clicked but Set up's Skip. No account, no order, no money: Truefill has
 // no orders, and the walk never signs in.
@@ -25,7 +26,7 @@
 // Windows only in practice (WebView2). The DevTools client is the one of scripts/screens.ts, made smaller.
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 
 const PKG = resolve(import.meta.dir, '..');
 const T0 = performance.now();
@@ -153,6 +154,18 @@ $i.Save('${file.replace(/'/g, "''")}')
   return [out, err.split('\n')[0]].map((t) => t.trim().replace(/\s*\r?\n\s*/g, '; ')).filter(Boolean).join('; ');
 }
 
+const powershell = async (ps: string) => {
+  const run = Bun.spawn(['powershell', '-NoProfile', '-NonInteractive', '-Command', ps], { stdout: 'pipe', stderr: 'pipe' });
+  const timer = setTimeout(() => run.kill(), 30_000);
+  const [o, e] = await Promise.all([new Response(run.stdout).text(), new Response(run.stderr).text()]);
+  clearTimeout(timer);
+  return (o + e).trim();
+};
+const KEY = 'HKCU:\\Software\\Policies\\Microsoft\\Edge\\WebView2\\AdditionalBrowserArguments';
+/** What the browser processes were started with, and the port they wrote down: said when no page answered. */
+const BROWSERS = (dir: string) => `Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Where-Object { $_.CommandLine -notlike '*--type=*' } | ForEach-Object { "browser $($_.ProcessId): $($_.CommandLine)" }
+Get-ChildItem '${dir}' -Recurse -Filter DevToolsActivePort -ErrorAction SilentlyContinue | ForEach-Object { "$($_.FullName): $(Get-Content $_.FullName -TotalCount 1)" }`;
+
 async function main() {
   const attach = process.argv[2] === '--attach';
   const exe = attach ? '' : process.argv[2];
@@ -161,7 +174,13 @@ async function main() {
   mkdirSync(out, { recursive: true });
   const port = attach ? Number(process.argv[3]) : await freePort(9333, 9399);
   // Tauri's own WebView2 arguments, then the DevTools port (the variable replaces what the app would pass)
-  const env = { ...process.env, WEBVIEW2_USER_DATA_FOLDER: mkdtempSync(join(tmpdir(), 'truefill-walk-')), WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --remote-debugging-port=${port}` };
+  const dir = attach ? '' : mkdtempSync(join(tmpdir(), 'truefill-walk-'));
+  const args = `--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --remote-debugging-port=${port}`;
+  const env = { ...process.env, WEBVIEW2_USER_DATA_FOLDER: dir, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: args };
+  if (!attach) {
+    const r = await powershell(`New-Item -Path '${KEY}' -Force | Out-Null; Set-ItemProperty -Path '${KEY}' -Name '${basename(exe)}' -Value '${args}'; 'the registry value is set'`);
+    say(r.split('\n')[0]);
+  }
   say(attach ? `attaching to the page on :${port}` : `starting ${exe} with DevTools on :${port}`);
   const app = attach ? null : Bun.spawn([exe], { env, stdout: 'inherit', stderr: 'inherit' });
   const fails: string[] = [];
@@ -179,6 +198,7 @@ async function main() {
       } catch { /* not up yet */ }
       if (!target) await sleep(1000);
     }
+    if (!target && !attach) say(`the browsers: ${await powershell(BROWSERS(dir)) || 'none is running'}`);
     if (!target) throw new Stop(`no window page on :${port} after 120 s: ${seen}`);
     say(`window: ${target.url}`);
     cdp = await CDP.open(target.webSocketDebuggerUrl);

@@ -15,6 +15,7 @@ import { B2, baseOf, Card, Grow, Icon, Named, Panel } from '../../ui';
 import { Meter } from '../data/kit';
 import { oldSaid } from '../fill/Old';
 import { BotTrouble, calm, daysText, isFailed, Failed, Num, numText, paramName, Problem, Say, Test, useTheme, writeNumbers, yearlyText } from './common';
+import { HERE } from '../../ui/os';
 
 const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const DAY = 86_400_000;
@@ -253,7 +254,7 @@ const Report: Screen = ({ params, query }) => {
   const openTrade = async (i: number) => { const id = await keepTest(); if (id) go(`${botPath(file, 'replay')}?test=${id}&at=${i}`); };
 
   // ---- the left card: what was tested
-  const hint = `Bars on this Mac: ${dfull(res.data.first)} to ${dfull(res.data.last)}`;
+  const hint = `Bars on ${HERE}: ${dfull(res.data.first)} to ${dfull(res.data.last)}`;
   const left = (
     <Card>
       <div style={{ height: 40, flex: 'none', display: 'flex', alignItems: 'center', padding: '0 14px', fontWeight: 600, fontSize: 13, borderBottom: '1px solid var(--ln)' }}>Test settings</div>

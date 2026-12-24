@@ -1,18 +1,17 @@
-//! `truefill`, the command line of the Truefill program: a bot tested on a CSV of candles, without the window. Every
-//! figure comes from the host the app's window talks to (`truefill_host::dispatch`): the CSV is read by Import CSV
-//! (`market.import`) and the bot runs in the app's Python (`test.start`), so the same file and the same settings give
-//! the app's figure.
+//! `truefill`, the command line of the Truefill program: a bot tested on a CSV of candles, and trades priced on a real
+//! order book, without the window. Every figure comes from the host the app's window talks to (`truefill_host::dispatch`):
+//! the CSV is read by Import CSV (`market.import`), the bot runs in the app's Python (`test.start`), and the trades are
+//! priced by Bring trades (`bring.*`, see `fill.rs`), so the same file and the same settings give the app's figure.
 //!
 //! Each run works in a temporary folder of its own and deletes it at the end (a folder that a run stopped with Ctrl-C
 //! left behind goes at the next start): the app's data folder is never opened (the app may be open meanwhile) and
-//! nothing is kept. The command itself sends nothing and downloads nothing; the bot is a program with the person's rights,
-//! here as in the app, and what it prints goes to the messages.
+//! nothing is kept. A test sends nothing and downloads nothing; a true fill asks OKX (and Binance, for candles) and reads the
+//! public files of the days it names first, only with `--yes`. The bot is a program with the person's rights, here as in the
+//! app, and what it prints goes to the messages.
 //!
-//! True fill is not on the command line yet (`--fill` says so and names the app's own two ways). A test on a CSV has no
-//! order book of its own: the app's True fill refuses such a market, and Bring trades prices its trades on OKX's (#899).
-//!
-//! Exit codes: 0 a result; 1 no result (the bot made a mistake or no trade, it stopped when a part of the days ran alone, the
-//! test broke off, the answer could not be written); 2 a file or an option is wrong. No fault ends as 0.
+//! Exit codes: 0 a result; 1 no result (the bot made a mistake or no trade, it stopped when a part of the days ran alone, no
+//! trade has a price, a day could not be read or was not (no `--yes`), the test broke off, the answer could not be written); 2 a
+//! file or an option is wrong. No fault ends as 0.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -23,11 +22,16 @@ use std::time::Duration;
 use serde_json::{json, Map, Value};
 use truefill_host::{dispatch, Config, Host};
 
+mod fill;
+
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub const HELP: &str = "truefill, the command line of the Truefill program
 
   truefill test <bot.py> --data <candles.csv>     test a bot on a CSV of candles
+  truefill test <bot.py> --data <candles.csv> --fill
+                                                  then price its trades on OKX's order book
+  truefill fill <trades>                          the same for the list of trades of a test you ran elsewhere
 
 The candles: a CSV of time, open, high, low, close and volume, named in its first line or in that order, with
 commas, semicolons or tabs, bars of 1 minute to 1 day. A time that carries no zone is read as UTC. A CSV has no
@@ -38,20 +42,36 @@ funding: a position is held for free.
   --fee 0.05%          the taker fee of a side (a CSV is tested at 0.028% unless you say another)
   --leverage 1         every order is this many times the size the bot asks for
   --name Class         the bot, when its file has several
-  --json               print one JSON object: the whole answer
   --python <path>      the Python that runs the bot, with the Truefill library in it
                        (else TRUEFILL_PYTHON, else the app's own, else python3)
+
+The trades: a CSV with entry_time, entry_price, exit_time, exit_price and size (side, fee, reason and symbol if you have
+them), or the file of backtesting.py, Freqtrade, vectorbt, TradingView or this program's own report.
+
+  --market SOL         the coin of OKX's perpetual, or which market of a file that holds several
+  --days 28            the newest 28 days (as in the app), 90, or all
+  --yes                read the days. Without it the command says how many trades OKX has the book for and how much
+                       it would download, and stops there
+  --zone +7            the clock of the trades' times, when the file does not say it and its prices do not either
+  --slippage yes       whether your test added slippage (yes or no), when the command asks
+  --trades             a line for each trade
+
+OKX sends the book, one file a day. Each file is read, then dropped. A trade the book can not speak for gets no figure,
+and none is guessed. The candles are asked of OKX, and of Binance when they are not OKX's.
+
+  --json               print one JSON object: the whole answer
 
 Only the .py files directly beside the bot come with it: no folders and no data files. What the bot prints goes to the
 messages (stderr), its last lines.
 
-The command itself sends nothing and downloads nothing. A run works in a folder of its own and deletes it at the end (one
+A test sends nothing and downloads nothing by itself. A run works in a folder of its own and deletes it at the end (one
 stopped with Ctrl-C is deleted by the next run), and the app's folder is never opened. The bot is another matter: it runs
 like any program on this computer, with your rights. It can open files and use the network, so read a bot from somebody
 else first.
 
-Exit codes: 0 a result. 1 no result: the bot made a mistake or no trade, it stopped when the unseen days ran alone, the
-test broke off, or the answer could not be written. 2 a file or an option is wrong.
+Exit codes: 0 a result. 1 no result: the bot made a mistake or no trade, it stopped when the unseen days ran alone, no
+trade has a price, a day could not be read or was not (no --yes), the test broke off, or the answer could not be written.
+2 a file or an option is wrong.
 ";
 
 /// What a run says: its answer, and its messages.
@@ -82,6 +102,11 @@ struct Args {
     name: Option<String>,
     json: bool,
     python: Option<PathBuf>,
+    /// `test --fill`: price the test's trades as well.
+    fill: bool,
+    want: fill::Want,
+    /// The options given, to refuse one that belongs to the other command.
+    given: Vec<String>,
 }
 
 /// The answer's way out, which remembers the first write that failed: a full disk behind `> result.json`, or a reader
@@ -116,15 +141,15 @@ fn answer(argv: &[String], io: &mut Io) -> i32 {
         return if first.is_empty() { 2 } else { 0 };
     }
     if matches!(first, "-V" | "--version") {
-        let _ = writeln!(io.out, "truefill {VERSION}, the Truefill program's command: a bot tested on a CSV of candles. The Python library's own is python -m truefill.");
+        let _ = writeln!(io.out, "truefill {VERSION}, the Truefill program's command: a bot tested on a CSV of candles, trades priced on a real order book. The Python library's own is python -m truefill.");
         return 0;
     }
     let json_out = argv.iter().any(|a| a == "--json");
     let mut doc = json!({});
-    let code = match parse(argv).and_then(|a| go(&a, io, &mut doc)) {
+    let code = match parse(argv).and_then(|a| if a.cmd == "fill" { fill::list(&a, io, &mut doc) } else { go(&a, io, &mut doc) }) {
         Ok(()) => 0,
         Err(Stop(code, m)) => {
-            let _ = writeln!(io.err, "{m}");
+            let _ = writeln!(io.err, "{}", clean(&m));
             if json_out { doc["error"] = json!({ "code": code, "message": m }); }
             code
         }
@@ -150,11 +175,12 @@ fn value(v: &str) -> Value {
 
 fn parse(argv: &[String]) -> R<Args> {
     let mut a = Args { cmd: argv[0].clone(), ..Args::default() };
-    if a.cmd != "test" { return Err(wrong(format!("There is no command {}: truefill test (truefill --help).", a.cmd))); }
+    if a.cmd != "test" && a.cmd != "fill" { return Err(wrong(format!("There is no command {}: truefill test or truefill fill (truefill --help).", a.cmd))); }
     let mut it = argv[1..].iter();
     while let Some(arg) = it.next() {
         let (flag, inline) = match arg.split_once('=') { Some((f, v)) if f.starts_with("--") => (f, Some(v.to_string())), _ => (arg.as_str(), None) };
         let mut val = |flag: &str| -> R<String> { inline.clone().or_else(|| it.next().cloned()).ok_or_else(|| wrong(format!("{flag} needs a value."))) };
+        if flag.starts_with("--") { a.given.push(flag.to_string()); }
         match flag {
             "--data" => a.data = Some(val(flag)?),
             "--set" => {
@@ -176,12 +202,32 @@ fn parse(argv: &[String]) -> R<Args> {
             "--leverage" => a.lev = Some(number(flag, val(flag)?.trim_end_matches(['x', 'X']))?),
             "--name" => a.name = Some(val(flag)?),
             "--python" => a.python = Some(PathBuf::from(val(flag)?)),
-            "--fill" => return Err(wrong("True fill from the command line is not in this version. In the app, True fill checks a test on a venue's market, and Bring trades prices a list of trades.")),
+            "--fill" if inline.is_some() => return Err(wrong("--fill takes no value: it prices the trades of this test. A list of trades is truefill fill trades.csv.")),
+            // `--yes=no` would read the days all the same
+            "--yes" | "--trades" | "--json" if inline.is_some() => return Err(wrong(format!("{flag} takes no value: give it or leave it out."))),
+            "--fill" => a.fill = true,
+            "--market" => a.want.market = Some(val(flag)?.trim().to_string()).filter(|m| !m.is_empty()),
+            "--days" => a.want.days = fill::days(&val(flag)?)?,
+            "--zone" => a.want.zone = Some(fill::zone(&val(flag)?)?),
+            "--slippage" => a.want.slip = Some(match val(flag)?.trim() { "yes" => true, "no" => false, v => return Err(wrong(format!("--slippage is yes or no, not {v}."))) }),
+            "--yes" => a.want.yes = true,
+            "--trades" => a.want.trades = true,
             "--json" => a.json = true,
             f if f.starts_with('-') && f.len() > 1 => return Err(wrong(format!("There is no option {f} (truefill --help)."))),
             _ if a.file.is_none() => a.file = Some(arg.clone()),
             _ => return Err(wrong(format!("One file at a time: {} and {arg}.", a.file.as_deref().unwrap_or("")))),
         }
+    }
+    const FILL: [&str; 5] = ["--market", "--days", "--yes", "--trades", "--fill"];
+    const LIST: [&str; 2] = ["--zone", "--slippage"];
+    const TEST: [&str; 7] = ["--data", "--set", "--cash", "--fee", "--leverage", "--name", "--python"];
+    let has = |list: &[&str]| a.given.iter().find(|g| list.contains(&g.as_str())).cloned();
+    if a.cmd == "fill" {
+        if let Some(f) = has(&TEST) { return Err(wrong(format!("{f} belongs to a test of a bot: truefill test my_bot.py --data candles.csv --fill."))); }
+        if a.fill { return Err(wrong("--fill belongs to a test of a bot. A list of trades is truefill fill trades.csv.")); }
+    } else {
+        if let Some(f) = has(&LIST) { return Err(wrong(format!("{f} belongs to a list of trades: truefill fill trades.csv."))); }
+        if !a.fill { if let Some(f) = has(&FILL) { return Err(wrong(format!("{f} goes with --fill, which prices the test's trades on OKX's order book."))); } }
     }
     Ok(a)
 }
@@ -215,11 +261,12 @@ fn from_here(p: PathBuf) -> PathBuf {
     std::path::absolute(&p).unwrap_or(p)
 }
 
-fn open(a: &Args) -> R<Run> {
+/// `bot`: this run needs a Python that runs bots. A list of trades is priced without one.
+fn open(a: &Args, bot: bool) -> R<Run> {
     let py = python(a);
     // with the bot worker's environment (worker.rs): without PYTHONSAFEPATH a truefill.py or json.py in the folder the
     // person stands in ran here, and nothing is written into the app's own Python (its signature)
-    let has = Command::new(&py).args(["-c", "import truefill"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+    let has = !bot || Command::new(&py).args(["-c", "import truefill"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
         .env("PYTHONSAFEPATH", "1").env("PYTHONDONTWRITEBYTECODE", "1").env_remove("PYTHONHOME").env_remove("PYTHONSTARTUP").env_remove("PYTHONPATH")
         .status().is_ok_and(|s| s.success());
     if !has { return Err(wrong(format!("{} can not run a bot: it is not there, or the Truefill library is not in it. Give --python, a Python with the library.", py.display()))); }
@@ -265,6 +312,9 @@ fn gone(_: u32, e: &std::fs::DirEntry) -> bool {
     e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|d| d > Duration::from_secs(86_400))
 }
 
+/// The host as `fill.rs` and the tests see it: a command and its arguments, then its answer or its error's code and words.
+type Ask<'a> = dyn Fn(&str, Value) -> Result<Value, (String, String)> + 'a;
+
 /// What the host answers, or its error's code and words.
 fn call(h: &Arc<Host>, cmd: &str, args: Value) -> Result<Value, (String, String)> {
     let v = dispatch(h, cmd, args);
@@ -273,10 +323,10 @@ fn call(h: &Arc<Host>, cmd: &str, args: Value) -> Result<Value, (String, String)
 }
 
 /// A job's answer once it ended; its progress meanwhile, on one line of a terminal.
-fn wait(h: &Arc<Host>, id: &str, io: &mut Io, show: &dyn Fn(&Value) -> Option<String>) -> Result<Value, (String, String)> {
+fn wait(ask: &Ask, id: &str, io: &mut Io, show: &dyn Fn(&Value) -> Option<String>) -> Result<Value, (String, String)> {
     let mut shown = String::new();
     let out = loop {
-        let j = call(h, "job.get", json!({ "id": id }))?;
+        let j = ask("job.get", json!({ "id": id }))?;
         match j["state"].as_str() {
             Some("running") => {
                 if let Some(s) = show(&j["progress"]).filter(|s| io.live && *s != shown) {
@@ -300,7 +350,13 @@ fn wait(h: &Arc<Host>, id: &str, io: &mut Io, show: &dyn Fn(&Value) -> Option<St
 /// A line for a person: the answer itself, unless the answer is JSON, then on the messages.
 fn say(io: &mut Io, json: bool, line: impl AsRef<str>) {
     let w: &mut dyn Write = if json { &mut *io.err } else { &mut *io.out };
-    let _ = writeln!(w, "{}", line.as_ref());
+    let _ = writeln!(w, "{}", clean(line.as_ref()));
+}
+
+/// A reason or a market's name comes out of a file somebody else may have written. In a terminal a control character can write over
+/// the lines above, and a mark that turns the direction can show a word as another: neither is printed.
+fn clean(s: &str) -> String {
+    s.chars().map(|c| if (c.is_control() && c != '\n') || matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') { ' ' } else { c }).collect()
 }
 
 fn group(n: u64) -> String {
@@ -369,8 +425,9 @@ fn go(a: &Args, io: &mut Io, doc: &mut Value) -> R<()> {
     if !Path::new(data).is_file() { return Err(wrong(format!("There is no file {data}."))); }
     if data.to_ascii_lowercase().ends_with(".tfd") { return Err(wrong(format!("{data} is a dataset the app wrote. This command reads a CSV of candles; python -m truefill test reads a .tfd."))); }
     let text = text_of(data, "a CSV of candles")?;
-    let run = open(a)?;
+    let run = open(a, true)?;
     let h = &run.h;
+    let ask = |cmd: &str, args: Value| call(h, cmd, args);
     let name = place_bot(h, bot)?;
     // the bots of the file and their parameters, as the app lists them: a bot or a parameter that is not there, or a
     // share written as a whole number, is a wrong option (2), said before the test. A file that does not load says so
@@ -416,7 +473,7 @@ fn go(a: &Args, io: &mut Io, doc: &mut Value) -> R<()> {
     if let Some(x) = a.lev { args["lev"] = json!(x); }
     if let Some(x) = &a.name { args["name"] = json!(x); }
     let job = call(h, "test.start", args).map_err(|(_, m)| wrong(if m.contains("no bars to trade") { format!("{data} holds {}: {m}.", plural(bars, "candle", "candles")) } else { m }))?;
-    let res = wait(h, job["job"].as_str().unwrap_or(""), io, &|p| {
+    let res = wait(&ask, job["job"].as_str().unwrap_or(""), io, &|p| {
         let (done, total) = (f(&p["done"]), f(&p["total"]));
         (total > 0.0).then(|| format!("testing  {:.0}%  {} trades", 100.0 * done / total, n(&p["trades"])))
     }).map_err(|(_, m)| Stop(1, m))?;
@@ -476,7 +533,10 @@ fn go(a: &Args, io: &mut Io, doc: &mut Value) -> R<()> {
         let which = if e["stretch"] == "unseen" { format!("the last {}", days(f(&t["span"]["unseen"]))) } else { format!("the {} before the unseen days", days(f(&t["span"]["search"]))) };
         format!("Tested alone on {which}, the bot stopped, so there is no figure for them.\n{}", mistake(e, file, &name))
     }).collect();
-    if stopped.is_empty() { Ok(()) } else { Err(Stop(1, stopped.join("\n"))) }
+    let priced = if a.fill { fill::test(&ask, a, &r["market"], &res["id"], io, doc) } else { Ok(()) };
+    if stopped.is_empty() { return priced; }
+    let more = match priced { Err(Stop(2, m)) => return Err(Stop(2, format!("{}\n{m}", stopped.join("\n")))), Err(Stop(_, m)) => format!("\n{m}"), Ok(()) => String::new() };
+    Err(Stop(1, stopped.join("\n") + &more))
 }
 
 fn text_of(path: &str, what: &str) -> R<String> {
@@ -608,9 +668,13 @@ mod tests {
         assert_eq!((a.file.as_deref(), a.data.as_deref(), a.fee, a.cash, a.lev, a.name.as_deref(), a.json), (Some("bot.py"), Some("c.csv"), Some(0.0005), Some(5000.0), Some(3.0), Some("Fast"), true));
         assert_eq!(Value::Object(a.set), json!({ "fast": 20, "size": 0.5, "on": true }));
         assert_eq!(a.raw[1], ("size".to_string(), "50%".to_string()));
-        for (line, says) in [("fill t.csv", "There is no command fill"), ("test bot.py --fill", "not in this version"), ("test bot.py --fee 2%", "below 1%"),
+        let a = parse(&args("fill t.csv --market sol --days all --zone -3:30 --slippage no --yes --trades")).ok().unwrap();
+        assert_eq!((a.want.market.as_deref(), a.want.days, a.want.zone, a.want.slip, a.want.yes, a.want.trades), (Some("sol"), 0, Some(-210), Some(false), true, true));
+        for (line, says) in [("price t.csv", "There is no command price"), ("test bot.py --market SOL", "--market goes with --fill"), ("test bot.py --yes", "goes with --fill"), ("test bot.py --fee 2%", "below 1%"),
+            ("test bot.py --fill --zone 7", "--zone belongs to a list of trades"), ("fill t.csv --cash 5", "--cash belongs to a test of a bot"), ("fill t.csv --fill", "truefill fill trades.csv"), ("fill t.csv --days 30", "28, 90 or all"),
+            ("fill t.csv --slippage maybe", "yes or no"), ("fill t.csv --yes=no", "--yes takes no value"), ("fill t.csv --zone 20", "at most 14"),
             // 0.05 is what a person writes for 0.05%: as a share it is 5%, so it is refused and not taken for either
-            ("test bot.py --fee 0.05", "0.05% or 0.0005, not 0.05."), ("test bot.py --fill t.csv", "Bring trades prices a list of trades"),
+            ("test bot.py --fee 0.05", "0.05% or 0.0005, not 0.05."), ("test bot.py --fill t.csv", "One file at a time"), ("test bot.py --fill=t.csv", "truefill fill trades.csv"),
             ("test bot.py --cash", "--cash needs a value"), ("test bot.py --cash -5", "more than zero"), ("test a.py b.py", "One file at a time"), ("test a.py --fast", "There is no option --fast"),
             ("test a.py --set x", "name=value"), ("test a.py --set fast=nan", "--set fast takes a number or a word, not nan."), ("test a.py --set stop=inf", "not inf"),
             ("test a.py --set stop=-inf%", "not -inf%"), ("test a.py --set size=1e999", "not 1e999")] {

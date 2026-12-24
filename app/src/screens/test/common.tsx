@@ -7,6 +7,7 @@ import { RpcError, rpc } from '../../rpc';
 import { onTheme, P } from '../../theme';
 import { B2, baseOf, Card, Icon, IconName } from '../../ui';
 import type { Far, Old } from '../fill/types';
+import { HERE } from '../../ui/os';
 
 export type Trade = { i: number; j: number; side: number; q: number; inp: number; out: number; net: number; gross: number; fee: number; fund: number; why: string; t_in: number; t_out: number; stop?: number | null; take?: number | null };
 export type Brief = { net: number; n: number; dd: number; win: number; pf: number; sharpe: number; fees: number | null; fund: number | null };
@@ -131,7 +132,7 @@ export function BotTrouble({ file, error, printed, more }: { file: string; error
 /** The host could not do it: no such bot, no bars for the market, an old test whose bars changed. */
 export function Problem({ file, error, again }: { file: string; error: RpcError; again?: () => void }) {
   const m = error.message || '';
-  if (error.code === 'not_found' && /not on this Mac/.test(m)) return <Say icon="db" title="This market has no bars on this Mac yet" actions={<B2 kind="ink" icon="down2" to="data/add">Get the data</B2>}>The bot is tested on bars kept on this Mac. Download them once, or pick another market in the bar above.</Say>;
+  if (error.code === 'not_found' && /not on this (Mac|computer)/.test(m)) return <Say icon="db" title={`This market has no bars on ${HERE} yet`} actions={<B2 kind="ink" icon="down2" to="data/add">Get the data</B2>}>The bot is tested on bars kept on {HERE}. Download them once, or pick another market in the bar above.</Say>;
   if (error.code === 'not_found' && /no bot file/.test(m)) return <Say icon="bot" title={`There is no bot called ${file}`} actions={<B2 kind="ink" to="bots">All bots</B2>} />;
   if (error.code === 'not_found') return <Say icon="warn" title="That saved test is gone" actions={<B2 kind="ink" to={botPath(file, 'report')}>Test it again</B2>} />;
   if (error.code === 'stale') return <Say icon="warn" title="The bars changed since this test ran" actions={<B2 kind="ink" icon="play" to={botPath(file, 'report')}>Test it again</B2>}>{m}</Say>;

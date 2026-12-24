@@ -99,7 +99,7 @@ fn problem(h: &Host, about: &Value, bot: Option<&Value>, key: &Key) -> Option<Va
         return Some(json!({ "code": "market", "message": format!("{} does not serve {} candles.", v.name(), tf_name(&key.tf)) }));
     }
     let Some(held) = h.store.info(&key.venue, &key.symbol, &key.tf) else {
-        return Some(json!({ "code": "data", "message": format!("{} {} on {} is not on this Mac yet.", key.symbol, tf_name(&key.tf), v.name()) }));
+        return Some(json!({ "code": "data", "message": format!("{} {} on {} is not on {} yet.", key.symbol, tf_name(&key.tf), v.name(), crate::ctx::HERE) }));
     };
     // A download hands its pages oldest first: until it ends the last bar here can be months old, and the bot's screen
     // would show that bar's price as today's. A market that is only being brought up to date is close enough to start on.
@@ -611,7 +611,7 @@ fn hand(h: &Arc<Host>, a: &Value, what: &str) -> Res {
 fn again(h: &Arc<Host>, a: &Value) -> Res {
     each(h, a, |st, b| {
         if b.running() { return Ok(false); }
-        if h.store.info(&b.market.venue, &b.market.symbol, &b.market.tf).is_none() { return Err(missing(format!("{} {} on {} is not on this Mac any more.", b.market.symbol, tf_name(&b.market.tf), venue_name(&b.market.venue)))); }
+        if h.store.info(&b.market.venue, &b.market.symbol, &b.market.tf).is_none() { return Err(missing(format!("{} {} on {} is not on {} any more.", b.market.symbol, tf_name(&b.market.tf), venue_name(&b.market.venue), crate::ctx::HERE))); }
         let balance = b.value();
         if !(balance >= 1.0) { return Err(bad(format!("{} has no paper money left.", b.name))); }
         let (now, step) = (st.now(), b.step());

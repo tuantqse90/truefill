@@ -196,7 +196,7 @@ fn search(h: &Arc<Host>, q: &str) -> Res {
     let m0 = markets.first().filter(|_| !q.is_empty()).map(|m| m["market"].clone());
     let sym = m0.as_ref().and_then(|m| m["symbol"].as_str()).map(String::from);
     let mut go: Vec<Value> = Vec::new();
-    let screens: [(&str, &str, &str); 10] = [("Test a bot", "bots/new", "flask"), ("Download data", "data/add", "down2"), ("All bots", "bots", "bot"), ("Paper account", "paper", "play"), ("Data on this Mac", "data", "db"),
+    let screens: [(&str, &str, &str); 10] = [("Test a bot", "bots/new", "flask"), ("Download data", "data/add", "down2"), ("All bots", "bots", "bot"), ("Paper account", "paper", "play"), (if cfg!(target_os = "macos") { "Data on this Mac" } else { "Data on this computer" }, "data", "db"),
         ("Indicators", "ind", "ind"), ("Combine indicators", "combine", "layers"), ("Settings", "settings", "gear"), ("Your files", "files", "fold"), ("What's new", "update", "book")];
     for (i, (t, to, icon)) in screens.iter().enumerate() {
         let title = match (&sym, i) { (Some(s), 0) => format!("Test a bot on {s}"), (Some(s), 1) => format!("Download {s} data"), _ => t.to_string() };

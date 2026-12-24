@@ -768,7 +768,7 @@ fn busy(h: &Host, k: &Key) -> bool { job_of(&live_jobs(h), k).is_some() }
 /// How much of a market a running download has brought in (0 to 1), when one holds it.
 pub(super) fn arriving(h: &Host, k: &Key) -> Option<f64> { job_of(&live_jobs(h), k).map(|j| j["share"].as_f64().unwrap_or(0.0)) }
 
-pub fn not_here(k: &Key) -> Fail { missing(format!("{} {} on {} is not on this Mac yet", k.symbol, k.tf, venue_name(&k.venue))) }
+pub fn not_here(k: &Key) -> Fail { missing(format!("{} {} on {} is not on {} yet", k.symbol, k.tf, venue_name(&k.venue), crate::ctx::HERE)) }
 
 // ---- gaps -----------------------------------------------------------------------------------------------------
 

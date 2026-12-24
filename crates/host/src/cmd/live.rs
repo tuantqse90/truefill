@@ -582,7 +582,7 @@ fn fetch(h: &Arc<Host>, a: &Value) -> Res {
     for until in lists_of(&m.venue, &wanted, now_ms()) { days.extend(days_listed(h, &m, false, until)?.into_iter().filter(|d| wanted.contains(&d.day))); }
     days.sort_by_key(|d| d.day);
     days.dedup_by_key(|d| d.day);
-    if days.is_empty() { return Err(bad("Those days are on this Mac already, or the venue has not published them.")); }
+    if days.is_empty() { return Err(bad(format!("Those days are on {} already, or the venue has not published them.", crate::ctx::HERE))); }
     if let Some(why) = no_room(days.iter().map(|d| past_keeps(&m.venue, d.bytes)).sum(), disk_free(&m.dir(h))) { return Err(bad(why)); }
     name_dir(h, &m);
     let mk_json = json!({ "venue": m.venue, "symbol": m.symbol });

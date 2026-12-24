@@ -7,6 +7,7 @@ import { follow, Job, rpc, RpcError, useRpc } from '../../rpc';
 import { B2, Card, Coin, Grow, Icon, Input, Note, tidy } from '../../ui';
 import { about } from '../data/kit';
 import { Ask, Brought, Choice, count, Done, Plan, Prog, Result, Row, trades, zone, ZONES } from './api';
+import { HERE } from '../../ui/os';
 
 const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const DAY = 86_400_000;
@@ -157,7 +158,7 @@ function Choose({ b, onStart, onSet, onView }: { b: Brought; onView: (b: Brought
         : !plan.choices.length ? <Card style={{ borderRadius: 12, minHeight: 240 }}><Note title="OKX has no order book of these days">Nothing can be checked, and no figure is guessed.</Note></Card>
         : (
           <Card style={{ borderRadius: 12, padding: '20px 24px', flex: 'none' }}>
-            <div style={{ display: 'flex', alignItems: 'baseline', gap: 14 }}><span style={{ fontSize: 24, fontWeight: 650, letterSpacing: '-.025em' }}>How many to check</span><span style={{ fontSize: 14, color: 'var(--mid)' }}>OKX sends the book to this Mac, one file a day.</span></div>
+            <div style={{ display: 'flex', alignItems: 'baseline', gap: 14 }}><span style={{ fontSize: 24, fontWeight: 650, letterSpacing: '-.025em' }}>How many to check</span><span style={{ fontSize: 14, color: 'var(--mid)' }}>OKX sends the book to {HERE}, one file a day.</span></div>
             <div role="radiogroup" aria-label="How many to check" style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0,1fr))', gap: 8, marginTop: 16 }}>{plan.choices.map((x) => <Offer key={x.days} c={x} all={plan.trades} on={x.days === n} onPick={() => setN(x.days)} />)}</div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginTop: 20 }}>
               <span style={{ fontSize: 14, color: 'var(--mid)', lineHeight: 1.45 }}>{plan.none ? <>OKX has no book for {trades(plan.none)}. No figure is guessed for them.<br /></> : <>Each file is read, then dropped.<br /></>}Stop any time: what is checked stays.</span><Grow />
@@ -258,7 +259,7 @@ function Shown({ b, r, onExact, busy }: { b: Brought; r: Result; onExact: (i: nu
         ) : null}
         <div style={{ flex: 'none', padding: '12px 20px 14px', borderTop: '1px solid var(--ln)', fontSize: 13, lineHeight: 1.5, color: 'var(--mid)' }}>
           {r.full && r.full === r.priced ? "Priced on OKX's full book." : <>Priced on OKX's book, once a second. A trade that says about can be well off, because the price ran just then. A stop gets the worse of the two books around it; a few still come out too good, others too harsh. Over many trades this mostly evens out, so trust the total more than any one trade.</>}
-          {r.by_price ? ' Your file gives no reasons, so stops, takes and sales at the close were told by their price. A few can be the wrong one.' : ''} {`${r.delay_ms} ms from order to book.`}{b.fee === null ? ' The file has no fees, so none are taken.' : ''}
+          {r.by_price ? ' Your file gives no reasons, so stops, takes and sales at the close were told by their price. A few can be the wrong one.' : ''} {`${r.delay_ms} ms from order to book.`}{b.fee === null ? ' The file has no fees, so none are taken.' : ''}{b.from === 'Truefill' ? " A report of Truefill is not compared with a venue's prices. If its test ran on another venue, the figure says what the orders would have paid on OKX." : ''}
         </div>
       </Card>
     </div>

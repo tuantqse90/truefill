@@ -56,9 +56,11 @@ version in the **[changelog](CHANGELOG.md)**.
 | | |
 | --- | --- |
 | ![Code](docs/img/code.jpg) | ![Report](docs/img/report.jpg) |
-| A bot and the test of that very code, side by side | The Report: net after fees and funding, the four checks, days kept unseen |
+| A bot and the test of that very code, side by side | The Report: net after fees and funding, the four checks, days kept unseen. One example, up $12 on candles |
 
 ![True fill: a test's orders priced again on the recorded order book](docs/img/true-fill.jpg)
+
+Six trades of the same bot had a recorded book: -$117 on candles, -$131 filled on it.
 
 ## Screens
 
@@ -133,9 +135,26 @@ unseen days ran alone, the test broke off, or the answer could not be written. 2
 prints goes to the messages (stderr), its last lines. Only the `.py` files directly beside the bot come along, no folders
 and no data files.
 
-The command itself sends and downloads nothing. It works in a temporary folder that it deletes, and never opens the app's
-folder. Your bot is another matter: it runs like any program on this computer, with your rights. It can open files and use the
-network, so read a bot from somebody else first.
+The same command prices trades on a real order book, as Bring trades does in the app: the trades of the test it just ran,
+or the list of another tester (the files of "Trades of another tester" below).
+
+```
+target/release/truefill test my_bot.py --data SOL_1H.csv --python .venv/bin/python --fill
+target/release/truefill fill trades.csv --market SOL
+```
+
+It first says how many trades there is a book for, how many files that is and how large they are, and stops there, with exit
+code 1. With `--yes` it reads them, one file a day, drops each one, and prints what a real fill leaves, where the rest went, and
+which trades have no price and why. `--days 28` is the newest four weeks (as in the app), `--days 90` or `--days all` more,
+`--trades` a line for each trade. What the prices mean is the same as in the app, and so are the limits printed under them. A
+trade without a price is in no sum. When a day could not be read, the figure of the others stands and the exit code is 1.
+
+A bot's candles are compared with the venue's own, to the last digit, on every day that would be priced. When one of those days
+differs (another venue, spot prices, a clock that is not UTC all year), the day is named and there is no figure.
+
+A test sends and downloads nothing by itself; `--fill` and `truefill fill` ask the venues. The command works in a temporary
+folder that it deletes, and never opens the app's folder. Your bot is another matter: it runs like any program on this
+computer, with your rights. It can open files and use the network, so read a bot from somebody else first.
 
 ## How much of a backtest survives the book
 
@@ -245,7 +264,7 @@ opened and clicked in a browser. A screen that works through that bridge works i
 | `crates/fill` (`truefill-fill`) | True fill: a test's orders priced on a recording, where the difference went, what a recording holds and its picture, venue messages into events. Paper market making: a quoting rule, or a maker bot, whose resting orders the same simulator fills | core, Monte |
 | `crates/host` (`truefill-host`) | Everything the window can ask, behind `dispatch(cmd, json)`: one file per area in `src/cmd/`, the pool of Python workers, long jobs, the bell, the daily look for a newer version (`cmd/update.rs`) | core, data, live, fill |
 | `crates/dev` (`truefill-dev`) | The host over HTTP on `127.0.0.1`. A developer tool | host |
-| `crates/cli` (`truefill-cli`) | `truefill test`: a bot tested on a CSV of candles without the window | host |
+| `crates/cli` (`truefill-cli`) | `truefill test`: a bot tested on a CSV of candles without the window; `truefill fill`: trades priced on a real order book | host |
 | `app/src` | The screens: React 19, TypeScript, Vite, CodeMirror for the editor, a canvas chart of its own (`chart/draw.ts`) | the host, through `rpc` |
 | `app/src-tauri` | The Tauri 2 shell: the window, the tray, the `rpc` command, finding the Python that ships inside the app | host |
 | `bots/` | The 37 starter bots New bot offers, in six groups, and the blank file. Compiled into the host | the Python library |
@@ -861,7 +880,7 @@ crates/live   the venues' public WebSockets and order book recordings
 crates/fill   true fill and paper market making: orders replayed on a recording through Monte
 crates/host   everything the window can ask, behind one function
 crates/dev    the host over HTTP for development
-crates/cli    `truefill test`, the command line on the host
+crates/cli    `truefill test` and `truefill fill`, the command line on the host
 app/          the window: React + TypeScript (app/src) in a Tauri 2 shell (app/src-tauri)
 bots/         the 37 starter bots
 golden/       the reference maths the tests compare against
@@ -918,6 +937,9 @@ docs/         the pictures of this page (img/), and the study of how much of a b
 - True fill sends every order without a price limit unless you set one. When one side of the book is empty, the order pays
   whatever is left there, and a few such trades can make most of a bot's loss: in one of our own runs, 7 % of the trades made
   95 % of the loss. The check counts the trades filled 5% or more away and shows the answer without them.
+- Market making takes the middle of the order book as the price, also when one side of the book is all but empty. A quoting
+  rule's profit can jump for a moment then, and because the rule quotes around that middle, it can be filled far from any trade.
+  A maker bot chooses its own quotes; only its profit can jump in this way.
 - A venue's list holds the markets that trade today. One that was taken off is not in it, so a test of last year on
   today's markets leaves out those that failed, and can look better than it was.
 - True fill has not been compared with a real order of our own, nor paper market making with a real quote of our own.

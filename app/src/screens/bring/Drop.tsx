@@ -6,6 +6,7 @@ import { A, go, Screen } from '../../router';
 import { rpc, RpcError, useRpc } from '../../rpc';
 import { B2, Card, Coin, Confirm, Icon, tidy } from '../../ui';
 import { Brought, Kept, MOST_BYTES, trades } from './api';
+import { HERE } from '../../ui/os';
 
 const HOW: [string, string][] = [
   ['backtesting.py', "stats._trades.to_csv('trades.csv')"],
@@ -37,7 +38,7 @@ export const Drop: Screen = () => {
           <Icon n="file" s={44} w={1.2} />
           <span>
             <span style={{ display: 'block', fontSize: 30, fontWeight: 650, letterSpacing: '-.03em' }}>{busy ? 'Reading it' : 'Drop the list of trades here'}</span>
-            <span style={{ display: 'block', marginTop: 6, fontSize: 14, color: over ? 'inherit' : 'var(--mid)' }}>Or click to pick the file. It stays on this Mac.</span>
+            <span style={{ display: 'block', marginTop: 6, fontSize: 14, color: over ? 'inherit' : 'var(--mid)' }}>Or click to pick the file. It stays on {HERE}.</span>
           </span>
         </button>
         <input ref={pick} type="file" accept=".csv,.txt,.tsv,.json,text/csv,text/plain,application/json" aria-label="A list of trades" style={{ display: 'none' }} onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; void bring(f); }} />
@@ -63,7 +64,7 @@ export const Drop: Screen = () => {
         </div>
       ))}
       <div style={{ flex: 'none' }}><B2 to="bots" kind="ghost" style={{ paddingLeft: 0 }}>Back to bots</B2></div>
-      {gone ? <Confirm title={`Remove ${gone.name || 'this list'}?`} yes="Remove" onYes={remove} onNo={() => setGone(null)}>Its trades and what was checked of them leave this Mac. Your own file stays where it is.</Confirm> : null}
+      {gone ? <Confirm title={`Remove ${gone.name || 'this list'}?`} yes="Remove" onYes={remove} onNo={() => setGone(null)}>Its trades and what was checked of them leave {HERE}. Your own file stays where it is.</Confirm> : null}
     </main>
   );
 };

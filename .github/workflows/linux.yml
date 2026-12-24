@@ -1,0 +1,90 @@
+# Truefill for Linux, for both chips. Run it by hand (Actions, Linux, Run workflow). The files are the run's artifacts; nothing is put
+# on a release.
+#
+# package  truefill-<version>-linux-<chip>.tar.gz, the command line with its Python inside. scripts/linux_package.sh builds in a
+#          container of AlmaLinux 8 (glibc 2.28), runs every Rust test there, then unpacks the file in containers that have no
+#          Python and no Rust, where the starter bot must give the sample's figure.
+# app      the app with its window: an AppImage and a .deb, built on Ubuntu 22.04, the oldest base Tauri names (WebKitGTK 4.1).
+#          scripts/linux_app_try.sh runs the --self-check of both (the golden figure with the app's own Python), starts the window
+#          on a display in memory and keeps a picture of it. Nobody has used it on a Linux desktop yet.
+name: Linux
+
+on:
+  workflow_dispatch:
+    inputs:
+      network:
+        description: Also price a bot's trades on a real order book (a few MB of day files). A venue does not answer from every country.
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: x86_64, os: ubuntu-latest }
+          - { name: aarch64, os: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build, test, unpack and try
+        env:
+          NETWORK: ${{ inputs.network && '1' || '' }}
+        run: sh scripts/linux_package.sh container
+      - uses: actions/upload-artifact@v7
+        with:
+          name: truefill-linux-${{ matrix.name }}
+          path: target/linux/*.tar.gz
+          if-no-files-found: error
+
+  app:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: x86_64, os: ubuntu-22.04 }
+          - { name: aarch64, os: ubuntu-22.04-arm }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - name: What Tauri needs, and a display in memory
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev \
+            libayatana-appindicator3-dev librsvg2-dev patchelf xdg-utils rsync unzip xvfb dbus-x11 imagemagick fuse libfuse2
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - uses: astral-sh/setup-uv@v7
+      - uses: oven-sh/setup-bun@v2
+      - name: Python inside the app
+        run: sh scripts/bundle_python.sh
+      - name: The window's packages
+        working-directory: app
+        run: bun install --frozen-lockfile
+      - name: The AppImage and the .deb
+        working-directory: app
+        run: bunx tauri build --bundles deb,appimage --config src-tauri/tauri.bundle.conf.json
+      - name: Try both, and a picture of the window
+        run: sh scripts/linux_app_try.sh target/release/bundle "$RUNNER_TEMP/shots"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: truefill-linux-app-${{ matrix.name }}-window
+          path: ${{ runner.temp }}/shots
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@v7
+        with:
+          name: truefill-linux-app-${{ matrix.name }}
+          path: |
+            target/release/bundle/appimage/*.AppImage
+            target/release/bundle/deb/*.deb
+          if-no-files-found: error
+          compression-level: 0

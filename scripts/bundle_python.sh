@@ -24,7 +24,7 @@ elif [ -z "$TARGET" ]; then
   RUN=""
   MATURIN=""
 else
-  echo "TARGET is x86_64-apple-darwin or nothing (this Mac's own chip)" >&2; exit 1
+  echo "TARGET is x86_64-apple-darwin or nothing (this machine's own chip)" >&2; exit 1
 fi
 uv python install "$PY" >/dev/null 2>&1 || true
 BIN=$(uv python find --managed-python "$PY")

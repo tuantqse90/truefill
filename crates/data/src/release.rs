@@ -59,7 +59,7 @@ pub fn read_releases(v: &Value) -> Result<Vec<Release>, Error> {
             version_of(tag).filter(|_| tag.starts_with('v'))?;
             let images = r["assets"].as_array().map(|a| a.iter().filter_map(|x| {
                 let name = x["name"].as_str()?;
-                (name.ends_with(".dmg") || name.ends_with("-setup.exe")).then(|| Image { name: name.into(), url: x["browser_download_url"].as_str().unwrap_or("").into(), bytes: x["size"].as_u64().unwrap_or(0) })
+                [".dmg", "-setup.exe", ".AppImage"].iter().any(|e| name.ends_with(e)).then(|| Image { name: name.into(), url: x["browser_download_url"].as_str().unwrap_or("").into(), bytes: x["size"].as_u64().unwrap_or(0) })
             }).filter(|i| i.url.starts_with("https://github.com/tuantqse90/truefill/releases/download/")).collect()).unwrap_or_default();
             Some(Release {
                 version: tag.trim_start_matches('v').into(),
@@ -74,9 +74,15 @@ pub fn read_releases(v: &Value) -> Result<Vec<Release>, Error> {
 }
 
 /// How the download for a system ends (`std::env::consts::OS`, `ARCH`): the Mac image for its chip, `aarch64`
-/// (Apple silicon) or `x64` (Intel), or the Windows installer.
+/// (Apple silicon) or `x64` (Intel), the Windows installer, or the AppImage, which runs on any distribution.
 pub fn download_end(os: &str, arch: &str) -> &'static str {
-    if os == "windows" { "_x64-setup.exe" } else if arch == "x86_64" { "_x64.dmg" } else { "_aarch64.dmg" }
+    match (os, arch) {
+        ("windows", _) => "_x64-setup.exe",
+        ("linux", "x86_64") => "_amd64.AppImage",
+        ("linux", _) => "_aarch64.AppImage",
+        (_, "x86_64") => "_x64.dmg",
+        _ => "_aarch64.dmg",
+    }
 }
 
 /// The download for the system this app was built for.
@@ -122,6 +128,8 @@ mod tests {
                 { "name": "Truefill_0.1.0_aarch64.dmg", "size": 45966370, "browser_download_url": "https://github.com/tuantqse90/truefill/releases/download/v0.1.0/Truefill_0.1.0_aarch64.dmg" },
                 { "name": "Truefill_0.1.0_x64.dmg", "size": 46332085, "browser_download_url": "https://github.com/tuantqse90/truefill/releases/download/v0.1.0/Truefill_0.1.0_x64.dmg" },
                 { "name": "Truefill_0.1.0_x64-setup.exe", "size": 9000000, "browser_download_url": "https://github.com/tuantqse90/truefill/releases/download/v0.1.0/Truefill_0.1.0_x64-setup.exe" },
+                { "name": "Truefill_0.1.0_amd64.AppImage", "size": 90000000, "browser_download_url": "https://github.com/tuantqse90/truefill/releases/download/v0.1.0/Truefill_0.1.0_amd64.AppImage" },
+                { "name": "truefill-0.1.0-linux-x86_64.tar.gz", "size": 40000000, "browser_download_url": "https://github.com/tuantqse90/truefill/releases/download/v0.1.0/truefill-0.1.0-linux-x86_64.tar.gz" },
                 { "name": "notes.txt", "size": 10, "browser_download_url": "https://github.com/tuantqse90/truefill/releases/download/v0.1.0/notes.txt" }
               ] },
             { "tag_name": "v0.1.10", "draft": false, "prerelease": false, "published_at": "2027-01-02T10:00:00Z", "html_url": "https://github.com/tuantqse90/truefill/releases/tag/v0.1.10", "assets": [] },
@@ -131,11 +139,13 @@ mod tests {
         let r = read_releases(&v).unwrap();
         assert_eq!(r.iter().map(|x| x.version.as_str()).collect::<Vec<_>>(), ["0.1.10", "0.1.0"]);
         assert_eq!(r[1].date, "2026-12-17");
-        assert_eq!(r[1].images.len(), 3, "only disk images and the installer");
+        assert_eq!(r[1].images.len(), 4, "only the app's own files");
         assert_eq!(image_for(&r[1], "macos", "aarch64").unwrap().bytes, 45966370);
         assert_eq!(image_for(&r[1], "macos", "x86_64").unwrap().name, "Truefill_0.1.0_x64.dmg");
         assert_eq!(image_for(&r[1], "windows", "x86_64").unwrap().name, "Truefill_0.1.0_x64-setup.exe");
         assert!(image_for(&r[0], "macos", "aarch64").is_none());
+        assert_eq!(image_for(&r[1], "linux", "x86_64").unwrap().name, "Truefill_0.1.0_amd64.AppImage");
+        assert!(image_for(&r[1], "linux", "aarch64").is_none(), "never another system's file");
         assert!(read_releases(&json!({ "message": "API rate limit exceeded" })).is_err());
     }
 }

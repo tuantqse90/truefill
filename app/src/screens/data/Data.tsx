@@ -9,6 +9,7 @@ import { A, go, seg } from '../../router';
 import { rpc, RpcError, useEvents, useRpc } from '../../rpc';
 import { B2, Card, Coin, Confirm, Icon, IconName, Named, Note, Sp } from '../../ui';
 import { Imported, Item, Live, Meter, num, Overview, plural, Row, trouble, Venue } from './kit';
+import { HERE } from '../../ui/os';
 
 const COLS = '150px 90px 88px 88px minmax(0,1fr) 88px 68px 60px 74px 206px';
 const KIND: Record<Row['kind'], [string, string]> = { candles: ['Candles', 'var(--up)'], funding: ['Funding', 'var(--low)'], perp: ['Perp figures', 'var(--mid)'], book: ['Order book', 'var(--tr)'] };
@@ -90,7 +91,7 @@ function VenueLine({ v, onRetry }: { v: Venue; onRetry: () => void }) {
     <div role="status" style={{ display: 'flex', alignItems: 'center', gap: 12, minHeight: 44, padding: '6px 12px 6px 20px', fontSize: 14 }}>
       <Icon n="warn" s={17} c="var(--dn)" w={1.8} />
       <span style={{ fontWeight: 650, whiteSpace: 'nowrap' }}>{trouble(v.name, { code: banned ? 'banned' : 'offline', detail: { until_ms: v.banned_until ?? undefined } })}</span>
-      <span style={{ color: 'var(--mid)', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={v.why || undefined}>{banned ? 'Nothing is asked of it until then. What is on this Mac stays.' : `What is on this Mac stays. ${v.why || ''}`}</span>
+      <span style={{ color: 'var(--mid)', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={v.why || undefined}>{banned ? `Nothing is asked of it until then. What is on ${HERE} stays.` : `What is on ${HERE} stays. ${v.why || ''}`}</span>
       <span style={{ flex: 1 }} />
       {banned ? null : <B2 onClick={onRetry} h={32}>Try again</B2>}
     </div>
@@ -162,7 +163,7 @@ export function DataBody() {
       <main style={{ ...GRID, display: 'flex', flexDirection: 'column' }}>
         {notices}
         <Card style={{ flex: 1 }}>
-          <Note title="No market is on this Mac yet" action={<>{csv}<B2 kind="main" icon="plus" to="data/add" h={42} style={{ borderRadius: 10 }}>Add data</B2></>}>Download candles and funding from Lighter, Hyperliquid, Binance, OKX or Kuru. They are kept in this folder.<span style={{ display: 'flex', justifyContent: 'center', marginTop: 10 }}>{folder}</span></Note>
+          <Note title={`No market is on ${HERE} yet`} action={<>{csv}<B2 kind="main" icon="plus" to="data/add" h={42} style={{ borderRadius: 10 }}>Add data</B2></>}>Download candles and funding from Lighter, Hyperliquid, Binance, OKX or Kuru. They are kept in this folder.<span style={{ display: 'flex', justifyContent: 'center', marginTop: 10 }}>{folder}</span></Note>
         </Card>
       </main>
     );
@@ -243,11 +244,11 @@ export function DataBody() {
       </Card>
       {del && del.kind === 'book' ? (
         <Confirm title={`Delete the order book recording of ${del.name}?`} yes="Delete" onNo={() => setDel(null)} onYes={async () => { await act('live.remove', { market: { venue: del.venue, symbol: del.symbol } }); setDel(null); }}>
-          {bytes(del.bytes)} {del.live === false ? `read from ${del.venue_name}'s chain` : `recorded on ${del.venue_name}`} from {dtime(del.first)} to {dtime(del.last)} UTC leave this Mac.{del.on ? ' Recording stops.' : ''} A true fill check reads this recording.
+          {bytes(del.bytes)} {del.live === false ? `read from ${del.venue_name}'s chain` : `recorded on ${del.venue_name}`} from {dtime(del.first)} to {dtime(del.last)} UTC leave {HERE}.{del.on ? ' Recording stops.' : ''} A true fill check reads this recording.
         </Confirm>
       ) : del ? (
         <Confirm title={`Delete ${del.name} ${tfName(del.tf!)}?`} yes="Delete" onNo={() => setDel(null)} onYes={async () => { await act('market.remove', { market: { venue: del.venue, symbol: del.symbol, tf: del.tf } }); setDel(null); }}>
-          {num(del.bars!)} bars from {dfull(del.first)} to {dfull(del.last)} on {del.venue_name} leave this Mac.{last ? ` It is the only timeframe of ${del.name} here, so its funding and perp figures go too.` : ''}
+          {num(del.bars!)} bars from {dfull(del.first)} to {dfull(del.last)} on {del.venue_name} leave {HERE}.{last ? ` It is the only timeframe of ${del.name} here, so its funding and perp figures go too.` : ''}
           {state.settings.market.venue === del.venue && state.settings.market.symbol === del.symbol && state.settings.market.tf === del.tf ? ' The chart is open on it.' : ''}
         </Confirm>
       ) : null}

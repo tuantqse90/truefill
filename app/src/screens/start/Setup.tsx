@@ -9,6 +9,7 @@ import { Theme } from '../../theme';
 import { B2, Coin, Grow, Icon, IconName, Named, Pills, baseOf, useDebounced } from '../../ui';
 import { many } from '../settings/api';
 import { H1, Lights, LINK, useEnter, Wrong } from './parts';
+import { HERE, SYSTEM } from '../../ui/os';
 
 type Css = CSSProperties;
 type Row = { venue: string; symbol: string; name: string; price: number | null; held: string[] };
@@ -24,7 +25,7 @@ type Span = '3 months' | '1 year' | 'Everything';
 /** How far back each choice of history reaches, as `market.plan` and `market.download` take it. */
 const HOW: Record<Span, Record<string, unknown>> = { '3 months': { days: 91 }, '1 year': { days: 365 }, Everything: { all: true } };
 const CASH = [1000, 10000, 50000];
-const LOOKS: [Theme, string, IconName | 'moon'][] = [['dark', 'Dark', 'moon'], ['light', 'Light', 'sun'], ['system', 'Same as macOS', 'laptop']];
+const LOOKS: [Theme, string, IconName | 'moon'][] = [['dark', 'Dark', 'moon'], ['light', 'Light', 'sun'], ['system', `Same as ${SYSTEM}`, 'laptop']];
 const TILES = 12;
 
 /** A choice (the kit's `opt`): yellow when it is on. */
@@ -98,7 +99,7 @@ export default function Setup() {
   const big = busy ? `${Math.floor((p?.share || 0) * 100)}%` : !picked.length ? 'No download' : pl ? bytes(pl.bytes) : plan.error ? many(picked.length, 'market') : '\u00a0';
   const small = busy ? (!p || p.phase === 'waiting' || !at ? `Waiting for ${name(venue)}` : <Named s={at.market.symbol} z={18} style={{ minWidth: 0 }}>{baseOf(at.market.symbol)}, {p.phase}{p.items.length > 1 ? `, ${p.at + 1} of ${p.items.length}` : ''}</Named>)
     : picked.length ? (plan.error ? plan.error.message : `${many(picked.length, 'market')}, ${tfName(tf)} candles and funding${pl?.open_ended ? ', at most' : ''}`)
-    : sample ? <Named s={sample.symbol} z={18} style={{ minWidth: 0 }}>{baseOf(sample.symbol)} on {name(sample.venue)} is on this Mac</Named> : 'Pick a market to start with';
+    : sample ? <Named s={sample.symbol} z={18} style={{ minWidth: 0 }}>{baseOf(sample.symbol)} on {name(sample.venue)} is on {HERE}</Named> : 'Pick a market to start with';
 
   return (
     <div style={{ flex: 1, minHeight: 0, position: 'relative', overflow: 'auto', background: 'var(--app)', color: 'var(--ink)', fontSize: 14, lineHeight: 1.45 }}>
@@ -123,11 +124,11 @@ export default function Setup() {
             ) : rows.length ? rows.map((r) => {
               const here = r.held.includes(tf), on = picked.includes(r.symbol);
               return (
-                <Opt key={r.symbol} on={on} disabled={here || busy} onClick={() => flip(r.symbol)} label={here ? `${r.name}, on this Mac` : r.name} style={{ ...TILE, height: 92 }}>
+                <Opt key={r.symbol} on={on} disabled={here || busy} onClick={() => flip(r.symbol)} label={here ? `${r.name}, on ${HERE}` : r.name} style={{ ...TILE, height: 92 }}>
                   <Coin s={r.symbol} z={30} />
                   <span style={{ display: 'flex', width: '100%', alignItems: 'baseline', justifyContent: 'space-between', gap: 8 }}>
                     <span style={{ fontSize: 18, fontWeight: 650, letterSpacing: '-.02em', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{r.name}</span>
-                    {here ? <span style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 12.5, fontWeight: 500, color: 'var(--mid)', whiteSpace: 'nowrap' }}><Icon n="check" s={13} c="var(--up)" w={2.2} />On this Mac</span>
+                    {here ? <span style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 12.5, fontWeight: 500, color: 'var(--mid)', whiteSpace: 'nowrap' }}><Icon n="check" s={13} c="var(--up)" w={2.2} />On {HERE}</span>
                       : <span style={{ fontSize: 12.5, fontWeight: 500, whiteSpace: 'nowrap' }}>{r.price === null ? '' : price(r.price)}</span>}
                   </span>
                 </Opt>

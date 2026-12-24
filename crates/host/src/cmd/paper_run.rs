@@ -441,7 +441,7 @@ fn pass(h: &Arc<Host>, st: &Paper, v: &dyn Venue) {
             match pull(h, st, v, &key, step, closed, fetched) {
                 // the market was deleted from this Mac: its bots can not go on, and the venue is not to blame
                 Ok(None) => {
-                    let why = format!("{} {} on {} is not on this Mac any more.", key.symbol, key.tf, venue_name(venue));
+                    let why = format!("{} {} on {} is not on {} any more.", key.symbol, key.tf, venue_name(venue), crate::ctx::HERE);
                     for id in &ids {
                         let gen = st.bots.lock().unwrap().get(id).map(|b| b.gen);
                         if let Some(gen) = gen { fail(h, st, id, gen, json!({ "type": "Data", "message": why })); }

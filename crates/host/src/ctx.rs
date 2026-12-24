@@ -24,6 +24,9 @@ pub struct Fail {
     pub detail: Value,
 }
 
+/// What a sentence calls the computer Truefill runs on. The screens have the same in app/src/ui/os.ts.
+pub const HERE: &str = if cfg!(target_os = "macos") { "this Mac" } else { "this computer" };
+
 pub type Res = Result<Value, Fail>;
 
 impl Fail {

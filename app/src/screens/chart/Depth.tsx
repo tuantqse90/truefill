@@ -7,6 +7,7 @@ import { VENUE } from '../../bot';
 import { fix, p2 } from '../../fmt';
 import { Market, rpc } from '../../rpc';
 import { Panel } from '../../ui';
+import { Now, nowOf } from './now';
 
 type Level = { price: number; size: number; total: number; part: number };
 type Tick = { t: number; price: number; size: number; side: number; usd: number };
@@ -21,10 +22,11 @@ const clock = (t: number) => { const d = new Date(t); return p2(d.getUTCHours())
 /** The decimals a price is written with: "1522.35" has two. */
 const places = (x: number) => Math.min(8, (String(x).split('.')[1] || '').length);
 
-export function Depth({ m, pd: told, sd, onMid }: { m: Market; /** null = the venue's list has not said */ pd: number | null; sd: number; onMid: (mid: number | null) => void }) {
+export function Depth({ m, pd: told, sd, last, onNow }: { m: Market; /** null = the venue's list has not said */ pd: number | null; sd: number; /** the last price of the venue's list, null = it has none */ last: number | null; onNow: (now: Now | null) => void }) {
   const [book, setBook] = useState<Book | null>(null);
   const [fail, setFail] = useState<string | null>(null);
-  const busy = useRef(false), seen = useRef(0);
+  const busy = useRef(false), seen = useRef(0), list = useRef(last);
+  list.current = last;
   const market = { venue: m.venue, symbol: m.symbol, tf: m.tf };
   const key = m.venue + '/' + m.symbol;
 
@@ -34,13 +36,13 @@ export function Depth({ m, pd: told, sd, onMid }: { m: Market; /** null = the ve
     const ask = async () => {
       if (busy.current || document.hidden) return;
       busy.current = true;
-      try { const b = await rpc<Book>('live.book', { market, levels: 9, trades: 40 }); if (live) { setBook(b); setFail(null); onMid(b.state === 'live' || b.state === 'quiet' ? b.mid : null); } }
-      catch (e) { if (live) { setFail((e as Error).message); onMid(null); } }
+      try { const b = await rpc<Book>('live.book', { market, levels: 9, trades: 40 }); if (live) { setBook(b); setFail(null); onNow(nowOf(b, list.current)); } }
+      catch (e) { if (live) { setFail((e as Error).message); onNow(null); } }
       finally { busy.current = false; }
     };
     void ask();
     const id = window.setInterval(ask, 600);
-    return () => { live = false; window.clearInterval(id); onMid(null); };
+    return () => { live = false; window.clearInterval(id); onNow(null); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
 
@@ -59,8 +61,10 @@ export function Depth({ m, pd: told, sd, onMid }: { m: Market; /** null = the ve
     </div>
   );
   const quiet = (text: string) => <div style={{ flex: 1, display: 'grid', placeItems: 'center', padding: 16, textAlign: 'center', color: 'var(--low)', fontSize: 12, lineHeight: 1.5 }}>{text}</div>;
-  const has = book && book.asks.length && book.bids.length;
+  const has = book && (book.asks.length || book.bids.length);
   const venue = VENUE[m.venue] || m.venue;
+  const now = book && nowOf(book, last);
+  const none = (text: string) => <div style={{ height: 20, display: 'flex', alignItems: 'center', padding: '0 10px', color: 'var(--low)', fontSize: 11.5 }}>{text}</div>;
 
   return (
     <Panel title="Depth" style={R} right={fail ? null : (
@@ -73,12 +77,12 @@ export function Depth({ m, pd: told, sd, onMid }: { m: Market; /** null = the ve
         : (
           <>
             <div style={{ flex: 'none', padding: '4px 0' }}>
-              {book.asks.slice().reverse().map((l) => line(l, 'var(--dn)'))}
+              {book.asks.length ? book.asks.slice().reverse().map((l) => line(l, 'var(--dn)')) : none('Nobody is selling')}
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', height: 30, padding: '0 10px', borderBlock: '1px solid var(--ln)', margin: '3px 0', fontSize: 11.5 }}>
-                <span style={{ fontSize: 14, fontWeight: 600 }}>{book.mid === null ? '' : fix(book.mid, pd)}</span>
+                <span title={now?.why || undefined} style={{ fontSize: 14, fontWeight: 600 }}>{!now ? '' : now.price === null ? 'No price' : fix(now.price, pd)}</span>
                 <span style={{ color: 'var(--low)' }}>{book.state === 'quiet' ? 'Quiet' : book.spread === null ? '' : `Spread ${fix(book.spread, pd)}`}</span>
               </div>
-              {book.bids.map((l) => line(l, 'var(--up)'))}
+              {book.bids.length ? book.bids.map((l) => line(l, 'var(--up)')) : none('Nobody is buying')}
             </div>
             <div style={{ flex: 'none', height: 28, display: 'flex', alignItems: 'center', padding: '0 10px', borderBlock: '1px solid var(--ln)', color: 'var(--low)', fontSize: 11.5 }}>Trades</div>
             <div style={{ flex: 1, minHeight: 0, overflow: 'hidden', padding: '3px 0' }}>
