@@ -18,7 +18,7 @@ pub fn register(r: &mut Registry) {
     r.add("perp", "fgap", "Funding gap", "funding_gap", vec![pf("n", "Hours", 8.0, 1.0, 72.0, 1.0)], |d, p| {
         let k = d.bars_a_year();
         vec![ar(m1(&sma(&sub(&d.ext("f"), &d.ext("f2")), d.bars_in(p.u("n"))), |x, _| x * k)).c("ud")]
-    }, "Lighter against Hyperliquid, as a yearly rate.", Opts::new().own().lv(&[0.0]).no_vote().u("%").src("Lighter and Hyperliquid"));
+    }, "Against the funding of Hyperliquid, as a yearly rate.", Opts::new().own().lv(&[0.0]).no_vote().u("%").src("Hyperliquid"));
     r.add("perp", "oi", "Open interest", "open_interest", vec![], |d, _| vec![ar(d.ext("oi")).c("v").to_bottom()],
         "How many contracts are still open.", Opts::new().own().no_vote().src("Binance"));
     r.add("perp", "oic", "Interest change", "oi_change", vec![pf("n", "Hours", 24.0, 1.0, 168.0, 1.0)], |d, p| vec![hs(roc(&d.ext("oi"), d.bars_in(p.u("n"))))],
@@ -44,5 +44,5 @@ pub fn register(r: &mut Registry) {
     r.add("perp", "prem", "Premium", "premium", vec![pf("n", "Hours", 4.0, 1.0, 72.0, 1.0)], |d, p| vec![ar(sma(&d.ext("pr"), d.bars_in(p.u("n")))).c("ud")],
         "Perp price against the spot index.", Opts::new().own().lv(&[0.0]).no_vote().u("%").src("Binance"));
     r.add("perp", "vgap", "Gap between venues", "venue_gap", vec![], |d, _| vec![hs(m2(&d.c, &d.ext("c2"), |x, y, _| (x / y - 1.0) * 1e4))],
-        "Lighter against Hyperliquid, in hundredths of a percent.", Opts::new().own().no_vote().u(" bps").src("Lighter and Hyperliquid"));
+        "Against the price on Hyperliquid, in hundredths of a percent.", Opts::new().own().no_vote().u(" bps").src("Hyperliquid"));
 }

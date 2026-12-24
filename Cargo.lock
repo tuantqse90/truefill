@@ -1937,8 +1937,8 @@ dependencies = [
 
 [[package]]
 name = "monte-actors"
-version = "0.1.0"
-source = "git+https://github.com/monad-xyz/monte?rev=5ff48502947501d41677c2b11134db6c9c156a3f#5ff48502947501d41677c2b11134db6c9c156a3f"
+version = "0.2.0"
+source = "git+https://github.com/monad-xyz/monte?rev=a2b1c57c793de4632666637ab62ddd40af3ff7ea#a2b1c57c793de4632666637ab62ddd40af3ff7ea"
 dependencies = [
  "monte-core",
  "monte-signals",
@@ -1946,8 +1946,8 @@ dependencies = [
 
 [[package]]
 name = "monte-config"
-version = "0.1.0"
-source = "git+https://github.com/monad-xyz/monte?rev=5ff48502947501d41677c2b11134db6c9c156a3f#5ff48502947501d41677c2b11134db6c9c156a3f"
+version = "0.2.0"
+source = "git+https://github.com/monad-xyz/monte?rev=a2b1c57c793de4632666637ab62ddd40af3ff7ea#a2b1c57c793de4632666637ab62ddd40af3ff7ea"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -1958,8 +1958,8 @@ dependencies = [
 
 [[package]]
 name = "monte-core"
-version = "0.1.0"
-source = "git+https://github.com/monad-xyz/monte?rev=5ff48502947501d41677c2b11134db6c9c156a3f#5ff48502947501d41677c2b11134db6c9c156a3f"
+version = "0.2.0"
+source = "git+https://github.com/monad-xyz/monte?rev=a2b1c57c793de4632666637ab62ddd40af3ff7ea#a2b1c57c793de4632666637ab62ddd40af3ff7ea"
 dependencies = [
  "serde",
  "url",
@@ -1967,8 +1967,8 @@ dependencies = [
 
 [[package]]
 name = "monte-engine"
-version = "0.1.0"
-source = "git+https://github.com/monad-xyz/monte?rev=5ff48502947501d41677c2b11134db6c9c156a3f#5ff48502947501d41677c2b11134db6c9c156a3f"
+version = "0.2.0"
+source = "git+https://github.com/monad-xyz/monte?rev=a2b1c57c793de4632666637ab62ddd40af3ff7ea#a2b1c57c793de4632666637ab62ddd40af3ff7ea"
 dependencies = [
  "monte-config",
  "monte-core",
@@ -1981,19 +1981,20 @@ dependencies = [
 
 [[package]]
 name = "monte-execution"
-version = "0.1.0"
-source = "git+https://github.com/monad-xyz/monte?rev=5ff48502947501d41677c2b11134db6c9c156a3f#5ff48502947501d41677c2b11134db6c9c156a3f"
+version = "0.2.0"
+source = "git+https://github.com/monad-xyz/monte?rev=a2b1c57c793de4632666637ab62ddd40af3ff7ea#a2b1c57c793de4632666637ab62ddd40af3ff7ea"
 dependencies = [
  "libc",
  "monte-actors",
  "monte-core",
  "serde",
+ "smallvec",
 ]
 
 [[package]]
 name = "monte-feed"
-version = "0.1.0"
-source = "git+https://github.com/monad-xyz/monte?rev=5ff48502947501d41677c2b11134db6c9c156a3f#5ff48502947501d41677c2b11134db6c9c156a3f"
+version = "0.2.0"
+source = "git+https://github.com/monad-xyz/monte?rev=a2b1c57c793de4632666637ab62ddd40af3ff7ea#a2b1c57c793de4632666637ab62ddd40af3ff7ea"
 dependencies = [
  "monte-core",
  "serde",
@@ -2001,8 +2002,8 @@ dependencies = [
 
 [[package]]
 name = "monte-signals"
-version = "0.1.0"
-source = "git+https://github.com/monad-xyz/monte?rev=5ff48502947501d41677c2b11134db6c9c156a3f#5ff48502947501d41677c2b11134db6c9c156a3f"
+version = "0.2.0"
+source = "git+https://github.com/monad-xyz/monte?rev=a2b1c57c793de4632666637ab62ddd40af3ff7ea#a2b1c57c793de4632666637ab62ddd40af3ff7ea"
 dependencies = [
  "libm",
  "monte-config",
@@ -2014,8 +2015,8 @@ dependencies = [
 
 [[package]]
 name = "monte-simulator"
-version = "0.1.0"
-source = "git+https://github.com/monad-xyz/monte?rev=5ff48502947501d41677c2b11134db6c9c156a3f#5ff48502947501d41677c2b11134db6c9c156a3f"
+version = "0.2.0"
+source = "git+https://github.com/monad-xyz/monte?rev=a2b1c57c793de4632666637ab62ddd40af3ff7ea#a2b1c57c793de4632666637ab62ddd40af3ff7ea"
 dependencies = [
  "libm",
  "monte-core",
@@ -3876,7 +3877,7 @@ dependencies = [
 
 [[package]]
 name = "truefill-app"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "serde_json",
  "tauri",
@@ -3885,8 +3886,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "truefill-cli"
+version = "0.1.6"
+dependencies = [
+ "serde_json",
+ "truefill-core",
+ "truefill-host",
+]
+
+[[package]]
 name = "truefill-core"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "serde",
  "serde_json",
@@ -3894,7 +3904,7 @@ dependencies = [
 
 [[package]]
 name = "truefill-data"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "flate2",
  "rustls",
@@ -3906,7 +3916,7 @@ dependencies = [
 
 [[package]]
 name = "truefill-dev"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "serde_json",
  "tiny_http",
@@ -3915,7 +3925,7 @@ dependencies = [
 
 [[package]]
 name = "truefill-fill"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "flate2",
  "monte-core",
@@ -3930,7 +3940,7 @@ dependencies = [
 
 [[package]]
 name = "truefill-host"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "flate2",
  "libc",
@@ -3946,7 +3956,7 @@ dependencies = [
 
 [[package]]
 name = "truefill-live"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "flate2",
  "rustls",
@@ -3960,7 +3970,7 @@ dependencies = [
 
 [[package]]
 name = "truefill-py"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "pyo3",
  "serde_json",

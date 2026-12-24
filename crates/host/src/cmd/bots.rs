@@ -524,7 +524,7 @@ fn try_run(h: &Arc<Host>, s: &(Setup, Arc<Data>), stop: &AtomicBool) -> Res {
     let log: Vec<Value> = r["log"].as_array().map(|l| l[l.len().saturating_sub(300)..].to_vec()).unwrap_or_default();
     let against = match (all["net"].as_f64(), saved["net"].as_f64()) { (Some(x), Some(y)) => json!(x - y), _ => Value::Null };
     Ok(json!({ "file": set.file, "market": set.key, "bars": set.i1 - set.i0, "days": r["days"], "net": all["net"], "n": all["n"], "dd": all["dd"], "sharpe": all["sharpe"], "win": all["win"], "pf": all["pf"],
-        "eq": mine.map(|m| m["eq"].clone()), "trades": trades, "log": log, "printed": r["printed"], "saved": saved, "against": against, "changed": ch }))
+        "eq": mine.map(|m| m["eq"].clone()), "trades": trades, "log": log, "printed": r["printed"], "saved": saved, "against": against, "changed": ch, "note": all["note"] }))
 }
 
 /// `bots.starters {market}`: every starter tested on a market, for New bot. `{market, bars, days, list: [{id, class,

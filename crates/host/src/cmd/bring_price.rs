@@ -2,9 +2,10 @@
 //! much book to keep: each day is read once, the minutes around the orders are held until their trades are priced, and the
 //! rest is dropped as it passes.
 
+use std::collections::BTreeMap;
 use truefill_core::engine::Trade;
 use truefill_core::tape::Event;
-use truefill_fill::{check_paged, Cfg, FillError, Row};
+use truefill_fill::{check_one, not_made, orders, Cfg, FillError, Order, Row};
 
 const DAY_MS: i64 = 86_400_000;
 /// A day's file begins with a whole book a few ms after midnight. An order at midnight is priced on that book, so the
@@ -12,6 +13,8 @@ const DAY_MS: i64 = 86_400_000;
 const FIRST_BOOK_MS: i64 = 1_000;
 /// Read a stop's or a take's bar this far at a time.
 const PAGE_MS: i64 = 60_000;
+/// An order that may stand behind an exit nobody knows has no price when that would change its trade by more than this share of its size.
+const BEHIND: f64 = 0.0002;
 
 /// A trade that a second moves further than this (a share of its size) is shown as "about". The light file
 /// (`Okx::light_days`) holds the book once a second: the further the price ran in that second, the less one price
@@ -23,7 +26,8 @@ pub const ABOUT: f64 = 0.0005;
 pub struct Priced {
     pub row: Row,
     /// How far its result moves when both orders arrive a second later, as a share of its size. The light file has the
-    /// book once a second: a trade that a second moves far is known about that well, and no better.
+    /// book once a second: a trade that a second moves far is known about that well, and no better. For a stop at least the distance
+    /// of the two books it was priced between (`Row::apart`).
     pub second: f64,
 }
 
@@ -31,12 +35,24 @@ impl Priced {
     pub fn about(&self) -> bool { self.second > ABOUT }
 }
 
-/// Why a trade has no price: its day is not among the days read, or the book of that day can not say.
+/// Why a trade has no price: its day is not among the days read, or the book of that day can not say, or says that an order was
+/// not filled whole (with the share of it that was), or an exit that is not known may have gone first at that moment.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Unpriced { NoBook, Failed(FillError) }
+pub enum Unpriced { NoBook, Failed(FillError, f64), Beside }
 
 /// Whether the exit is a price reached somewhere in its bar, not an order at the bar's start.
-fn in_bar(t: &Trade) -> bool { matches!(t.why.as_str(), "Stop" | "Take" | "Liquidated") }
+pub fn in_bar(t: &Trade) -> bool { matches!(t.why.as_str(), "Stop" | "Take" | "Liquidated") }
+
+/// Whether the exit is an order the venue sends when its price is reached.
+fn waits(t: &Trade) -> bool { matches!(t.why.as_str(), "Stop" | "Liquidated") }
+
+/// A stop of the list that has its price already: its place in the list, when it filled, the side of its position, its level, its order's coins.
+pub struct Gone { i: usize, t_exit: i64, side: i8, level: f64, coins: f64 }
+
+impl Gone {
+    /// `None` for a trade that did not leave by a stop.
+    pub fn of(i: usize, t: &Trade, t_exit: i64, own: &[Order; 2]) -> Option<Gone> { waits(t).then(|| Gone { i, t_exit, side: t.side.signum(), level: t.out, coins: own[1].coins }) }
+}
 
 /// The day starts a trade needs: the entry's, and the exit's (for a stop or a take, every day its bar touches).
 pub fn days_of(t: &Trade, step: i64) -> Vec<i64> {
@@ -55,6 +71,14 @@ pub fn covered(trades: &[Trade], step: i64, days: &[i64]) -> usize {
 
 pub struct Pricer<'a> {
     trades: &'a [Trade],
+    /// What [`orders`] says of each. Of the whole list, when `trades` is only a part of it.
+    pub orders: Vec<[Order; 2]>,
+    /// The stops of the list that were priced before, when `trades` is only a part of it.
+    pub gone: Vec<Gone>,
+    /// Those of them that a stop priced here goes before: the price they have is too good (their places in the list).
+    pub late: Vec<usize>,
+    /// For each trade the coins that may have been taken before its entry and before its exit, by exits whose moment is not known.
+    pub doubt: Vec<[f64; 2]>,
     step: i64,
     cfg: Cfg,
     /// Trades not priced yet, with the stretches of book each asks about.
@@ -83,7 +107,7 @@ impl<'a> Pricer<'a> {
             let exit = if in_bar(t) { to + 1_000 } else { end(t.t_out) };
             (i, [(from, end(t.t_in)), (t.t_out - pad, exit)])
         }).collect();
-        let mut p = Pricer { trades, step, cfg, todo, want: Vec::new(), open: Vec::new(), kept: Vec::new(), day: 0, read: Vec::new(), priced: Vec::new(), unpriced: Vec::new() };
+        let mut p = Pricer { trades, orders: orders(trades), gone: Vec::new(), late: Vec::new(), doubt: vec![[0.0; 2]; trades.len()], step, cfg, todo, want: Vec::new(), open: Vec::new(), kept: Vec::new(), day: 0, read: Vec::new(), priced: Vec::new(), unpriced: Vec::new() };
         p.plan();
         p
     }
@@ -140,7 +164,17 @@ impl<'a> Pricer<'a> {
         self.read.sort();
         let (read, trades, step) = (&self.read, self.trades, self.step);
         let (now, later): (Vec<_>, Vec<_>) = std::mem::take(&mut self.todo).into_iter().partition(|(i, _)| days_of(&trades[*i], step).iter().all(|d| read.binary_search(d).is_ok()));
-        for (i, _) in now { self.price(i); }
+        let mut with = Vec::new();
+        let these: Vec<usize> = now.iter().map(|n| n.0).collect();
+        for (i, _) in now { let own = self.orders[i][1]; if self.price(i) { with.push((i, own)); } }
+        // one the book did not open, further down the list, is no part of the order this one left with: price it again
+        for (i, own) in with {
+            if self.orders[i][1] == own { continue; }
+            self.priced.retain(|p| p.row.i != i);
+            self.unpriced.retain(|u| u.0 != i);
+            self.price(i);
+        }
+        self.line_up(&these);
         self.todo = later;
         self.plan();
         let mut kept = std::mem::take(&mut self.kept);
@@ -148,25 +182,64 @@ impl<'a> Pricer<'a> {
         self.kept = kept;
     }
 
-    fn price(&mut self, i: usize) {
+    /// Stops at different prices that one trade of the market set off together take from one book, one after another. No file tells
+    /// their order: the one whose price is reached first goes first. Each of `these` that comes later is priced again on what is left.
+    fn line_up(&mut self, these: &[usize]) {
+        let mut at: BTreeMap<(i64, i8), Vec<usize>> = BTreeMap::new();
+        for r in self.priced.iter().map(|p| &p.row).filter(|r| these.contains(&r.i) && waits(&self.trades[r.i])) { at.entry((r.t_exit, r.side)).or_default().push(r.i); }
+        for ((t, side), rows) in at {
+            // rows of one level are one order, and its coins are all of theirs
+            let mut line: Vec<(f64, f64)> = Vec::new();
+            for l in self.gone.iter().filter(|g| g.t_exit == t && g.side == side).map(|g| (g.level, g.coins)).chain(rows.iter().map(|i| (self.trades[*i].out, self.orders[*i][1].coins))) {
+                if !line.iter().any(|k| k.0 == l.0) { line.push(l); }
+            }
+            let before = |a: f64, b: f64| if side > 0 { a > b } else { a < b };
+            self.late.extend(self.gone.iter().filter(|g| g.t_exit == t && g.side == side && rows.iter().any(|i| before(self.trades[*i].out, g.level))).map(|g| g.i));
+            for i in rows {
+                let level = self.trades[i].out;
+                let ahead: f64 = line.iter().filter(|k| before(k.0, level)).map(|k| k.1).sum();
+                if !(ahead > 0.0) { continue; }
+                self.orders[i][1].ahead = ahead;
+                self.priced.retain(|p| p.row.i != i);
+                self.price(i);
+            }
+        }
+    }
+
+    /// Whether it was opened.
+    fn price(&mut self, i: usize) -> bool {
         let kept = &self.kept;
         let mut load = |from: i64, to: i64| -> Vec<Event> {
             let k = kept.partition_point(|c| c[0].t() <= from).saturating_sub(1);
             kept[k..].iter().take_while(|c| c[0].t() <= to).flatten().filter(|e| e.t() <= to).cloned().collect()
         };
-        let one = std::slice::from_ref(&self.trades[i]);
-        let mut now = check_paged(&mut load, one, self.step, &self.cfg, PAGE_MS);
-        let then = check_paged(&mut load, one, self.step, &Cfg { delay_ms: self.cfg.delay_ms + 1_000, ..self.cfg }, PAGE_MS);
+        let (one, own) = (&self.trades[i], self.orders[i]);
+        let mut now = check_one(&mut load, one, own, self.step, None, &self.cfg, PAGE_MS);
+        let then = check_one(&mut load, one, own, self.step, None, &Cfg { delay_ms: self.cfg.delay_ms + 1_000, ..self.cfg }, PAGE_MS);
+        let doubt = self.doubt[i];
+        let behind = doubt.iter().any(|d| *d > 0.0).then(|| {
+            let mut o = own;
+            for k in 0..2 { o[k].ahead += doubt[k]; }
+            check_one(&mut load, one, o, self.step, None, &self.cfg, PAGE_MS).rows.first().map(|r| r.true_net)
+        });
         match (now.rows.pop(), now.skips.pop()) {
             (Some(mut row), _) => {
                 row.i = i;
                 let size = self.trades[i].q * self.trades[i].inp;
-                let second = then.rows.first().map_or(f64::INFINITY, |r| (r.true_net - row.true_net).abs() / size);
+                if behind.is_some_and(|b| b.is_none_or(|b| (b - row.true_net).abs() / size > BEHIND)) {
+                    self.unpriced.push((i, Unpriced::Beside));
+                    return true;
+                }
+                let second = then.rows.first().map_or(f64::INFINITY, |r| (r.true_net - row.true_net).abs() / size).max(row.apart);
                 self.priced.push(Priced { row, second });
             }
-            (None, Some(s)) => self.unpriced.push((i, Unpriced::Failed(s.why))),
+            (None, Some(s)) => {
+                self.unpriced.push((i, Unpriced::Failed(s.why, s.filled)));
+                if s.at == "entry" { not_made(&mut self.orders, self.trades, i, s.why); return false; }
+            }
             (None, None) => {}
         }
+        true
     }
 
     /// No more days are read: what is left has no book.
@@ -233,6 +306,149 @@ mod tests {
         assert!(priced[2].row.t_exit >= D + 9 * HOUR && priced[2].row.t_exit < D + 10 * HOUR);
         // a second moves this market by next to nothing
         assert!(priced.iter().all(|p| p.second < 1e-5));
+    }
+
+    #[test]
+    fn a_stop_between_two_books_that_differ_says_about() {
+        // one level near the mid and one far off; after 1:30:00 the book moves by `gap` for good, and between the two books a trade
+        // reaches the stop
+        let at = D + HOUR + HOUR / 2;
+        let run = |side: i8, gap: f64| {
+            let (s, far) = (side as f64, |t: i64| if t > at { gap } else { 0.0 });
+            let list = [trade(D + HOUR / 2, D + HOUR, side, 100.0, 100.0 - s, "Stop")];
+            let mut p = Pricer::new(&list, HOUR, Cfg { sparse_ms: Some(30_000), ..Cfg::new(100, 0.0) });
+            p.begin(D);
+            for k in 0..86_400i64 {
+                let t = D + k * 1_000;
+                let m = 100.0 - s * far(t);
+                p.push(Event::Book { t, bids: vec![(m - 0.01, 50.0), (m - 2.0, 50.0)], asks: vec![(m + 0.01, 50.0), (m + 2.0, 50.0)] });
+                if t == at { p.push(Event::Trade { t: t + 500, price: 100.0 - s, size: 0.1, side: -side }); }
+            }
+            p.end();
+            let (priced, unpriced) = p.close();
+            assert!(unpriced.is_empty() && priced.len() == 1 && priced[0].row.t_exit == at + 600, "{priced:?} {unpriced:?}");
+            (priced[0].about(), (100.0 - priced[0].row.exit) * s)
+        };
+        for side in [1i8, -1] {
+            // 6 bps and more apart: about, whichever way it went. 4 bps: not
+            for (gap, about) in [(0.06, true), (-0.06, true), (1.0, true), (0.04, false), (-0.04, false), (0.0, false)] {
+                let (said, lost) = run(side, gap);
+                assert_eq!(said, about, "side {side} gap {gap}");
+                assert!((lost - (0.01 + gap.max(0.0))).abs() < 1e-9, "side {side} gap {gap}: {lost}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_parts_of_an_order_walk_the_book_together() {
+        // three rows of one entry; two of them leave in one order, the third an hour later
+        let list = [trade(D + HOUR, D + 2 * HOUR, 1, 101.1, 101.9, "Close"), trade(D + HOUR, D + 2 * HOUR, 1, 101.1, 101.9, "Close"), trade(D + HOUR, D + 3 * HOUR, 1, 101.1, 102.9, "Close")];
+        // one coin at a tenth from the mid, the rest at three tenths
+        let thin = || day(D).into_iter().map(|e| match e { Event::Book { t, bids, asks } => Event::Book { t, bids: vec![(bids[0].0, 1.0), (bids[0].0 - 0.2, 50.0)], asks: vec![(asks[0].0, 1.0), (asks[0].0 + 0.2, 50.0)] }, e => e });
+        let priced = |trades: &[Trade], whole: Option<Vec<[Order; 2]>>| {
+            let mut p = Pricer::new(trades, HOUR, Cfg::new(300, 0.0));
+            if let Some(w) = whole { p.orders = w; }
+            p.begin(D);
+            for e in thin() { p.push(e); }
+            p.end();
+            p.close().0.iter().map(|p| (p.row.entry - 101.0, (p.row.exit - p.row.exit.round()).abs(), p.row.true_net)).collect::<Vec<_>>()
+        };
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-3;
+        let all = priced(&list, None);
+        assert!(all.iter().all(|r| near(r.0, 0.7 / 3.0)), "{all:?}");
+        assert!(near(all[0].1, 0.2) && near(all[1].1, 0.2) && near(all[2].1, 0.1), "{all:?}");
+        // the result is on the row's own coin
+        assert!(near(all[0].2, 1.0 - 0.2 - 0.7 / 3.0) && near(all[2].2, 2.0 - 0.1 - 0.7 / 3.0), "{all:?}");
+        // a row priced later, alone, still belongs to its whole order
+        assert_eq!(priced(&list[..1], Some(orders(&list)[..1].to_vec()))[0], all[0]);
+        assert!(near(priced(&list[..1], None)[0].0, 0.1));
+    }
+
+    #[test]
+    fn stops_that_go_off_together_share_the_book() {
+        // where the stops sell, a coin 1.3 from their entry, one at 1.5, the rest at 1.7. At 1:30 one trade reaches every stop but
+        // the last, and at 1:40 one reaches that too. Neither takes a coin of the book
+        for (side, sparse_ms) in [(1i8, None), (1, Some(30_000)), (-1, None), (-1, Some(30_000))] {
+            let s = side as f64;
+            let stop = |below: f64, q: f64| Trade { q, ..trade(D + HOUR / 2, D + HOUR, side, 100.0, 100.0 - s * below, "Stop") };
+            let day = || {
+                let mut v = Vec::new();
+                for k in 0..86_400i64 {
+                    let t = D + k * 1_000;
+                    let away = |x: f64| { let d = if x == -s { 1.3 } else { 0.1 }; vec![(100.0 + x * d, 1.0), (100.0 + x * (d + 0.2), 1.0), (100.0 + x * (d + 0.4), 50.0)] };
+                    v.push(Event::Book { t, bids: away(-1.0), asks: away(1.0) });
+                    for (at, reach) in [(5_400, 1.05), (6_000, 1.25)] { if k == at { v.push(Event::Trade { t: t + 500, price: 100.0 - s * reach, size: 0.1, side: -side }); } }
+                }
+                v
+            };
+            let cfg = Cfg { sparse_ms, ..Cfg::new(100, 0.0) };
+            let priced = |list: &[Trade], whole: Option<(Vec<[Order; 2]>, Vec<Gone>)>| {
+                let mut p = Pricer::new(list, HOUR, cfg);
+                if let Some((o, g)) = whole { (p.orders, p.gone) = (o, g); }
+                p.begin(D);
+                for e in day() { p.push(e); }
+                p.end();
+                let (priced, unpriced) = p.close();
+                assert!(unpriced.is_empty(), "{unpriced:?}");
+                priced.iter().map(|p| (((100.0 - p.row.exit) * s * 1e6).round() / 1e6, p.row.t_exit)).collect::<Vec<_>>()
+            };
+            let (first, later) = (D + 5_400_600, D + 6_000_600);
+            // whatever their place in the list, the stop reached first gets the best price; the one of 1:40 finds a whole book again
+            let list = [stop(1.0, 1.0), stop(0.8, 1.0), stop(1.2, 1.0), stop(0.9, 1.0)];
+            assert_eq!(priced(&list, None), [(1.7, first), (1.3, first), (1.3, later), (1.5, first)], "side {side} {sparse_ms:?}");
+            // two rows of one level are one order and get one price, behind the coin that goes first
+            let list = [stop(0.9, 0.5), stop(0.8, 1.0), stop(0.9, 1.5)];
+            assert_eq!(priced(&list, None), [(1.6, first), (1.3, first), (1.6, first)], "side {side} {sparse_ms:?}");
+            // one priced later, alone, keeps its place in the line
+            let (own, all) = (orders(&list), priced(&list, None));
+            let gone = || list[1..].iter().zip(&own[1..]).enumerate().map(|(k, (t, o))| Gone::of(k + 1, t, first, o).unwrap()).collect::<Vec<_>>();
+            assert_eq!(priced(&list[..1], Some((own[..1].to_vec(), gone()))), all[..1], "side {side} {sparse_ms:?}");
+            // and the stop at 0.9 that had its price before the one at 0.8 came: that price is too good, and is named
+            let mut p = Pricer::new(&list[1..2], HOUR, cfg);
+            p.gone = Gone::of(7, &list[0], first, &own[0]).into_iter().collect();
+            p.begin(D);
+            for e in day() { p.push(e); }
+            p.end();
+            assert_eq!((p.priced.len(), &p.late[..]), (1, &[7][..]));
+        }
+    }
+
+    #[test]
+    fn an_order_beside_an_exit_nobody_knows_has_a_price_only_when_it_makes_no_difference() {
+        // one coin at a tenth from the mid, the rest at three tenths: behind another coin an order gets the second price
+        let one = [trade(D + HOUR, D + 3 * HOUR, 1, 101.1, 102.9, "Close")];
+        let run = |first: f64, doubt: [f64; 2]| {
+            let mut p = Pricer::new(&one, HOUR, Cfg::new(300, 0.0));
+            p.doubt = vec![doubt];
+            p.begin(D);
+            for e in day(D) { p.push(match e { Event::Book { t, bids, asks } => Event::Book { t, bids: vec![(bids[0].0, first), (bids[0].0 - 0.2, 50.0)], asks: vec![(asks[0].0, first), (asks[0].0 + 0.2, 50.0)] }, e => e }); }
+            p.end();
+            let (priced, unpriced) = p.close();
+            (priced.first().map(|p| (p.row.true_net * 1e3).round()), unpriced)
+        };
+        let alone = run(1.0, [0.0; 2]);
+        assert!(alone.0.is_some() && alone.1.is_empty());
+        for doubt in [[1.0, 0.0], [0.0, 1.0], [90.0, 0.0]] { assert_eq!(run(1.0, doubt), (None, vec![(0, Unpriced::Beside)]), "{doubt:?}"); }
+        // with coins for both at the first price it does not matter who went first
+        for doubt in [[1.0, 0.0], [0.0, 1.0], [1.0, 1.0]] { assert_eq!(run(5.0, doubt), alone, "{doubt:?}"); }
+    }
+
+    #[test]
+    fn one_the_book_did_not_open_is_no_part_of_what_leaves_with_another() {
+        // a coin and ninety of them close in one order at 3:00; the book had fifty at 2:00, so the ninety never were
+        let many = |t: Trade, q: f64| Trade { q, gross: t.gross * q, net: t.net * q, ..t };
+        let first = trade(D + HOUR, D + 3 * HOUR, 1, 101.0, 103.0, "Close");
+        for list in [vec![first.clone(), many(trade(D + 2 * HOUR, D + 3 * HOUR, 1, 102.0, 103.0, "Close"), 90.0)], vec![many(trade(D, D + 3 * HOUR, 1, 100.0, 103.0, "Close"), 90.0), first.clone()]] {
+            let (priced, unpriced) = run(&list, &[D]);
+            assert_eq!(unpriced.iter().map(|u| u.1).collect::<Vec<_>>(), [Unpriced::Failed(FillError::Thin, 0.0)], "{unpriced:?}");
+            // the other one is sold alone, at a tenth below the mid; with the ninety the book would have been too thin for it
+            assert_eq!(priced.len(), 1);
+            assert!((priced[0].row.exit - 102.9).abs() < 0.001, "{}", priced[0].row.exit);
+        }
+        // and an open the other way at that moment has the whole book
+        let turn = [many(trade(D, D + 3 * HOUR, 1, 100.0, 103.0, "Turn"), 90.0), many(trade(D + 3 * HOUR, D + 4 * HOUR, -1, 103.0, 104.0, "Close"), 40.0)];
+        let (priced, _) = run(&turn, &[D]);
+        assert!(priced.len() == 1 && (priced[0].row.entry - 102.9).abs() < 0.001, "{priced:?}");
     }
 
     #[test]

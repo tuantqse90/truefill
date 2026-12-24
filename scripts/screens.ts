@@ -79,7 +79,7 @@ const DETAIL = (s: Seeded): Record<string, string[]> => ({
   'quote/:id': [`quote/${s.quoteRule}`, `quote/${s.quoteBot}`],
   'ind/:id': [`ind/${s.ind}`],
   // a list just dropped, and one with prices
-  ...(BRING ? { 'bring/:id': s.lists.map((id) => `bring/${id}`) } : {}),
+  ...(BRING ? { 'bring/:id': s.lists.map((id) => `bring/${id}`), 'bring/:id/beside': [`bring/${s.lists[0]}/beside?choose=1`, `bring/${s.lists[1]}/beside?test=${s.tests[0]}`] } : {}),
   'data/gap/:venue/:symbol/:tf': ['data/gap/lighter/SOL/1h'],
 });
 
@@ -100,6 +100,7 @@ const WANT = (s: Seeded): [string, string, string][] => [
     ['bring', 'Drop the list of trades here', 'Bring trades takes a file'],
     [`bring/${s.lists[0]}`, '2 trades', 'a dropped list says what was read from it'],
     [`bring/${s.lists[1]}`, 'What a real fill leaves', 'a priced list opens on what is left'],
+    [`bring/${s.lists[1]}/beside?test=${s.tests[0]}`, 'The same for', 'a list is laid beside a saved test'],
   ] as [string, string, string][] : []),
   ['files', 'Export everything', 'Your files offers the zip of the work of the person'],
   [`paper/${s.paper}`, 'Place it yourself in Chord', 'a paper bot holding a Lighter position offers the hand-off'],

@@ -194,7 +194,7 @@ function Player({ d, at }: { d: Answer; at: number | null }) {
                 <span style={{ textAlign: 'right', fontWeight: 600, color: t.net > 0 ? 'var(--up)' : 'var(--dn)' }}>{money(t.net, 0)}</span>
               </button>
             ))}
-            {!tr.length ? <div style={{ padding: '14px', fontSize: 12.5, color: 'var(--mid)' }}>The bot made no trade in this range.</div> : null}
+            {!tr.length ? <div style={{ padding: '14px', fontSize: 12.5, color: 'var(--mid)' }}>{r.note || 'The bot made no trade in this range.'}</div> : null}
           </div>
         </Panel>
       </div>

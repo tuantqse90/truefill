@@ -16,7 +16,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyTuple};
 
 use truefill_core::engine::{Act, Cfg, Market, Sim, Size};
-use truefill_core::ind::{registry, Ind, PVal, Params, END_FIGURE};
+use truefill_core::ind::{needs, registry, thirty_days, Ind, PVal, Params, END_FIGURE, NOT_LIVE};
 use truefill_core::rules::{self, Rule, Way};
 use truefill_core::{dataset, Data};
 
@@ -213,6 +213,11 @@ pub struct Session {
     cfg: Mutex<Cfg>,
     /// True while a bot runs: indicators that read unclosed bars are refused.
     strict: Mutex<bool>,
+    /// True for a paper bot: indicators whose figures come later than the bar are refused.
+    live: Mutex<bool>,
+    /// The figures of other venues this session's indicators read, by Python name: the open times of the first and the last bar
+    /// that has one.
+    seen: Mutex<Vec<(&'static str, i64, i64)>>,
     meta: String,
 }
 
@@ -222,12 +227,28 @@ impl Session {
         let n = d.n;
         let cfg = Cfg::default();
         Session { d: Arc::new(d), fund: Arc::new(fund), cur: Arc::new(AtomicUsize::new(n)), cache: Mutex::new(HashMap::new()), votes: Mutex::new(HashMap::new()), queue: Mutex::new(Vec::new()),
-            snap: Mutex::new(Snap { cash: cfg.cap, equity: cfg.cap, ..Default::default() }), cfg: Mutex::new(cfg), strict: Mutex::new(false), meta }
+            snap: Mutex::new(Snap { cash: cfg.cap, equity: cfg.cap, ..Default::default() }), cfg: Mutex::new(cfg), strict: Mutex::new(false), live: Mutex::new(false), seen: Mutex::new(Vec::new()), meta }
     }
     fn series(&self, py: Python<'_>, v: Vec<f64>, tag: Option<Tag>) -> PyResult<Py<Series>> {
         Py::new(py, Series { v: Arc::new(v), cur: self.cur.clone(), tag: tag.map(Arc::new) })
     }
     fn now(&self) -> usize { self.cur.load(Ordering::Relaxed) }
+
+    /// An indicator that reads a figure of another venue: refused where the market has none, or it would say nothing on every
+    /// bar and the bot would only look idle. Otherwise the bars that have one are kept for the report.
+    fn figures(&self, x: &'static Ind) -> PyResult<()> {
+        let Some(key) = needs(x.id) else { return Ok(()) };
+        if *self.live.lock().unwrap() { return Err(PyValueError::new_err(format!("{}() {NOT_LIVE}, so a paper bot can not use it", x.py))); }
+        let s = self.d.x.get(key).map(|s| s.as_slice()).unwrap_or_default();
+        let (Some(a), Some(b)) = (s.iter().position(|q| !q.is_nan()), s.iter().rposition(|q| !q.is_nan())) else {
+            // the app says why with the dataset it writes
+            let why = serde_json::from_str::<serde_json::Value>(&self.meta).ok().and_then(|m| m["none"][x.py].as_str().map(|w| format!(" {w}"))).unwrap_or_default();
+            return Err(PyValueError::new_err(format!("{}() has no figures on this market.{why}", x.py)));
+        };
+        let mut seen = self.seen.lock().unwrap();
+        if !seen.iter().any(|q| q.0 == x.py) { seen.push((x.py, self.d.t[a], self.d.t[b])); }
+        Ok(())
+    }
 }
 
 fn arg_key(a: &Bound<'_, PyAny>) -> PyResult<String> {
@@ -283,6 +304,17 @@ impl Session {
         c.funding = funding;
         *self.snap.lock().unwrap() = Snap { cash: cap, equity: cap, ..Default::default() };
     }
+    /// A session of a paper bot: what is not known when a bar closes is refused.
+    #[setter]
+    fn set_live(&self, on: bool) {
+        *self.live.lock().unwrap() = on;
+        // a test begins: what the one before it read of other venues is not its own, and has to be asked for again to be seen
+        self.seen.lock().unwrap().clear();
+        self.cache.lock().unwrap().retain(|k, _| registry().by_py(k.split('|').next().unwrap_or_default()).is_none_or(|x| needs(x.id).is_none()));
+    }
+    /// The figures of other venues that were read, as `(name, open time of the first bar that has one, of the last)`.
+    #[getter]
+    fn figures_seen(&self) -> Vec<(&'static str, i64, i64)> { self.seen.lock().unwrap().clone() }
     /// Move the cursor: `bars` closed bars are visible. Used outside a run (drawing an indicator).
     fn seek(&self, bars: usize) { self.cur.store(bars.min(self.d.n), Ordering::Relaxed); }
 
@@ -387,6 +419,7 @@ impl Session {
         if *self.strict.lock().unwrap() && x.lookahead() {
             return Err(PyValueError::new_err(format!("{name}() reads bars that have not closed yet or redraws old ones, so a bot can not use it")));
         }
+        self.figures(x)?;
         // an optional series first, then the parameters in the order of the settings sheet
         let mut it = args.iter().peekable();
         let mut src: Option<Arc<Vec<f64>>> = None;
@@ -511,6 +544,9 @@ fn indicators(py: Python<'_>) -> PyResult<Py<PyList>> {
             _ => "own",
         };
         d.set_item("side", side)?;
+        // whose figures it reads when the market's own candles do not hold them, and whether those reach 30 days back only
+        d.set_item("source", needs(x.id).map(|_| x.o.src))?;
+        d.set_item("thirty_days", thirty_days(x.id))?;
         d.set_item("mid", x.o.mid)?;
         // the rules that can read it, and the level each starts from when none is given
         let ways = PyDict::new(py);

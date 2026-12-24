@@ -5,13 +5,13 @@ import { useApp } from '../../app';
 import { Bars, nums } from '../../chart/draw';
 import { tfName } from '../../fmt';
 import { A } from '../../router';
-import { Market, RpcError, useRpc } from '../../rpc';
+import { Market, RpcError, useEvents, useRpc } from '../../rpc';
 import { B2, Grow, Icon, tidy } from '../../ui';
 
 export type Prm = { key: string; label: string; value: number | string; min?: number; max?: number; step?: number; choices?: string[] };
 /** One indicator of the registry, as `ind.list` describes it. */
 export type Info = { id: string; name: string; py: string; group: string; about: string; mt5: boolean; lookahead: boolean; own: boolean; range: [number, number] | null; levels: number[];
-  mid: number | null; unit: string; future: number; source: string; label: string; code: string; params: Prm[] };
+  mid: number | null; unit: string; future: number; source: string; label: string; code: string; params: Prm[]; /** whether it can be a rule on Combine */ rule: boolean };
 export type BookInfo = { id: string; name: string; label: string; about: string };
 export type ListAnswer = { indicators: Info[]; groups: [string, string][]; counts: Record<string, number>; total: number; mt5: string[]; book: BookInfo[] };
 /** One of the person's own indicators on the chart has the id `own:<file>`: the file, or null for any other id. */
@@ -22,15 +22,17 @@ export type Spec = { id: string; p?: Record<string, number | string>; col?: Reco
 export type After = { times: number; measured: number; higher: number | null; move: number | null; days: number; ahead: number };
 export type Cross = After & { own: boolean; /** it has a top and a bottom, and price leaves it at one of them */ edge?: boolean; /** it has several lines and the first one is watched */ first?: boolean; level: number; dir: 1 | -1; slider: { min: number; max: number; step: number } | null; unit: string; events: number[];
   /** "Tell me when" (`cmd/tell.rs`): whether this indicator can have one, and the one it has on this market and timeframe. */
-  can_tell?: boolean; alert?: CrossAlert | null };
+  can_tell?: boolean; /** why it can not, when there is something to say */ no_alert?: string | null; alert?: CrossAlert | null };
 export type CrossAlert = { market: Market; id: string; label: string; level: number | null; dir: 1 | -1; p: Record<string, number | string>; text: string };
 /** One computed indicator (`ind.run`, or one item of `ind.many`). */
 export type Answer = { id: string; name: string; label: string; code: string; p: Record<string, number | string>; own: boolean; range: [number, number] | null; levels: number[]; mid: number | null; unit: string;
-  future: number; from: number; n: number; plots: any[]; value: (number | null)[]; vote: number[] | null; cross: Cross | null; hidden?: boolean; error?: { code: string; message: string } };
-/** Eleven indicators draw figures of Binance or of a second venue (open interest, who is long, takers, funding gaps).
- *  The app does not download those yet, so on a market without them this is what is said. */
-export const noFigures = (x: Info, a: Answer) => !!x.source && (a.value.every((q) => q === null) || a.plots.some((e) => e.k === 'c' && typeof e.cb === 'string' && /^l*$/.test(e.cb)));
-export const NOT_YET = 'Truefill has no figures for it yet.';
+  future: number; from: number; n: number; plots: any[]; value: (number | null)[]; vote: number[] | null; cross: Cross | null; hidden?: boolean;
+  /** One that reads figures of another venue: why this market has none, or whose they are and how far back they go. */
+  none?: string | null; whose?: string | null; error?: { code: string; message: string } };
+/** The newest figure of one. Those of another venue come a little later than the bars, so the last bar may have none yet. */
+export const newest = (a: Answer) => (a.whose ? a.value.findLast((q) => q !== null) ?? null : a.value.length ? a.value[a.value.length - 1] : null);
+/** Hear when the figures of other venues came for this market: its candles did not change, what is drawn from them did. */
+export const useFigures = (m: Market, on: () => void) => useEvents((e) => { const k = e.kind === 'data' && e.body?.state === 'figures' ? e.body.market : null; if (k && k.venue === m.venue && k.symbol === m.symbol) on(); });
 export type BarsAnswer = { n: number; from: number; total: number; step: number; t: number[]; o: number[]; h: number[]; l: number[]; c: number[]; v: number[] };
 
 /** The walls, in the order of their tabs. */

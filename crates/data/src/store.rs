@@ -4,7 +4,9 @@
 //! {root}/markets/{venue}/list.json                the last market list of the venue, with its time
 //! {root}/markets/{venue}/{symbol}/{tf}.bars       48-byte records: time ms, open, high, low, close, volume (coins)
 //! {root}/markets/{venue}/{symbol}/funding.bin     16-byte records: time ms, percent
-//! {root}/markets/{venue}/{symbol}/x_{key}.bin     16-byte records: time ms, value (an extra series: oi, ls, ...)
+//! {root}/markets/{venue}/{symbol}/x_{key}.bin     16-byte records: time ms, value (an extra series: f2, ...)
+//! {root}/markets/{venue}/{symbol}/x_{key}{tf}.bin the same for a figure kept a timeframe at a time (oi1h, buy5m, ...)
+//! {root}/markets/{venue}/{symbol}/figures_{tf}.json  what was asked of the venues those figures come from ([`Asked`])
 //! {root}/binance.banned                           "banned until", when Binance blocked this address
 //! ```
 //!
@@ -16,6 +18,7 @@
 //! digits, `_` and `-` stay, every other byte is written `%XX` (`kPEPE` is `%6BPEPE`, so it cannot collide with a
 //! `KPEPE` on a disk that ignores case).
 
+use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -30,8 +33,14 @@ use crate::{floor_to, step_ms, Bar, Error, Market, HOUR, MINUTE, TIMEFRAMES};
 
 const BAR_BYTES: usize = 48;
 const POINT_BYTES: usize = 16;
-/// Extra series whose points ADD UP inside a bar. Of every other series a bar takes the last point.
-const SUM_KEYS: [&str; 3] = ["f2", "buy", "sell"];
+/// The figures a venue gives for bars of one length, kept a timeframe at a time: what was downloaded for the 5 minute bars
+/// of a market never changes a test on its hours.
+pub(crate) const BY_TF: [&str; 7] = ["oi", "ls", "top", "buy", "sell", "pr", "c2"];
+/// Of these, the ones that ADD UP inside a bar. Of every other series but `f2` a bar takes the last point.
+const SUM_KEYS: [&str; 2] = ["buy", "sell"];
+/// Two payments of the second venue further apart than this have a hole between them: no venue settles less often than
+/// every 8 hours.
+const QUIET_MS: i64 = 9 * HOUR;
 
 /// One writer at a time in the process: two merges of one file must not lose each other's bars.
 static WRITE: Mutex<()> = Mutex::new(());
@@ -61,7 +70,7 @@ pub struct Held {
     pub gaps: Vec<Gap>,
     /// Whether the market has funding on disk.
     pub funding: bool,
-    /// The extra series the market has on disk (`oi`, `ls`, ...).
+    /// The extra series the market has on disk by name (`oi`, `ls`, ...), whatever timeframe they were kept for.
     pub series: Vec<String>,
     /// When the bars file was last written.
     pub updated_ms: i64,
@@ -71,6 +80,31 @@ pub struct Held {
 struct MarketList {
     t: i64,
     markets: Vec<Market>,
+}
+
+/// Why the figures of one venue are not there.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "why", content = "text", rename_all = "snake_case")]
+pub enum NoFigures {
+    /// The venue lists no perpetual of the coin.
+    NoMarket,
+    /// It lists one under the same letters whose price is another coin's.
+    OtherCoin,
+    /// It did not answer, in its own words.
+    Refused(String),
+}
+
+/// What was asked of the venues that give the figures of one timeframe of a market (`figures.rs`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Asked {
+    /// When they were last asked.
+    pub t: i64,
+    /// By series: the earliest bar it was asked for. What is not on disk after it, the venue does not have.
+    #[serde(default)]
+    pub from: BTreeMap<String, i64>,
+    /// By venue: why it gave nothing the last time.
+    #[serde(default)]
+    pub none: BTreeMap<String, NoFigures>,
 }
 
 /// A candle file [`Store::mend`] found damaged: how many bars are still there and how many could not be read.
@@ -215,6 +249,17 @@ impl Store {
         out
     }
 
+    /// Whether there is a file of bars of this timeframe.
+    pub(crate) fn holds(&self, venue: &str, symbol: &str, tf: &str) -> bool {
+        self.bars_file(venue, symbol, tf).is_ok_and(|p| p.is_file())
+    }
+
+    /// The timeframe [`Store::data`] reads a market's bars from: the one asked for, or the longest shorter one it is built from.
+    pub fn read_from(&self, venue: &str, symbol: &str, tf: &str) -> Option<&'static str> {
+        let step = step_ms(tf)?;
+        TIMEFRAMES.into_iter().rev().filter(|t| step_ms(t).is_some_and(|s| s <= step && step % s == 0)).find(|t| self.holds(venue, symbol, t))
+    }
+
     /// One market on one timeframe, `None` when it has no bar on disk.
     pub fn info(&self, venue: &str, symbol: &str, tf: &str) -> Option<Held> {
         let step = step_ms(tf)?;
@@ -226,7 +271,7 @@ impl Store {
         let funding = fs::metadata(path.with_file_name("funding.bin")).map(|m| m.len() >= POINT_BYTES as u64).unwrap_or(false);
         let updated_ms = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_millis() as i64).unwrap_or(0);
         Some(Held { venue: venue.to_string(), symbol: symbol.to_string(), tf: tf.to_string(), bars: bars.len(), first, last, bytes: meta.len(),
-            gaps: gaps_in(&times, step), funding, series: self.series_keys(venue, symbol), updated_ms })
+            gaps: gaps_in(&times, step), funding, series: self.series_names(venue, symbol), updated_ms })
     }
 
     /// A number that changes when anything [`Store::data`] reads for this market changes on disk: the bars of this
@@ -265,17 +310,20 @@ impl Store {
     ///   Only a FIRST bucket whose start is missing is left out, since its open would not be the bucket's open.
     /// * `f`: a funding event at time `t` belongs to the bar with `open <= t < open + step`, and a bar's `f` is
     ///   the sum of its events: 0 when it has none, never NaN. Left out when the market has no funding on disk.
-    /// * `f2`, `buy`, `sell` add up the same way, but a bar before the first point or after the last is NaN (not
-    ///   known). Of every other series a bar takes the LAST point in `[open, open + step)`, NaN when none.
+    /// * `f2` adds up the same way, but where it is not known (before the first point, after the last, in a silence no
+    ///   venue's payments leave) a bar is NaN. `buy` and `sell` add up the points a bar has, NaN when it has none. Of
+    ///   every other series a bar takes the LAST point in `[open, open + step)`, NaN when none.
+    /// * The figures of [`BY_TF`] are the ones kept for the timeframe the bars were read from.
     pub fn data(&self, venue: &str, symbol: &str, tf: &str) -> Result<Data, Error> {
         let step = step_of(tf)?;
-        let mut bars = self.bars(venue, symbol, tf)?;
+        let (mut bars, mut read) = (self.bars(venue, symbol, tf)?, tf);
         if bars.is_empty() {
             for shorter in TIMEFRAMES.iter().rev() {
                 let s = step_ms(shorter).unwrap_or(step);
                 if s < step && step % s == 0 {
                     bars = aggregate(&self.bars(venue, symbol, shorter)?, step);
                     if !bars.is_empty() {
+                        read = *shorter;
                         break;
                     }
                 }
@@ -293,15 +341,33 @@ impl Store {
         if !funding.is_empty() {
             d.x.insert("f".to_string(), sum_per_bar(&times, step, &funding, false));
         }
-        for key in self.series_keys(venue, symbol) {
-            let points = self.series(venue, symbol, &key)?;
+        for key in self.series_names(venue, symbol) {
+            let points = self.figure(venue, symbol, &key, read)?;
             if points.is_empty() {
                 continue;
             }
-            let s = if SUM_KEYS.contains(&key.as_str()) { sum_per_bar(&times, step, &points, true) } else { last_per_bar(&times, step, &points) };
+            let s = match key.as_str() {
+                "f2" => sum_per_bar(&times, step, &points, true),
+                k if SUM_KEYS.contains(&k) => add_per_bar(&times, step, &points),
+                _ => last_per_bar(&times, step, &points),
+            };
             d.x.insert(key, s);
         }
         Ok(d)
+    }
+
+    /// The points of a series for the bars of one timeframe: the ones kept for it, after what an older version kept
+    /// for all of them.
+    fn figure(&self, venue: &str, symbol: &str, key: &str, tf: &str) -> Result<Vec<(i64, f64)>, Error> {
+        let mut points = self.series(venue, symbol, key)?;
+        if BY_TF.contains(&key) {
+            let own = self.series(venue, symbol, &by_tf(key, tf))?;
+            if let Some(first) = own.first() {
+                points.retain(|p| p.0 < first.0);
+            }
+            points.extend(own);
+        }
+        Ok(points)
     }
 
     /// Runs of missing bars between the first and the last bar held.
@@ -373,8 +439,8 @@ impl Store {
         self.read_points(&self.market_dir(venue, symbol)?.join("funding.bin"))
     }
 
-    /// Adds points `(time ms, value)` to an extra series of a market (`oi`, `ls`, `top`, `buy`, `sell`, `pr`,
-    /// `f2`, `c2`, ...). The key is small letters and digits only. A point already there (same time) is replaced,
+    /// Adds points `(time ms, value)` to an extra series of a market: `f2`, or a figure of one timeframe ([`by_tf`]:
+    /// `oi1h`, `buy5m`, ...). The key is small letters and digits only. A point already there (same time) is replaced,
     /// a point that is not a number is left out. Returns how many were not there before.
     pub fn merge_series(&self, venue: &str, symbol: &str, key: &str, points: &[(i64, f64)]) -> Result<usize, Error> {
         let path = self.series_file(venue, symbol, key)?;
@@ -386,7 +452,7 @@ impl Store {
         self.read_points(&self.series_file(venue, symbol, key)?)
     }
 
-    /// The extra series a market has on disk, by name.
+    /// The extra series a market has on disk, by their files' keys (`f2`, `oi1h`, `oi5m`).
     pub fn series_keys(&self, venue: &str, symbol: &str) -> Vec<String> {
         let Ok(dir) = self.market_dir(venue, symbol) else { return Vec::new() };
         let mut keys: Vec<String> = fs::read_dir(dir).into_iter().flatten().flatten().filter_map(|e| e.file_name().into_string().ok())
@@ -397,8 +463,37 @@ impl Store {
         keys
     }
 
-    /// Deletes one timeframe of a market, or with `None` the whole market. When the last timeframe goes, the
-    /// market's funding and extra series go with it.
+    /// The same by the names the indicators read them under, each once (`f2`, `oi`).
+    pub fn series_names(&self, venue: &str, symbol: &str) -> Vec<String> {
+        let mut names: Vec<String> = self.series_keys(venue, symbol).iter().map(|k| plain(k).to_string()).collect();
+        names.sort();
+        names.dedup();
+        names
+    }
+
+    /// What was asked of the venues that give the figures of this timeframe, `None` before the first time.
+    pub fn asked(&self, venue: &str, symbol: &str, tf: &str) -> Option<Asked> {
+        serde_json::from_slice(&fs::read(self.asked_file(venue, symbol, tf).ok()?).ok()?).ok()
+    }
+
+    pub(crate) fn save_asked(&self, venue: &str, symbol: &str, tf: &str, a: &Asked) -> Result<(), Error> {
+        let path = self.asked_file(venue, symbol, tf)?;
+        let bytes = serde_json::to_vec(a).map_err(|e| Error::Io(e.to_string()))?;
+        let _w = lock(&WRITE);
+        // a market that was deleted meanwhile does not come back as a folder with this in it
+        if !path.parent().is_some_and(|d| d.is_dir()) {
+            return Ok(());
+        }
+        write_atomic(&path, &bytes).map_err(|e| self.io(&path, e))
+    }
+
+    fn asked_file(&self, venue: &str, symbol: &str, tf: &str) -> Result<PathBuf, Error> {
+        step_of(tf)?;
+        Ok(self.market_dir(venue, symbol)?.join(format!("figures_{tf}.json")))
+    }
+
+    /// Deletes one timeframe of a market with the figures kept for it, or with `None` the whole market. When the last
+    /// timeframe goes, the market's funding and extra series go with it.
     pub fn remove(&self, venue: &str, symbol: &str, tf: Option<&str>) -> Result<(), Error> {
         let dir = self.market_dir(venue, symbol)?;
         let _w = lock(&WRITE);
@@ -407,6 +502,9 @@ impl Store {
             match fs::remove_file(&path) {
                 Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(self.io(&path, e)),
                 _ => {}
+            }
+            for name in BY_TF.iter().map(|key| format!("x_{}.bin", by_tf(key, tf))).chain([format!("figures_{tf}.json")]) {
+                let _ = fs::remove_file(dir.join(name));
             }
             if TIMEFRAMES.iter().any(|other| dir.join(format!("{other}.bars")).exists()) {
                 return Ok(());
@@ -458,6 +556,16 @@ impl Store {
 
 fn step_of(tf: &str) -> Result<i64, Error> {
     step_ms(tf).ok_or_else(|| Error::Unknown(format!("\"{tf}\" is not a timeframe the app knows (1m, 5m, 15m, 1h, 4h, 1d).")))
+}
+
+/// The key of a figure kept for one timeframe: `oi` for `1h` is `oi1h`.
+pub fn by_tf(key: &str, tf: &str) -> String {
+    format!("{key}{tf}")
+}
+
+/// The name behind a file's key: `oi1h` and `oi` are `oi`. Looked up, never taken apart (`c2` ends in a number too).
+fn plain(key: &str) -> &str {
+    BY_TF.into_iter().find(|k| key.strip_prefix(k).is_some_and(|tf| TIMEFRAMES.contains(&tf))).unwrap_or(key)
 }
 
 // ---- names -----------------------------------------------------------------------------------------------------
@@ -677,7 +785,8 @@ fn bar_of(times: &[i64], step: i64, t: i64) -> Option<usize> {
 }
 
 /// For each bar the sum of the points in `[open, open + step)`, 0 when it has none. With `unknown_outside`, a bar
-/// that ends before the first point or starts after the last is NaN instead.
+/// that ends before the first point or starts after the last is NaN instead, and so is one inside a silence that is
+/// longer than payments leave ([`QUIET_MS`]).
 fn sum_per_bar(times: &[i64], step: i64, points: &[(i64, f64)], unknown_outside: bool) -> Vec<f64> {
     let mut out = vec![0.0; times.len()];
     for (t, x) in points {
@@ -690,6 +799,24 @@ fn sum_per_bar(times: &[i64], step: i64, points: &[(i64, f64)], unknown_outside:
             if open + step <= first.0 || *open > last.0 {
                 out[k] = f64::NAN;
             }
+        }
+        for w in points.windows(2).filter(|w| w[1].0 - w[0].0 > QUIET_MS) {
+            let (a, b) = (times.partition_point(|open| *open <= w[0].0), times.partition_point(|open| open + step <= w[1].0));
+            for x in out.iter_mut().take(b).skip(a) {
+                *x = f64::NAN;
+            }
+        }
+    }
+    out
+}
+
+/// For each bar the sum of the points in `[open, open + step)`, NaN when it has none: nothing traded and nothing known
+/// look the same here, and the second is not a zero.
+fn add_per_bar(times: &[i64], step: i64, points: &[(i64, f64)]) -> Vec<f64> {
+    let mut out = vec![f64::NAN; times.len()];
+    for (t, x) in points {
+        if let Some(k) = bar_of(times, step, *t) {
+            out[k] = if out[k].is_nan() { *x } else { out[k] + x };
         }
     }
     out

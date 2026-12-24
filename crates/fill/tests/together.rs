@@ -3,7 +3,7 @@
 
 use truefill_core::engine::Trade;
 use truefill_core::tape::Event;
-use truefill_fill::{check, check_one, not_made, orders, Cfg, Check, FillError, Order};
+use truefill_fill::{check, check_bars, check_one, held, not_made, orders, Bars, Cfg, Check, FillError, Limit, Order};
 
 /// Ten seconds of a book that never changes: 1 coin at the touch, 2 behind it, 5 behind those.
 fn still() -> Vec<Event> {
@@ -19,12 +19,17 @@ fn at(coins: f64, ahead: f64) -> Order { Order { coins, ahead } }
 fn near(a: f64, b: f64) -> bool { (a - b).abs() < 1e-9 }
 
 /// The list checked at once, and one trade at a time as the app does it: both have to say the same.
-fn both(ev: &[Event], list: &[Trade], cfg: &Cfg) -> Check {
-    let all = check(ev, list, 1_000, cfg);
+fn both(ev: &[Event], list: &[Trade], cfg: &Cfg) -> Check { both_on(ev, list, cfg, None) }
+
+/// The same with the candles a price limit is counted from.
+fn both_on(ev: &[Event], list: &[Trade], cfg: &Cfg, bars: Option<&Bars>) -> Check {
+    let all = match bars { Some(b) => check_bars(ev, list, b, cfg), None => check(ev, list, 1_000, cfg) };
+    let mut busy = i64::MIN;
     let mut own = orders(list);
     let (mut rows, mut skips) = (Vec::new(), Vec::new());
     for (i, t) in list.iter().enumerate() {
-        let mut one = check_one(&mut |_, to| ev.iter().filter(|e| e.t() <= to).cloned().collect(), t, own[i], 1_000, None, cfg, 60_000);
+        let mut one = if t.t_in < busy { held(t) } else { check_one(&mut |_, to| ev.iter().filter(|e| e.t() <= to).cloned().collect(), t, own[i], 1_000, bars, cfg, 60_000) };
+        busy = busy.max(one.busy);
         for r in &mut one.rows { r.i = i; }
         for s in &mut one.skips { s.i = i; if s.at == "entry" { not_made(&mut own, list, i, s.why); } }
         rows.append(&mut one.rows);
@@ -109,7 +114,7 @@ fn one_traded_volume_fills_a_take_once() {
     // two parts of one coin each are two coins waiting there, and only three quarters of them were bought
     let two = both(&ev, &[take.clone(), take], &cfg);
     assert_eq!((two.rows.len(), two.skips.len()), (0, 2), "{two:?}");
-    assert!(two.skips.iter().all(|s| s.why == FillError::Outside), "{two:?}");
+    assert!(two.skips.iter().all(|s| s.why == FillError::Part && near(s.filled, 0.75)), "{two:?}");
 }
 
 /// The book of [`still`] to 12 seconds, with the side a close of `side` meets holding only `left` (best first) from 5 to 7.
@@ -169,3 +174,103 @@ fn a_neighbour_the_book_did_not_open_takes_nothing() {
     for why in [FillError::Outside, FillError::Gap] { let mut own = orders(&turn); not_made(&mut own, &turn, 0, why); assert_eq!(own[1][0].ahead, 9.0); }
 }
 
+/// The book of [`still`] to 12 seconds, with everything on the side a close of `side` meets 3 % away from 5 s until `back` (after
+/// 12 s: to the end of the recording).
+fn far_close(side: i8, back: i64) -> Vec<Event> {
+    let mut ev: Vec<Event> = (0..=12).map(|s| s * 1_000).chain((back <= 12_000).then_some(back)).map(|t| {
+        let (mut bids, mut asks) = (vec![(99.9, 1.0), (99.7, 2.0), (99.0, 5.0)], vec![(100.1, 1.0), (100.3, 2.0), (101.0, 5.0)]);
+        if (5_000..back).contains(&t) { if side > 0 { bids = vec![(97.0, 9.0)] } else { asks = vec![(103.0, 9.0)] } }
+        Event::Book { t, bids, asks }
+    }).collect();
+    ev.sort_by_key(|e| e.t());
+    ev
+}
+
+#[test]
+fn under_a_price_limit_nothing_opens_before_the_old_position_is_closed() {
+    // a bot holds one position. A long of 2 turns at 5 s into a short of 3, which turns back at 9 s.
+    let (times, closes): (Vec<i64>, Vec<f64>) = ((0..=12).map(|s| s * 1_000).collect(), vec![100.0; 13]);
+    let bars = Bars { t: &times, c: &closes, step: 1_000, end: 12_000 };
+    let free = Cfg::new(300, 0.0);
+    let cfg = Cfg { limit: Some(Limit { share: 0.01, mid: false }), ..free };
+    for side in [1i8, -1] {
+        let list = [trade(side, 2_000, 5_000, 2.0, 100.0, 100.0, "Turn"), trade(-side, 5_000, 9_000, 3.0, 100.0, 100.0, "Turn"), trade(side, 9_000, 10_000, 1.0, 100.0, 100.0, "Close")];
+        let said = |c: &Check| c.skips.iter().map(|s| (s.i, s.at, s.why)).collect::<Vec<_>>();
+        let (sold, best_in, best_out) = if side > 0 { (99.8, 100.1, 99.9) } else { (100.2, 99.9, 100.1) };
+        // without a limit, as always: everything is filled, the close 3 % away
+        let c = both_on(&far_close(side, 7_500), &list, &free, Some(&bars));
+        assert_eq!((c.rows.len(), c.rows[0].exit, c.busy), (3, if side > 0 { 97.0 } else { 103.0 }, i64::MIN));
+        // The close is refused at 5 s and 6 s, three orders each, and by the first of 7 s; the second, sent at 7.3 s, reaches a book
+        // that is whole again since 7.5 s. The turn is not made and takes nothing from the book: the next trade opens at its best price.
+        let c = both_on(&far_close(side, 7_500), &list, &cfg, Some(&bars));
+        assert_eq!(said(&c), [(1, "entry", FillError::Held)], "{c:?}");
+        assert_eq!((c.rows[0].tries, c.rows[0].asked, c.rows[0].t_exit, c.busy), (8, 5_000, 7_600, 7_600), "{c:?}");
+        assert!(near(c.rows[0].exit, sold) && near(c.rows[1].entry, best_in) && near(c.rows[1].exit, best_out), "{c:?}");
+        // sold by the second order, 0.6 s after the bot turned: it still held the old position when it asked for the new one
+        let c = both_on(&far_close(side, 5_400), &list, &cfg, Some(&bars));
+        assert_eq!((c.rows[0].tries, c.rows[0].t_exit, said(&c)), (2, 5_600, vec![(1, "entry", FillError::Held)]), "{c:?}");
+        // never sold while the recording lasts: nothing after it opens
+        let c = both_on(&far_close(side, 60_000), &list, &cfg, Some(&bars));
+        assert_eq!((c.rows.len(), said(&c)), (0, vec![(0, "exit", FillError::Limit), (1, "entry", FillError::Held), (2, "entry", FillError::Held)]), "{c:?}");
+        // refused at 5 s and 6 s, then the recording is silent from 6.5 s to 12 s: nobody knows what became of the close, so it has no
+        // price; until the last order that was refused the bot held the position, so what opens at 6 s is not made
+        let mut hole: Vec<Event> = far_close(side, 60_000).into_iter().filter(|e| e.t() <= 6_000 || e.t() == 12_000).collect();
+        hole.insert(hole.len() - 1, Event::Trade { t: 6_500, price: 100.0, size: 1.0, side: 1 });
+        let next = [list[0].clone(), trade(side, 6_000, 6_200, 1.0, 100.0, 100.0, "Close"), trade(side, 12_000, 12_000, 1.0, 100.0, 100.0, "Close")];
+        let c = both_on(&hole, &next, &cfg, Some(&bars));
+        assert_eq!(said(&c)[..2], [(0, "exit", FillError::Gap), (1, "entry", FillError::Held)], "{c:?}");
+        assert!(c.busy > 6_000 && c.busy < 12_000, "{c:?}");
+        // the old position has no price itself, it was opened before the recording: its close is refused all the same
+        let early = [trade(side, -9_000, 5_000, 2.0, 100.0, 100.0, "Turn"), list[1].clone(), list[2].clone()];
+        let c = both_on(&far_close(side, 7_500), &early, &cfg, Some(&bars));
+        assert_eq!(said(&c), [(0, "entry", FillError::Outside), (1, "entry", FillError::Held)], "{c:?}");
+        // a stop that is refused holds the bot up the same way, though the next trade is no turn
+        let mut stopped = list.clone();
+        stopped[0] = trade(side, 2_000, 4_000, 2.0, 100.0, if side > 0 { 98.0 } else { 102.0 }, "Stop");
+        let mut ev = far_close(side, 7_500);
+        ev.insert(ev.iter().position(|e| e.t() == 5_000).unwrap(), Event::Trade { t: 4_900, price: if side > 0 { 98.0 } else { 102.0 }, size: 1.0, side: -side });
+        let c = both_on(&ev, &stopped, &Cfg { limit: Some(Limit { share: 0.001, mid: false }), ..free }, Some(&bars));
+        assert_eq!(said(&c).first(), Some(&(0, "entry", FillError::Limit)), "{c:?}");
+        let c = both_on(&ev, &stopped, &Cfg { limit: Some(Limit { share: 0.004, mid: false }), ..free }, Some(&bars));
+        assert_eq!((c.rows[0].tries > 1, said(&c)), (true, vec![(1, "entry", FillError::Held)]), "{c:?}");
+    }
+}
+
+/// A recording with the book once a second. The price runs away from a position on `side` at 4.5 s; the book of 5 s is written level by
+/// level, `then` away from the price before (3 = further away, -1 = better than it was), and the one of 6 s is as at first.
+fn once_a_second(side: i8, then: f64) -> Vec<Event> {
+    let s = side as f64;
+    let far = |d: f64| 100.0 - s * d;
+    let book = |t: i64| { let (own, other) = (vec![(far(0.1), 1.0), (far(0.3), 2.0), (far(1.0), 5.0)], vec![(far(-0.1), 9.0)]); if side > 0 { Event::Book { t, bids: own, asks: other } } else { Event::Book { t, bids: other, asks: own } } };
+    let mut ev: Vec<Event> = (0..=4).map(|k| book(k * 1_000)).collect();
+    ev.push(Event::Trade { t: 4_500, price: far(0.25), size: 1.0, side: -side });
+    let level = |d: f64, size: f64| Event::Level { t: 5_000, side, price: far(d), size };
+    ev.extend([level(0.1, 0.0), level(0.3, 0.0), level(1.0, 0.0), level(then, 1.0), level(then + 0.2, 2.0)]);
+    if then < 0.0 { ev.insert(6, Event::Level { t: 5_000, side: -side, price: far(-0.1), size: 0.0 }); ev.push(Event::Level { t: 5_000, side: -side, price: far(-3.0), size: 9.0 }); }
+    ev.extend((6..=10).map(|k| book(k * 1_000)));
+    ev
+}
+
+#[test]
+fn with_a_book_once_a_second_a_stop_gets_the_worse_of_the_two_around_it() {
+    let every = Cfg::new(100, 0.0);
+    let sparse = |ms: i64| Cfg { sparse_ms: Some(ms), ..every };
+    for side in [1i8, -1] {
+        let s = side as f64;
+        let list = [trade(side, 1_000, 4_000, 2.0, 100.0, 100.0 - 0.2 * s, "Stop")];
+        let sold = |ev: &[Event], cfg: &Cfg| { let c = both(ev, &list, cfg); assert_eq!((c.rows.len(), c.rows[0].t_exit), (1, 4_600), "{c:?}"); let r = &c.rows[0]; assert!(near(r.delay + r.stop + r.book, r.true_net - r.candles)); assert_eq!(r.apart > 0.001, cfg.sparse_ms.is_some_and(|ms| ms >= 400), "{r:?}"); (100.0 - r.exit) * s };
+        // the last book has the two coins at 0.1 and 0.3 from 100, the next one at 3 and 3.2
+        let away = once_a_second(side, 3.0);
+        assert!(near(sold(&away, &sparse(30_000)), 3.1), "{}", sold(&away, &sparse(30_000)));
+        // a book that comes later than that says nothing about this moment
+        assert!(near(sold(&away, &sparse(399)), 0.2) && near(sold(&away, &sparse(400)), 3.1));
+        // the next one is better: the last one counts
+        assert!(near(sold(&once_a_second(side, -1.0), &sparse(30_000)), 0.2));
+        // a recording that has every change is priced as ever (the trade took the first level), and so is every other order
+        assert!(near(sold(&away, &every), 0.3));
+        for why in ["Close", "Take"] {
+            let other = [trade(side, 1_000, 7_000, 2.0, 100.0, if why == "Take" { 100.0 } else { 100.0 + s }, why)];
+            assert_eq!(both(&away, &other, &sparse(30_000)), both(&away, &other, &every), "{why}");
+        }
+    }
+}

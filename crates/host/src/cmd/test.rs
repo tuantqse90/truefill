@@ -159,14 +159,27 @@ pub fn run(h: &Arc<Host>, (s, d): &(Setup, Arc<Data>), limit: Duration, cancel: 
     };
     let r = &all["result"];
     // the two stretches run after the whole: their bars count on from it in what a job says (`start`)
-    let mut part = |i0: usize, i1: usize| -> Value {
-        if i1 <= i0 + 1 { return Value::Null; }
-        let Ok(copy) = bot.copy() else { return Value::Null };
-        let path = copy.as_deref().unwrap_or(&s.path);
+    // a bot can go through the whole and stop when a stretch runs alone: that stretch has no result, and `alone` says why
+    let mut alone: Vec<Value> = Vec::new();
+    let mut part = |what: &str, i0: usize, i1: usize| -> Res {
+        if i1 <= i0 + 1 { return Ok(Value::Null); }
         let before = (s.i1 - s.i0 + i0 - s.i0) as u64;
-        match one(h, s, path, &data, i0, i1, limit, cancel, &mut |e| { let mut e = e.clone(); e["done"] = json!(before + e["done"].as_u64().unwrap_or(0)); on_event(&e); }) { Ok(a) if a["ok"] == true => brief(&a["result"]), _ => Value::Null }
+        let ran = match bot.copy() {
+            Ok(copy) => one(h, s, copy.as_deref().unwrap_or(&s.path), &data, i0, i1, limit, cancel, &mut |e| { let mut e = e.clone(); e["done"] = json!(before + e["done"].as_u64().unwrap_or(0)); on_event(&e); }),
+            Err(e) => Err(e.into()),
+        };
+        let error = match ran {
+            Ok(a) if a["ok"] == true => return Ok(brief(&a["result"])),
+            Ok(a) => a["error"].clone(),
+            Err(e) if e.code == "cancelled" => return Err(e),
+            Err(e) => trouble(&s.path, e)["error"].clone(),
+        };
+        // the file by its name: the stretch may have run a copy in the cache folder
+        let file = error["file"].as_str().and_then(|p| std::path::Path::new(p).file_name()).and_then(|n| n.to_str()).unwrap_or(&s.file).to_string();
+        alone.push(json!({ "stretch": what, "type": error["type"], "message": error["message"], "file": file, "line": error["line"], "function": error["function"] }));
+        Ok(Value::Null)
     };
-    let (search, unseen) = if s.split < s.i1 { (part(s.i0, s.split), part(s.split, s.i1)) } else { (Value::Null, Value::Null) };
+    let (search, unseen) = if s.split < s.i1 { (part("search", s.i0, s.split)?, part("unseen", s.split, s.i1)?) } else { (Value::Null, Value::Null) };
     let f = |k: &str| r[k].as_f64().unwrap_or(0.0);
     let (net, n) = (f("net"), r["n"].as_u64().unwrap_or(0));
 
@@ -199,6 +212,7 @@ pub fn run(h: &Arc<Host>, (s, d): &(Setup, Arc<Data>), limit: Duration, cancel: 
 
     let (big, gone) = larger(trades, s.cap, s.lev);
     let small = tiny(trades, s.cap, s.lev);
+    let twice = both(trades, d, s.fee);
 
     // can you trust it: profit on the unseen days, better than holding, enough trades, and (once checked) true fill
     let un = unseen["net"].as_f64();
@@ -209,6 +223,8 @@ pub fn run(h: &Arc<Host>, (s, d): &(Setup, Arc<Data>), limit: Duration, cancel: 
         json!({ "key": "trades", "label": "Enough trades", "ok": n >= 30, "value": n }),
     ];
     checks.push(fill_check(fill.as_ref(), &s.key.venue, &r["trades"]));
+    // no figure for the unseen days because the bot stopped there, and not because none were kept
+    if let Some(e) = alone.iter().find(|e| e["stretch"] == "unseen") { checks[0]["stopped"] = json!(format!("{}: {}", e["type"].as_str().unwrap_or("Error"), e["message"].as_str().unwrap_or(""))); }
     // a check that has not been made is not a pass: the score is out of all four
     let score = checks.iter().filter(|c| c["ok"] == true).count();
 
@@ -229,9 +245,10 @@ pub fn run(h: &Arc<Host>, (s, d): &(Setup, Arc<Data>), limit: Duration, cancel: 
         "data": { "bars": d.n, "first": d.t[0], "last": d.t[d.n - 1] }, "times": &d.t[s.i0..s.i1],
         "all": r, "ret": net / s.cap, "search": search, "unseen": unseen, "hold": hold.iter().map(|x| (x * 100.0).round() / 100.0).collect::<Vec<_>>(), "hold_net": hold_net, "months": months,
         "money": { "gross": net + f("fees") + f("fund"), "fees": f("fees"), "fund": f("fund"), "net": net },
-        "sides": { "long": side(1), "short": side(-1) }, "larger": big, "tiny": small, "gone": gone, "checks": checks, "score": score, "of": checks.len(),
+        "sides": { "long": side(1), "short": side(-1) }, "larger": big, "tiny": small, "both": twice, "gone": gone, "checks": checks, "score": score, "of": checks.len(),
         "log": r["log"], "printed": all["printed"], "t": now_ms(),
     });
+    if !alone.is_empty() { out["alone"] = json!(alone); }
     // the curves are for drawing: cents and millionths are enough, and a saved test stays small
     let (e2, d2) = (rounded(&r["eq"], 100.0), rounded(&r["dn"], 1e6));
     if let Some(o) = out["all"].as_object_mut() { o.remove("log"); o.remove("params"); o.remove("bot"); o.insert("eq".into(), e2); o.insert("dn".into(), d2); }
@@ -256,10 +273,18 @@ pub fn run(h: &Arc<Host>, (s, d): &(Setup, Arc<Data>), limit: Duration, cancel: 
 fn fill_check(fill: Option<&Value>, venue: &str, trades: &Value) -> Value {
     let label = "Keeps half at true fill";
     let Some(v) = fill else { return json!({ "key": "fill", "label": label, "ok": null, "value": null }) };
-    match super::fill::old_check(venue, v, || Some(trades.clone())) {
+    // with which price limit it was made, how many trades that left out, and what it says without the trades filled far away
+    let more = json!({ "limit_bps": v["limit_bps"], "trades": v["inside"], "left_out": v["skipped"], "far": v["far"] });
+    let mut out = match super::fill::old_check(venue, v, || Some(trades.clone())) {
         Some(old) => json!({ "key": "fill", "label": label, "ok": null, "value": v["kept"], "made": true, "made_by": v["made_by"], "old": old }),
         None => json!({ "key": "fill", "label": label, "ok": v["kept"].as_f64().map(|k| k >= 0.5), "value": v["kept"], "made": true, "made_by": v["made_by"] }),
-    }
+    };
+    // under a limit most trades may not have been made at all: what the few others kept says nothing about this test
+    let few = !v["limit_bps"].is_null() && v["covered"].as_u64().unwrap_or(0) * 2 < v["inside"].as_u64().unwrap_or(0);
+    if few { out["ok"] = Value::Null; out["few"] = json!(true); }
+    // a check from before these were written has none of them
+    if let (Some(o), Value::Object(m)) = (out.as_object_mut(), more) { o.extend(m.into_iter().filter(|(k, x)| !x.is_null() && (k != "trades" && k != "left_out" || !v["limit_bps"].is_null()))); }
+    out
 }
 
 /// A saved test of a venue that a later Truefill priced anew reads the bot's true fill check as it is now, and its
@@ -313,6 +338,25 @@ fn tiny(trades: &[Value], cap: f64, lev: f64) -> Value {
         cash += t["net"].as_f64().unwrap_or(0.0);
     }
     if n > 0 { json!(n) } else { Value::Null }
+}
+
+/// Trades whose last bar reached the stop and the take: `{n, more}`, or nothing. A candle does not say which came first and
+/// the test counts the stop, so `more` is what these trades would have made on top with the take first, their sizes kept. A
+/// bar that opened beyond the stop is not one of them: there the stop came first.
+fn both(trades: &[Value], d: &Data, fee: f64) -> Value {
+    let (mut n, mut more) = (0, 0.0);
+    for t in trades.iter().filter(|t| t["why"] == "Stop") {
+        let f = |k: &str| t[k].as_f64();
+        let (Some(stop), Some(take), Some(out), Some(q), Some(j)) = (f("stop"), f("take"), f("out"), f("q"), t["j"].as_u64()) else { continue };
+        let (Some(o), Some(h), Some(l)) = (d.o.get(j as usize), d.h.get(j as usize), d.l.get(j as usize)) else { continue };
+        let long = t["side"].as_i64() == Some(1);
+        let hit = if long { *o > stop && *h >= take } else { *o < stop && *l <= take };
+        if hit {
+            n += 1;
+            more += q * (take - out) * (if long { 1.0 } else { -1.0 } - fee);
+        }
+    }
+    if n > 0 { json!({ "n": n, "more": more }) } else { Value::Null }
 }
 
 /// Whether a line of the list of saved tests has the figures of this one.
@@ -378,7 +422,7 @@ fn start(h: &Arc<Host>, a: &Value) -> Res {
             let name = r["bot"]["name"].as_str().map(String::from).unwrap_or_else(|| s.0.file.trim_end_matches(".py").to_string());
             let link = format!("bot/{}/report", s.0.file);
             match (r["error"].is_null(), r["all"]["net"].as_f64()) {
-                (true, Some(net)) => super::tell::done(h, began, format!("{name}: the test is done"), format!("{} in {} trades", super::paper::run::usd0(net), r["all"]["n"].as_u64().unwrap_or(0)), link, Some(if net >= 0.0 { "up" } else { "dn" })),
+                (true, Some(net)) => super::tell::done(h, began, format!("{name}: the test is done"), match (r["all"]["n"].as_u64().unwrap_or(0), r["all"]["note"].as_str()) { (0, Some(why)) => why.to_string(), (n, _) => format!("{} in {n} trades", super::paper::run::usd0(net)) }, link, Some(if net >= 0.0 { "up" } else { "dn" })),
                 _ => super::tell::done(h, began, format!("{name}: the test stopped"), r["error"]["message"].as_str().unwrap_or("The bot made a mistake").to_string(), link, Some("dn")),
             }
         }
@@ -457,7 +501,7 @@ fn optimise(h: &Arc<Host>, a: &Value) -> Res {
     Ok(json!({ "job": id }))
 }
 
-fn saved(h: &Host, id: &Value) -> Res {
+pub(super) fn saved(h: &Host, id: &Value) -> Res {
     let id = safe_name(id.as_str().ok_or_else(|| bad("say which test"))?, "")?;
     h.read::<Value>(&format!("tests/{id}.json")).map(again).map(|t| fill_now(h, t)).ok_or_else(|| missing("that test is gone"))
 }
@@ -595,9 +639,11 @@ fn export(h: &Arc<Host>, a: &Value) -> Res {
     line("Net profit, unseen", num(&t["unseen"]["net"], 2));
     line("Holding instead", num(&t["hold_net"], 2));
     s.push_str("\nOpened (UTC),Closed (UTC),Side,Size,Entry,Exit,Exit reason,Before costs,Fee,Funding,Profit\n");
+    // every figure of a trade whole: Bring trades prices this file again, and a size cut to 4 decimals was 5% of $100 of BTC
+    let full = |v: &Value| if v.is_number() { v.to_string() } else { String::new() };
     for x in t["all"]["trades"].as_array().into_iter().flatten() {
-        let row = [when(&x["t_in"]), when(&x["t_out"]), if x["side"].as_f64().unwrap_or(0.0) > 0.0 { "Buy".into() } else { "Sell".into() }, num(&x["q"], 4), x["inp"].to_string(), x["out"].to_string(),
-            cell(x["why"].as_str().unwrap_or("")), num(&x["gross"], 2), num(&x["fee"], 2), num(&x["fund"], 2), num(&x["net"], 2)];
+        let row = [when(&x["t_in"]), when(&x["t_out"]), if x["side"].as_f64().unwrap_or(0.0) > 0.0 { "Buy".into() } else { "Sell".into() }, full(&x["q"]), x["inp"].to_string(), x["out"].to_string(),
+            cell(x["why"].as_str().unwrap_or("")), full(&x["gross"]), full(&x["fee"]), full(&x["fund"]), full(&x["net"])];
         s.push_str(&row.join(","));
         s.push('\n');
     }
@@ -714,5 +760,31 @@ mod tests {
         assert_eq!((c["ok"].clone(), c["value"].as_f64(), c["old"]["stop"].clone()), (Value::Null, Some(0.8), json!(true)));
         // not checked at all
         assert_eq!(fill_check(None, "kuru", &json!([])), json!({ "key": "fill", "label": "Keeps half at true fill", "ok": null, "value": null }));
+        // with a price limit it names the limit and what was left out, and is no pass when fewer than half of the trades were made
+        let limited = |covered: u64| fill_check(Some(&json!({ "kept": 1.17, "made_by": "0.1.6", "limit_bps": 100.0, "inside": 11, "covered": covered, "skipped": 11 - covered, "far": null, "rows": [] })), "okx", &json!([]));
+        assert_eq!(limited(1), json!({ "key": "fill", "label": "Keeps half at true fill", "ok": null, "value": 1.17, "made": true, "made_by": "0.1.6", "few": true, "limit_bps": 100.0, "trades": 11, "left_out": 10 }));
+        assert_eq!((limited(6)["ok"].as_bool(), limited(6)["few"].is_null(), limited(5)["ok"].is_null()), (Some(true), true, true));
+        // without one, as before
+        assert_eq!(fill_check(Some(&json!({ "kept": 0.7, "made_by": "0.1.6", "limit_bps": null, "inside": 11, "covered": 1, "skipped": 10, "far": null, "rows": [] })), "okx", &json!([])), json!({ "key": "fill", "label": "Keeps half at true fill", "ok": true, "value": 0.7, "made": true, "made_by": "0.1.6" }));
+    }
+
+    #[test]
+    fn trades_whose_last_bar_reached_the_stop_and_the_take_are_counted() {
+        // three bars: quiet, one that reaches 98 and 104, one that opens at 97 and reaches both
+        let (o, h, l) = (vec![100.0, 100.0, 97.0], vec![101.0, 105.0, 105.0], vec![99.0, 97.0, 96.0]);
+        let d = Data { n: 3, t: vec![0, 1, 2], c: o.clone(), v: vec![1.0; 3], o, h, l, ..Default::default() };
+        let t = |side: i64, j: u64, why: &str, stop: f64, take: f64, out: f64| json!({ "side": side, "j": j, "why": why, "stop": stop, "take": take, "out": out, "q": 10.0 });
+        let one = |x: Value| both(&[x], &d, 0.001);
+        // a long out at 98 would have been out at 104: 60 more, less the fee on 60
+        let b = one(t(1, 1, "Stop", 98.0, 104.0, 98.0));
+        assert_eq!(b["n"], 1);
+        assert!((b["more"].as_f64().unwrap() - 59.94).abs() < 1e-9, "{b}");
+        // a short out at 104 would have been out at 98, and the lower price costs less in fees
+        let b = one(t(-1, 1, "Stop", 104.0, 98.0, 104.0));
+        assert!((b["more"].as_f64().unwrap() - 60.06).abs() < 1e-9, "{b}");
+        // the bar opened beyond the stop, the take was not reached, it closed at its take, it had no take
+        for x in [t(1, 2, "Stop", 98.0, 104.0, 97.0), t(1, 1, "Stop", 98.0, 106.0, 98.0), t(1, 1, "Take", 98.0, 104.0, 104.0), json!({ "side": 1, "j": 1, "why": "Stop", "stop": 98.0, "take": null, "out": 98.0, "q": 1.0 })] {
+            assert_eq!(one(x.clone()), Value::Null, "{x}");
+        }
     }
 }

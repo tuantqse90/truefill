@@ -503,7 +503,7 @@ fn lists_of(venue: &str, asked: &[i64], now: i64) -> Vec<Option<i64>> {
 }
 
 /// What the disk under `at` has free, in bytes. `None` when it does not say (and on Windows, where it is not asked).
-fn disk_free(at: &std::path::Path) -> Option<u64> {
+pub(super) fn disk_free(at: &std::path::Path) -> Option<u64> {
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStrExt;

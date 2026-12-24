@@ -10,7 +10,7 @@ import { Market, rpc, useRpc } from '../../rpc';
 import { FONT, P } from '../../theme';
 import { B2, Grow, Icon, Named, Note, useDebounced } from '../../ui';
 import { Switch } from '../settings/parts';
-import { Answer, css, Info, marketName, noFigures, NOT_YET, Spec, useBars, useChartList, VIEWS } from './shared';
+import { Answer, css, Info, marketName, newest, Spec, useBars, useChartList, useFigures, VIEWS } from './shared';
 
 /** Bars asked for: the picture shows the newest 150 to 900 of them, the rest is there to drag back into. */
 const LAST = 1200;
@@ -27,7 +27,7 @@ function Sect({ title, first, right, children }: { title: string; first?: boolea
 /** A slider row: label, range, value (the kit's `row`). */
 function Row({ label, min, max, step, value, unit = '', onChange }: { label: string; min: number; max: number; step: number; value: number; unit?: string; onChange: (v: number) => void }) {
   return (
-    <div style={{ display: 'grid', gridTemplateColumns: '104px minmax(0,1fr) 52px', gap: 12, alignItems: 'center', height: 32, fontSize: 13 }}>
+    <div style={{ display: 'grid', gridTemplateColumns: '104px minmax(0,1fr) minmax(52px,auto)', gap: 12, alignItems: 'center', height: 32, fontSize: 13 }}>
       <span style={{ color: 'var(--mid)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{label}</span>
       <input type="range" min={min} max={max} step={step} value={value} aria-label={label} onChange={(e) => onChange(+e.target.value)} />
       <span style={{ textAlign: 'right', fontWeight: 650, fontSize: 15, whiteSpace: 'nowrap' }}>{sh(value)}{unit}</span>
@@ -60,6 +60,7 @@ export function Sheet({ info, at, onClose }: { info: Info; at: number | null; on
   const key = useDebounced(JSON.stringify({ id: info.id, p, col, lv, cross: ask }), 40);
   const bars = useBars(m, LAST);
   const run = useRpc<Answer>('ind.run', { market: m, last: LAST, ...JSON.parse(key) }, [key, m.venue, m.symbol, m.tf]);
+  useFigures(m, run.reload);
   const ans = run.data && run.data.id === info.id ? run.data : null, d = bars.d, cross = ans?.cross || null;
   const item: (Item & Answer) | null = useMemo(() => (ans ? { ...ans, rg: ans.range, lv: ans.levels, e: fixPlots(ans.plots) } : null), [ans]);
   const ready = !!(d && item && bars.raw && ans && bars.raw.from === ans.from);
@@ -102,7 +103,7 @@ export function Sheet({ info, at, onClose }: { info: Info; at: number | null; on
   };
   const copy = () => { void navigator.clipboard?.writeText(ans?.code || info.code).catch(() => {}); setCopied(true); setTimeout(() => setCopied(false), 1200); };
 
-  const last = ans && ans.value.length ? ans.value[ans.value.length - 1] : null;
+  const last = ans ? newest(ans) : null;
   const lines = (ans?.plots || []).map((e: any, i: number) => [i, e] as [number, any]).filter(([, e]) => (e.k === 'l' || e.k === 'a' || e.k === 'h') && typeof e.col === 'string' && e.col !== 'ud').slice(0, 3);
   const lvRange = info.range || [Math.min(...info.levels, 0) * 2, Math.max(...info.levels, 0.0001) * 2], lvStep = +((lvRange[1] - lvRange[0]) / 200).toPrecision(1);
   const light = document.documentElement.dataset.theme === 'light';
@@ -117,7 +118,7 @@ export function Sheet({ info, at, onClose }: { info: Info; at: number | null; on
           </div></div>
           <span style={{ fontSize: 15, color: 'var(--mid)', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{info.about}</span>
           <Grow />
-          <span style={{ fontSize: 12.5, color: 'var(--low)', whiteSpace: 'nowrap' }}>{info.source ? (ans && noFigures(info, ans) ? NOT_YET : `Data from ${info.source}`) : <Named s={m.symbol}>{marketName(m)}, {venue?.name || m.venue}</Named>}</span>
+          <span style={{ fontSize: 12.5, color: 'var(--low)', whiteSpace: 'nowrap' }}>{info.source ? ans?.none || ans?.whose || '' : <Named s={m.symbol}>{marketName(m)}, {venue?.name || m.venue}</Named>}</span>
           <button type="button" aria-label="Close" onClick={onClose} style={{ width: 32, height: 32, border: 0, borderRadius: 8, display: 'grid', placeItems: 'center', background: 'var(--rai)', color: 'var(--mid)', flex: 'none' }}><Icon n="x" s={14} /></button>
         </header>
         <div style={{ flex: 1, minHeight: 0, display: 'grid', gridTemplateColumns: 'minmax(0,1fr) 372px', borderTop: '1px solid var(--ln)' }}>
@@ -170,7 +171,7 @@ export function Sheet({ info, at, onClose }: { info: Info; at: number | null; on
                   <div style={{ fontSize: 12, color: 'var(--mid)', width: 84, visibility: cross.measured ? 'visible' : 'hidden' }}>higher a day later</div>
                   <div style={{ fontSize: 12, color: 'var(--mid)', visibility: cross.measured ? 'visible' : 'hidden' }}>average<br />move</div>
                 </div>
-                {cross.can_tell ? <div style={{ fontSize: 12, lineHeight: 1.45, color: 'var(--mid)', marginTop: 8 }}>{telling ? `One line in the bell when a bar of ${marketName(m)} ends past it, while Truefill is open. Save keeps it.` : 'Off. Turn it on for a line in the bell.'}</div> : null}
+                {cross.can_tell ? <div style={{ fontSize: 12, lineHeight: 1.45, color: 'var(--mid)', marginTop: 8 }}>{telling ? `One line in the bell when a bar of ${marketName(m)} ends past it, while Truefill is open. Save keeps it.` : 'Off. Turn it on for a line in the bell.'}</div> : cross.no_alert ? <div style={{ fontSize: 12, lineHeight: 1.45, color: 'var(--mid)', marginTop: 8 }}>{cross.no_alert}</div> : null}
               </Sect>
             ) : null}
             <Sect title="Show on">
@@ -187,7 +188,7 @@ export function Sheet({ info, at, onClose }: { info: Info; at: number | null; on
           <Grow />
           {fail ? <span role="alert" style={{ fontSize: 13, color: 'var(--dn)', whiteSpace: 'nowrap' }}>{fail}</span> : null}
           <B2 kind="ghost" h={40} onClick={reset}>Reset</B2>
-          <B2 h={40} icon="layers" to={`combine?add=${info.id}`}>Use in a rule</B2>
+          {info.rule ? <B2 h={40} icon="layers" to={`combine?add=${info.id}`}>Use in a rule</B2> : null}
           <B2 kind="main" h={40} onClick={() => void save()} disabled={busy} style={{ padding: '0 22px', fontSize: 15 }}>{was ? 'Save' : 'Add to chart'}</B2>
         </footer>
       </section>

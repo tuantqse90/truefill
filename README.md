@@ -65,7 +65,7 @@ version in the **[changelog](CHANGELOG.md)**.
 | Screen | What it does |
 | --- | --- |
 | Chart | Candles of any held market, six timeframes, the venue's live order book beside it, indicators and a bot's trades on the chart |
-| Indicators | 140 in groups (averages, trend, momentum, volatility, volume, levels, perps, order book), MetaTrader 5's set of 38 among them, and your own in Python. 129 work on every market. Eleven (open interest, long and short accounts, taker volume, premium, the gap to a second venue) have no figures yet: the app does not download them |
+| Indicators | 140 in groups (averages, trend, momentum, volatility, volume, levels, perps, order book), MetaTrader 5's set of 38 among them, and your own in Python. 129 read the market's own candles and funding. Eleven read figures of the same coin on Binance (open interest, long and short accounts, taker volume, premium) or on Hyperliquid (the two gaps between venues); they come after the candles. Binance keeps open interest and the accounts for 30 days. Where a market has none the app says why, a bot that asks for them stops, and they have no alert and no paper bot |
 | Combine | Rules that must agree, 12 ready-made sets, 136 pairs ranked on your data, a vote of every indicator, indicators stacked on indicators, and "Make it a bot" |
 | Bots | Your bot files, 37 starter strategies with their real result on the market you pick, a code editor that suggests the whole library |
 | Report | Net profit after fees and funding, every trade, where the money went, the four checks, days kept unseen |
@@ -73,6 +73,7 @@ version in the **[changelog](CHANGELOG.md)**.
 | Optimise | Two numbers of a bot tried against each other, every pair of values, as a map of the searched and the unseen days |
 | Compare | Two saved tests side by side |
 | True fill | The test's orders on the recorded order book: candle price against true price, per trade and in total |
+| Bring trades | The trades of a test you ran elsewhere (TradingView, backtesting.py, Freqtrade, vectorbt, a CSV) on OKX's order book, with no bot to rewrite |
 | Paper | The same bot run forward on live prices with paper money: pause it, close its position by hand |
 | Market making | A quoting rule (a bid and an ask around the mid, a limit, a skew), or a maker bot of your own in Python, tested on a recorded order book or quoting on the live book on paper: profit at the mid and at the touch, the spread it earned, what it held, every fill and how it looked a second, ten seconds and a minute later |
 | Data | What is on your disk, downloads, gaps, CSV import, order book recordings |
@@ -110,11 +111,31 @@ python -m truefill test bots/ma_cross.py --data crates/host/assets/sample_sol_li
 python -m truefill docs          # the whole library as one Markdown page
 ```
 
+A test without a trade says why and ends with exit code 1, as a bot's mistake does. A wrong file or option ends with 2.
+
 Your own candles go in from Python: `s = truefill.Session.from_columns(t, o, h, l, c, v)` takes six lists of one
 length, `t` the open time of each bar in milliseconds, UTC. `truefill.test("my_bot.py", s)` then gives the report as a
 dict. It takes a fee of 0.028% a side; give your venue's with `fee=0.0005`. The first 300 bars only warm up the bot
 (`i0=300`), so a shorter file gives no trade, and these candles carry no funding. In the app, a CSV of candles comes in
 from the Data screen.
+
+The program has a command of its own for that, without the window. It is not inside the app yet: build it here
+and give it the Python made above.
+
+```
+cargo build --release -p truefill-cli
+target/release/truefill test my_bot.py --data candles.csv --fee 0.05% --python .venv/bin/python
+```
+
+It reads the CSV as the app does and gives the app's figure. `--json` prints the whole answer as one object, and
+`--help` lists the rest. Exit code 0 is a result. 1 is no result: the bot made a mistake or no trade, it stopped when the
+unseen days ran alone, the test broke off, or the answer could not be written. 2 is a wrong file or option. What the bot
+prints goes to the messages (stderr), its last lines. Only the `.py` files directly beside the bot come along, no folders
+and no data files.
+
+The command itself sends and downloads nothing. It works in a temporary folder that it deletes, and never opens the app's
+folder. Your bot is another matter: it runs like any program on this computer, with your rights. It can open files and use the
+network, so read a bot from somebody else first.
 
 ## How much of a backtest survives the book
 
@@ -128,7 +149,7 @@ from the Data screen.
 
 Every starter bot was tested on candles, then again with true fill on Kuru's own order book of the same seconds,
 with Kuru's fee of 0.02% a side and its whole deposit in each order. Long trades only, as a spot market allows, and a
-1% price limit on every order, which the study sets and the screens do not: an entry the book could fill only further than 1% from the last trade is not made. Its
+1% price limit on every order (a switch on the True fill screen, off unless you set it): an entry the book could fill only further than 1% from the last trade is not made. Its
 trade is in neither column, so both describe only the trades that could be made. On WETH and cbBTC the median trade
 lost 7.5 to 11.6 bps to the book, on MON 27.0 to 28.9, beside the fee.
 This table covers orders of $100 and $1,000. Larger sizes can be run with the same study.
@@ -141,8 +162,7 @@ cannot see hidden orders or anyone reacting to yours. The method, every bot and 
 [docs/proof-2026-12.md](docs/proof-2026-12.md).
 
 ```
-# the days must be among the last 28, the ones the app lists; a folder of its own, without the app's three example bots
-mkdir -p weth/bots && printf 1 > weth/bots/.seeded
+# the days must be among the last 28, the ones the app lists; a folder of its own
 cargo run --release -p truefill-host --example proof -- run --root weth --python .venv/bin/python --market kuru/WETH/5m \
   --days 2026-12-08..2026-12-14 --sizes 100,1000 --long-only --limit-bps 100 --out weth.json
 cargo run --release -p truefill-host --example proof -- table weth.json
@@ -225,6 +245,7 @@ opened and clicked in a browser. A screen that works through that bridge works i
 | `crates/fill` (`truefill-fill`) | True fill: a test's orders priced on a recording, where the difference went, what a recording holds and its picture, venue messages into events. Paper market making: a quoting rule, or a maker bot, whose resting orders the same simulator fills | core, Monte |
 | `crates/host` (`truefill-host`) | Everything the window can ask, behind `dispatch(cmd, json)`: one file per area in `src/cmd/`, the pool of Python workers, long jobs, the bell, the daily look for a newer version (`cmd/update.rs`) | core, data, live, fill |
 | `crates/dev` (`truefill-dev`) | The host over HTTP on `127.0.0.1`. A developer tool | host |
+| `crates/cli` (`truefill-cli`) | `truefill test`: a bot tested on a CSV of candles without the window | host |
 | `app/src` | The screens: React 19, TypeScript, Vite, CodeMirror for the editor, a canvas chart of its own (`chart/draw.ts`) | the host, through `rpc` |
 | `app/src-tauri` | The Tauri 2 shell: the window, the tray, the `rpc` command, finding the Python that ships inside the app | host |
 | `bots/` | The 37 starter bots New bot offers, in six groups, and the blank file. Compiled into the host | the Python library |
@@ -276,6 +297,9 @@ sequenceDiagram
   the code and the candles it began with to its end, and a saved one is never written over by one that came out another way. A process that
   hangs or dies is killed; the app only ever waits with a limit (30 seconds for a run from a click, longer for a job).
   When the app quits or crashes, its bots' processes end with it.
+- **A bot has your rights.** It runs with full access to your Mac, and reading its numbers already runs its file. So the
+  app asks before it opens a `.py` file from the disk and before it saves code pasted into the editor. A file you put into
+  the bots folder yourself is not asked about: it runs when the list of bots is shown.
 - **A file may have any name.** Python's own modules come before the bots folder, so a bot saved as `token.py` does not
   stand in for the module Python itself needs. A helper file called `signal.py` is still the person's for the bot that
   imports it; where Python has to keep its own (`json`, `math`), the error names the file that was passed over.
@@ -296,12 +320,15 @@ Every test, every optimise run and every paper bot moves money through one file,
 - a size is an amount in USD or a share of the balance at the moment of the fill;
 - the taker fee is paid on the notional at entry and at exit;
 - inside a bar a stop is checked before a take; a stop fills at the worse of the open and the stop price;
+  the Report counts the trades whose last bar reached both, and says what they would have made with the take first;
 - funding is paid at the close of every bar a position is open, on the notional at that close;
 - a position still open at the end is closed at the last close;
 - leverage and "charge funding" are settings of a test, not of a bot (1x and on by default). A loss that reaches
   the whole balance is a `Liquidated` trade, and nothing opens after it: also when a bar opens far beyond that price
   and the bot had a close waiting there, and when funding takes the last of it. An order whose two fees the balance can
   not pay is not opened. So an account never ends below zero;
+- one position at a time, never added to: an order on the side already held does nothing. Every order is counted (`orders`:
+  asked, held, unpaid), and where the balance had money for more, as in a grid, the report says that it did nothing;
 - the worst drop is counted from the highest the account has been, and the deposit is its first high;
 - the Sharpe ratio looks at the account every 24 hours by the clock from the first bar on, 365 days a year, on every
   timeframe. A day without a candle is a day without a change.
@@ -322,6 +349,9 @@ A candle test fills every order at one price. True fill asks what the same order
      to send the sale itself, and true fill sends it at the first trade at the level;
    - a take exit is a limit order resting at the take price from the entry's fill on, keeping its place in the queue;
    - any other exit is a taker order at the open of the exit bar.
+
+   A stop that no trade reached before its bar was over, and a take that did not fill by then, has no price, and the
+   check says which.
 3. **The venue.** Each order is given to Monte's order book exchange simulator, which is fed the recording in its
    own order. An order takes the best level, then the next, until it is filled. When a bot turns around, the close and
    the new position need the same side of the book at the same moment: the close goes first, the new one gets what is
@@ -331,9 +361,83 @@ A candle test fills every order at one price. True fill asks what the same order
    decision and the venue acting), `stop` (a stop's fill against its level), and `book` (spread and depth, and a
    take order's better price).
 
+**A price limit** can be set on the screen; it is off unless you set it. An order then fills up to that far past the
+close of the last candle the bot knew, whole, or not at all. An entry that is refused is not made. A close is sent
+again, once more at the same limit and once at twice the limit, and the same at the open of every next bar, until it is
+filled; the bot opens nothing before that. A take is a limit order already and stays as it is. What was not made is in neither
+figure, and the check says how many trades that is and what the candle test booked on them. The Report does not count a
+check under a limit when fewer than half of the trades were made.
+
+**Trades filled far away.** When a fill was 5% or more from the candle test's price, the check counts the trade by itself
+and shows the answer without those trades beside the whole answer, on the True fill screen and in the Report.
+
 A recording can be a day of a busy market, tens of millions of events, and a trade can be held for days. The check
 reads a recording two minutes at a time; a test holds that answer equal, bit for bit, to the check on the whole
 recording at once.
+
+### Trades of another tester
+
+Bots, "Bring trades" takes the list of trades a test wrote, not the bot:
+
+| Tester | The file |
+|---|---|
+| backtesting.py | `stats._trades.to_csv("trades.csv")` |
+| Freqtrade | the `.json` inside the zip in `user_data/backtest_results` (one strategy) |
+| vectorbt | `pf.trades.records_readable.to_csv("trades.csv")` |
+| Truefill | Report, Export report |
+| TradingView | the list of trades of its Strategy Tester, as a CSV. In English: the headings are read |
+| Any other | a CSV with `entry_time, entry_price, exit_time, exit_price, size`, and `side`, `fee`, `reason`, `symbol` if you have them |
+
+The file is read as data and nothing in it is run. It can be 64 MB and 20,000 trades at most. A line that can not be read
+is left out and named, with the reason. What the file does not say is asked: the market, and the clock its times are in. The clock is first looked for in the
+candles, and you can change it.
+
+Then Truefill finds out whose prices the test used. On the candles a test ran on, an order at the market has exactly the bar's
+open (or its close: vectorbt does that). So your entries are compared, to the last digit, with the candles of OKX's and
+Binance's perpetuals. A venue counts as found when 95 of 100 entries match, eight at least, and the other venue does not fit
+as well. A position that was closed in parts is one entry. A test made on another venue, or on spot prices, is not priced yet, and the screen says so. If every entry is the
+same distance worse than the open, you are asked whether your test added slippage.
+
+The trades are priced on OKX's perpetual of that coin. Your Mac reads the order book OKX publishes, a file a day, and keeps
+none of them. From 1 Nov 2025 on it is the lighter file, with the book once a second; before that the full one. Then:
+
+- A trade whose day OKX does not have, or whose moment lies in a hole of the book (more than 30 seconds without a line), says
+  so and gets no figure. It is in no sum.
+- A file names the bar a trade opened in, not the moment. An entry with exactly its bar's price filled there. Any other
+  opened inside its bar, by a stop or limit order, at a moment the file does not give: it is not priced, its row says "Opened
+  inside its bar" and it is in no sum. When more than one entry in twenty is like that, nothing of the list is priced.
+- The reason of an exit is read as MetaTrader, cTrader, Freqtrade, vectorbt, NinjaTrader and people write it: `sl`, `[sl 1.0834]`,
+  `s/l`, `StopLoss`, `trailing_stop_loss`, `TP1`, `so: 49%`. A reason with a word Truefill does not know is not guessed: its trade is
+  priced only when it left where the test's own orders fill, else the row and the screen name the word.
+- An exit in a bar that opened and closed at its price is read from the list's other exits: at the open or at the close, where they
+  are. When they show neither or both, it is not priced.
+- A stop on the better side of its bar's open was moved there within the bar, at a moment the file does not give. It is not priced.
+- An exit whose reason the file does not give is read the same way: at the open of its bar when it has exactly that price,
+  else as the stop or the take it was. The close of the bar is different: on a coin with few prices a stop or a take lies there by
+  chance. So an exit with that price counts as sold at the close when the
+  file gives another reason than a stop or a take, when it is the last of the list, or when more exits are there than
+  chance explains. Two things are counted: all exits, and those at a price the trade had been beyond in an earlier bar, where a
+  waiting stop or take would have filled. Where the count leaves a doubt, those exits are not priced, and neither is any single
+  one at a price the trade had been beyond. An order sent at the moment such an exit may have been, on the same side of the book,
+  is priced only when it makes no more than 0.02% of difference which went first. In a file without reasons a few
+  exits are still read wrong: a sale at the close taken for a stop or a take, or a real stop or take that lay at the close
+  priced as a sale there. The page of the result says so. A file with reasons has neither.
+- Rows with one entry are one order, and so are rows that leave together: the book is walked for the whole of it, and each row
+  gets that price. Stops at different prices that one trade of the market sets off together share the book too: the one reached
+  first goes first, the next gets what is left.
+- A stop or a take that did not fill on OKX in its bar is counted apart, with what your test booked on it: OKX never got to
+  its price, or it was reached and not filled, or only a part was filled. It is not filled later instead, because the next
+  trades of your file take the position for closed.
+- The lighter file is near the full one, not equal to it. While the price runs, one order can be well off; the sum of many is
+  closer. A trade that one second moves by more than 5 bps says "about", and "Price it exactly" reads the full file of its day.
+- Stops are the weak side of the lighter file, because a stop fills while the price runs. So a stop gets the worse of two books:
+  the last one before it and the first one after it. A few stops still come out too good and a few more too harsh. A stop whose two
+  books are more than 5 bps apart says "about"; not all of those that are too good do, because both books can be. Over many
+  trades this mostly evens out, so trust the total more than any one trade.
+- A stop or a take is looked for from the start of the bar it closed in: a file gives a moved stop's last price only.
+- The fee is the one in the file. A file without fees is priced without them, and the screen says it.
+- A price its candle never had is shown as "too good" and not priced: the test may read ahead.
+- A list made on Binance's prices is priced on OKX's book too. It says what the orders would have paid on OKX.
 
 ### Kuru's book from the chain
 
@@ -546,7 +650,8 @@ bots/                     your bot files (.py)
 indicators/               your own indicators (.py)
 data/markets/{venue}/{symbol}/{tf}.bars      48-byte records: time, open, high, low, close, volume
 data/markets/{venue}/{symbol}/funding.bin    16-byte records: time, percent
-data/markets/{venue}/{symbol}/x_{key}.bin    an extra series: open interest, long/short, ...
+data/markets/{venue}/{symbol}/x_{key}{tf}.bin  figures of another venue for one timeframe: open interest, long/short, ...
+data/markets/{venue}/{symbol}/figures_{tf}.json  what was asked of whom, and why there is none
 tapes/{venue}/{symbol}/{start ms}.tape       an order book recording
 tapes/{venue}/{symbol}/{day ms}.day.tape     a day read from the venue's own files (OKX) or from the chain (Kuru)
 tests/                    saved tests and their list
@@ -591,7 +696,7 @@ people keep their data.
 | Starters | `crates/host/tests/starters.rs` | Each of the 37 starter bots runs on the sample without a mistake and trades |
 | Saved tests | `crates/host/tests/saved.rs` | A saved test stays what it was: changed code, its own file or a helper file beside it, makes another test; a run goes on with the code and the candles it began with; the wall of starters holds one set of candles |
 | Paper | `crates/host/tests/paper.rs` | Pause, Resume and Close by hand, replayed, equal a plain test; a helper file changed later changes no paper bot |
-| Alerts | `crates/host/src/cmd/ind.rs` | Every indicator with an alert rings both ways on the sample (eleven of them on made-up series), and at the bar its words say |
+| Alerts | `crates/host/src/cmd/ind.rs` | Every indicator with an alert rings both ways on the sample, and at the bar its words say. The eleven that read other venues' figures have none |
 | Orders of one moment | `crates/fill/tests/together.rs` | A reversal, and a position closed in parts, use the book up once: prices worked out by hand, and the same one trade at a time as all at once |
 | True fill in pages | `crates/fill/tests/paged.rs` | The check a stretch at a time equals the check on the whole recording, bit for bit |
 | Market making | `crates/fill/tests/quote.rs`, `crates/fill/src/quote.rs` | A quoting rule, and a maker bot, over three recordings, whole, a page at a time (40 ms to an hour) and in chunks as a live feed hands them over, gives one answer bit for bit; the queue, refused quotes, cancels that take time, the limit, holes, a bot that goes on after a restart, a maker bot asked on fills and touch moves, its mistake |
@@ -756,6 +861,7 @@ crates/live   the venues' public WebSockets and order book recordings
 crates/fill   true fill and paper market making: orders replayed on a recording through Monte
 crates/host   everything the window can ask, behind one function
 crates/dev    the host over HTTP for development
+crates/cli    `truefill test`, the command line on the host
 app/          the window: React + TypeScript (app/src) in a Tauri 2 shell (app/src-tauri)
 bots/         the 37 starter bots
 golden/       the reference maths the tests compare against
@@ -797,18 +903,21 @@ docs/         the pictures of this page (img/), and the study of how much of a b
   `xyz.truefill.account` stay until you delete them, and your bots and results stay where they are.
 - No telemetry. Bots, tests, data and recordings stay in the app's folder, and "Export everything" hands you your
   bots, tests and journal as one zip.
+- A screen that stops takes only itself down and offers an error report: versions, counts, times and the place in Truefill's
+  code, about 30 lines. You read all of it, change what you like, and send it from your own mail program or GitHub, or
+  not at all. `scripts/report_check.ts` puts made-up names, paths, keys and code everywhere and looks for them in the text.
 
 ## Status and limits
 
 - **No live trading.** v1 is the tester and paper. There is no code path that signs or sends an order.
 - True fill needs a recording of the seconds a trade happened in: one you recorded, or for OKX a past day read from
   the venue's files, or for Kuru a past day read from the chain. A test over a year is checked only where a recording
-  covers it.
+  covers it. Trades brought from another tester need no recording: OKX's days are read for them.
 - True fill prices each trade by itself. A trade it could not price is left out of the true net, and the trades after
   it are priced as if it had been closed.
-- True fill sends every order without a price limit. When one side of the book is empty, the order pays whatever is
-  left there, and a few such trades can make most of a bot's loss: in one of our own runs, 7 % of the trades made 95 %
-  of the loss. Look at the largest losses before you judge a bot.
+- True fill sends every order without a price limit unless you set one. When one side of the book is empty, the order pays
+  whatever is left there, and a few such trades can make most of a bot's loss: in one of our own runs, 7 % of the trades made
+  95 % of the loss. The check counts the trades filled 5% or more away and shows the answer without them.
 - A venue's list holds the markets that trade today. One that was taken off is not in it, so a test of last year on
   today's markets leaves out those that failed, and can look better than it was.
 - True fill has not been compared with a real order of our own, nor paper market making with a real quote of our own.

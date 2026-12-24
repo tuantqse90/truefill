@@ -12,11 +12,12 @@ import { alpha, FONT, P } from '../../theme';
 import { B2, Card, Grow, Icon, Note, Panel, Sp } from '../../ui';
 import { CodeEditor, Num } from '../../ui/CodeEditor';
 import { useLibrary } from '../../ui/library';
+import { usePasted } from '../../ui/theirs';
 import { About, BotRow, Changed, Market, Trouble, troubleLine, marketName } from './parts';
 
 type Trade = { t_in: number; t_out: number; side: number; inp: number; out: number; why: string; net: number };
 type Figures = { net: number; n: number; eq: number[] };
-type Good = { market: Market; bars: number; days: number; net: number; n: number; dd: number; sharpe: number; win: number; eq: number[]; trades: Trade[]; log: [number, string][]; printed: string; saved: Figures | null; against: number | null; changed: Changed; error?: undefined };
+type Good = { market: Market; bars: number; days: number; net: number; n: number; dd: number; sharpe: number; win: number; eq: number[]; trades: Trade[]; log: [number, string][]; printed: string; note?: string | null; saved: Figures | null; against: number | null; changed: Changed; error?: undefined };
 type Bad = { market: Market; error: Trouble; printed: string | null; saved: Figures | null; changed: Changed };
 type Read = { file: string; code: string; about: About; changed: Changed };
 type Template = { id: string; title: string };
@@ -88,8 +89,8 @@ function Result({ r, dim }: { r: Good; dim?: boolean }) {
 }
 
 const CELLS = '78px 24px 58px 58px minmax(0,1fr) 62px';
-function Trades({ list }: { list: Trade[] }) {
-  if (!list.length) return <Note title="No trades" />;
+function Trades({ list, note }: { list: Trade[]; note?: string | null }) {
+  if (!list.length) return <Note title="No trades">{note}</Note>;
   const cell = (right = true): CSSProperties => ({ textAlign: right ? 'right' : 'left', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' });
   return (
     <div className="scroll" style={{ flex: 1, fontSize: 12 }}>
@@ -131,6 +132,11 @@ function Editor({ file }: { file: string }) {
   // a file of maker bots only: its name (Market making runs it)
   const [maker, setMaker] = useState<string | null>(null);
   const S = useRef({ text: '', written: '', ready: false, live: true, timer: 0 as any, due: 0, grace: 0 as any, busy: false, again: false, since: 0, dragged: false, key: 0 }).current;
+  // code was pasted: nothing is written or run until the person says so
+  const { held, ask, box } = usePasted('bots/' + file, useCallback(() => (S.ready ? S.text : null), [S]), (before, run) => {
+    if (!run) { S.text = before; setDoc((d) => ({ code: before, n: (d?.n || 0) + 1 })); }
+    flush();
+  });
 
   const told = useCallback((about: About, text: string) => {
     if (about.error) return;
@@ -151,12 +157,13 @@ function Editor({ file }: { file: string }) {
 
   /** Write the file if the text moved, then test it. One at a time: a call while one runs makes it run once more. */
   const cycle = useCallback(async () => {
-    if (!S.ready) return;
+    if (!S.ready || held.current !== null) return;
     if (S.busy) { S.again = true; return; }
     S.busy = true;
     try {
       do {
         S.again = false;
+        if (held.current !== null) return;
         const text = S.text;
         if (text !== S.written) {
           try {
@@ -198,7 +205,8 @@ function Editor({ file }: { file: string }) {
     return () => {
       mine = false; S.live = false; clearTimeout(S.timer); clearTimeout(S.grace);
       // nothing typed is lost when the screen closes, and a test nobody waits for is stopped
-      if (S.ready && S.text !== S.written) { S.written = S.text; void rpc('bots.write', { file, code: S.text }).catch(() => {}); }
+      const text = held.current ?? S.text;
+      if (S.ready && text !== S.written) { S.written = text; void rpc('bots.write', { file, code: text }).catch(() => {}); }
       if (S.busy && Date.now() - S.since > 1000) void rpc('bots.stop', { file }).catch(() => {});
     };
   }, [S, file, cycle, told]);
@@ -233,6 +241,7 @@ function Editor({ file }: { file: string }) {
   const flush = useCallback(() => { clearTimeout(S.timer); S.timer = 0; void cycle(); }, [S, cycle]);
 
   const keep = async () => {
+    if (held.current !== null) return;
     clearTimeout(S.timer); S.timer = 0;
     try {
       if (S.text !== S.written) { const text = S.text, w = await rpc<{ about: About }>('bots.write', { file, code: text }); S.written = text; told(w.about, text); }
@@ -303,7 +312,7 @@ function Editor({ file }: { file: string }) {
         {changed ? <><span style={{ fontWeight: 600 }}>Changed since saved</span><Sp c="var(--up)" w={600}>+{changed.added}</Sp><Sp c="var(--dn)" w={600}>-{changed.removed}</Sp><Grow /><B2 h={30} onClick={() => void undo()}>Undo</B2><B2 kind="ink" icon="check" h={30} onClick={() => void keep()}>Keep</B2></>
           : <span style={{ fontWeight: 600, color: 'var(--mid)' }}>{doc ? 'Saved' : ''}</span>}
       </div>
-      <div style={{ flex: 1, minHeight: 0, background: 'var(--well)' }}>
+      <div {...box} style={{ flex: 1, minHeight: 0, background: 'var(--well)' }}>
         {doc ? <CodeEditor key={doc.n} value={doc.code} onChange={onChange} nums={nums} onNum={onNum} problem={problem} onSave={flush} label={`Code of ${file}`} library={library} onHelp={(w) => go(w ? 'docs?q=' + encodeURIComponent(w) : 'docs')} /> : null}
       </div>
       <div role="status" style={{ height: 36, flex: 'none', display: 'flex', alignItems: 'center', gap: 10, padding: '0 8px 0 16px', borderTop: loud ? 0 : '1px solid var(--ln)', fontSize: 12.5, background: loud ? 'var(--dn)' : 'transparent', color: loud ? 'var(--inkon)' : 'var(--ink)', fontWeight: loud ? 600 : 400 }}>{status}</div>
@@ -344,7 +353,7 @@ function Editor({ file }: { file: string }) {
     <>
       <Card><Result r={res} /></Card>
       <Panel tabs={['Trades', 'Log']} tab={tab} onTab={setTab} style={R} right={tab === 'Trades' && res.n > res.trades.length ? <span style={{ color: 'var(--low)' }}>The last {res.trades.length} of {res.n.toLocaleString('en-US')}</span> : null}>
-        {tab === 'Trades' ? <Trades list={res.trades} /> : <Log log={res.log} printed={res.printed} />}
+        {tab === 'Trades' ? <Trades list={res.trades} note={res.note} /> : <Log log={res.log} printed={res.printed} />}
       </Panel>
     </>
   ) : <><Card style={{ height: 362 }} /><Card /></>;
@@ -352,6 +361,7 @@ function Editor({ file }: { file: string }) {
   return (
     <>
       <BotBar file={file} on="Code" meta={bot.meta} onMarket={(m) => void market(m)} next={next} right={wrong ? <span aria-disabled="true" title="The code has to run first" style={nextStyle}><Icon n="chart" s={15} />{next[0]}</span> : undefined} />
+      {ask}
       <main style={{ ...GRID, gridTemplateColumns: '200px minmax(0,1fr) 384px' }}>
         {left}
         {middle}

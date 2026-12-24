@@ -8,7 +8,8 @@
 #   sh scripts/check_all.sh --network   also the tests that call the venues and Monad's chain, one at a time
 #                                        (Binance bans bursts; OKX's day of files is ~200 MB; a few minutes of Kuru live),
 #                                        and bots' entries of yesterday against the book Kuru's contract itself gives.
-#                                        Before every release: a book that runs ahead of its time shows only here
+#                                        Before every release: a book that runs ahead of its time shows only here.
+#                                        These two run one after the other, beside the steps that need no network
 #   sh scripts/check_all.sh --screens   also scripts/screens.ts: every screen through the dev bridge in Chrome
 #   sh scripts/check_all.sh --app       also builds the debug app with its Python inside and runs its --self-check
 #
@@ -44,17 +45,29 @@ NETWORK_RAN=0; SCREENS_RAN=0; APP_RAN=0
 if [ -x .venv/bin/python ]; then PY=.venv/bin/python; else PY=.venv/Scripts/python.exe; fi
 FAILED=0; N=0; SUMMARY=""
 
+# run <n> <command>: its output in <n>.log, "ok" or "FAILED" and the seconds in <n>.result
+run() {
+  n=$1; shift
+  start=$(date +%s)
+  if "$@" > "$LOGS/$n.log" 2>&1; then r=ok; else r=FAILED; fi
+  echo "$r $(( $(date +%s) - start ))" > "$LOGS/$n.result"
+}
+# tell <n>: what run wrote. No result is a failed step.
+tell() {
+  r=FAILED; took=0
+  [ -f "$LOGS/$1.result" ] && read -r r took < "$LOGS/$1.result"
+  echo "$r (${took} s)"
+  [ "$r" = ok ] && return
+  FAILED=$((FAILED + 1))
+  SUMMARY="$SUMMARY
+  $2: $LOGS/$1.log"
+}
 step() {
   name=$1; shift
   N=$((N + 1))
-  log="$LOGS/$N.log"
-  start=$(date +%s)
   printf '%-44s ' "$name"
-  if "$@" > "$log" 2>&1; then r=ok; else r=FAILED; FAILED=$((FAILED + 1)); fi
-  took=$(( $(date +%s) - start ))
-  echo "$r (${took} s)"
-  [ "$r" = ok ] || SUMMARY="$SUMMARY
-  $name: $log"
+  run "$N" "$@"
+  tell "$N" "$name"
 }
 
 python_env() {
@@ -88,24 +101,40 @@ step "golden files (node golden/export.mjs)" node golden/export.mjs
 step "Python library built (.venv)" python_env
 step "data files are on scripts/data_files.txt" "$PY" -I scripts/data_files.py
 step "public text: no path, key or Vietnamese" "$PY" -I scripts/text_scan.py
+# The two network steps wait for answers most of their time, so they run beside the steps below, in a process group of their
+# own that ends with this script. One after the other: both ask Kuru's chain.
+NET=""
+if [ "$NETWORK" = 1 ]; then
+  trap 'kill -- "-$NET" 2>/dev/null || kill "$NET" 2>/dev/null; exit 130' INT TERM
+  set -m
+  { run venues cargo test -p truefill-data --test live -- --ignored --test-threads=1; run kuru kuru_entries; } &
+  NET=$!
+  set +m
+fi
 step "Rust: core (indicators, engine, rules)" cargo test -p truefill-core
 step "Rust: data (venues offline, the store)" cargo test -p truefill-data
 step "Rust: fill (true fill, quoting)" cargo test -p truefill-fill
 step "Rust: live (streams, recordings)" cargo test -p truefill-live
 step "Rust: host (commands, paper, self-check)" cargo test -p truefill-host
+step "Rust: truefill test (the command line)" cargo test -p truefill-cli
 step "Python: the library against the design" "$PY" python/tests/test_golden.py
 step "Python: the library describes itself" "$PY" python/tests/test_api.py
 step "Python: a bot or a helper file of any name" "$PY" python/tests/test_names.py
 step "Python: every figure worked out twice" "$PY" python/tests/test_second.py
 step "python/DOCS.md is the library's page" docs_current
 step "screens type-check" screens_types
-if [ "$NETWORK" = 1 ]; then
-  step "network: venues and Kuru's chain" cargo test -p truefill-data --test live -- --ignored --test-threads=1
-  step "network: bots' entries on Kuru's own book" kuru_entries
-  NETWORK_RAN=1
-fi
+step "an error report holds nothing private" bun scripts/report_check.ts
 if [ "$SCREENS" = 1 ]; then
   if [ -f scripts/screens.ts ]; then step "screens in Chrome" bun scripts/screens.ts; SCREENS_RAN=1; else echo "screens in Chrome: scripts/screens.ts is not here yet"; fi
+fi
+if [ "$NETWORK" = 1 ]; then
+  wait "$NET"
+  for k in venues kuru; do
+    N=$((N + 1)); name="network: venues and Kuru's chain"
+    [ "$k" = venues ] || name="network: bots' entries on Kuru's own book"
+    printf '%-44s ' "$name"; tell "$k" "$name"
+  done
+  NETWORK_RAN=1
 fi
 if [ "$APP" = 1 ]; then
   case "$(uname -s)" in

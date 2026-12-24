@@ -171,7 +171,7 @@ fn state(h: &Arc<Host>, a: &Value) -> Res {
     let (name, by, say) = live.map_or((b.name.clone(), String::new(), String::new()), |r| (r.name.clone(), r.by.clone(), r.say.clone()));
     let test = if b.test.is_null() { Value::Null } else {
         let cap = b.test["cap"].as_f64().filter(|c| *c > 0.0).unwrap_or(b.cap);
-        json!({ "pct": b.test["net"].as_f64().unwrap_or(0.0) / cap, "trades": b.test["n"] })
+        json!({ "pct": b.test["net"].as_f64().unwrap_or(0.0) / cap, "trades": b.test["n"], "stays": stays(&b, &saved_test(h, &b).unwrap_or(Value::Null)) })
     };
     let page = live.filter(|r| r.state == "published").map(|r| json!({ "id": r.page, "url": r.page_url, "account": r.account, "changed": sha(&code) != r.code }));
     if live.is_some() { wake(h); }
@@ -184,9 +184,16 @@ fn state(h: &Arc<Host>, a: &Value) -> Res {
 
 // ---- Continue: the draft, sent
 
-/// The test the bot was started against, as the page shows an author's test: parts, its line from 0.
+/// The saved test the bot was started against, whole.
+fn saved_test(h: &Host, b: &Bot) -> Option<Value> { b.test["id"].as_str().and_then(|id| h.read::<Value>(&format!("tests/{id}.json"))) }
+
+/// Does its test stay on this computer? One made on Binance does: the page then has the code, the settings and the paper
+/// trades. Asked of the bot's market and of the test's own, so neither can bring one along.
+fn stays(b: &Bot, t: &Value) -> bool { b.market.venue == "binance" || t["market"]["venue"] == "binance" }
+
+/// The test the bot was started against, as the page shows an author's test: parts, its line from 0. Null = none goes.
 fn author_test(h: &Host, b: &Bot) -> Value {
-    let Some(t) = b.test["id"].as_str().and_then(|id| h.read::<Value>(&format!("tests/{id}.json"))) else { return Value::Null };
+    let Some(t) = saved_test(h, b).filter(|t| !stays(b, t)) else { return Value::Null };
     let cap = t["cap"].as_f64().filter(|c| *c > 0.0).unwrap_or(b.cap);
     let (t0, t1, step) = (t["t0"].as_i64().unwrap_or(0), t["t1"].as_i64().unwrap_or(0), t["step"].as_i64().unwrap_or(0));
     if t1 <= t0 { return Value::Null; }
@@ -379,6 +386,30 @@ mod tests {
         assert_eq!(asset_of(&key("lighter", "ETH")).unwrap(), "hl:ETH");
         assert!(asset_of(&key("kuru", "MON-USDC")).is_err());
         assert!(asset_of(&key(super::super::import::VENUE, "MINE")).is_err());
+    }
+
+    #[test]
+    fn a_test_made_on_binance_stays_on_this_computer() {
+        let root = std::env::temp_dir().join(format!("truefill-publish-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let h = Host::open(crate::ctx::Config { root: root.clone(), python: "python3".into(), pythonpath: None }).unwrap();
+        let bot = |venue: &str, test: &str| -> Bot {
+            serde_json::from_value(json!({ "id": "b", "file": "x.py", "name": "X", "market": { "venue": venue, "symbol": "SOL", "tf": "1h" },
+                "params": {}, "cap": 1000.0, "fee": 0.0, "created": 0, "state": "running", "segs": [], "test": { "id": test, "net": 50.0, "n": 3, "cap": 1000.0 } })).unwrap()
+        };
+        for venue in ["binance", "hyperliquid"] {
+            h.write(&format!("tests/{venue}.json"), &json!({ "market": { "venue": venue, "symbol": "SOL", "tf": "1h" }, "cap": 1000.0, "t0": 0, "t1": 7_200_000, "step": 3_600_000,
+                "ret": 0.05, "hold": [1000.0, 1010.0], "all": { "eq": [1000.0, 1050.0], "trades": [{ "why": "Signal" }] }, "money": { "fees": 1.0 } })).unwrap();
+        }
+        // neither the bot's market nor the test's own brings one along
+        assert!(author_test(&h, &bot("binance", "binance")).is_null());
+        assert!(author_test(&h, &bot("hyperliquid", "binance")).is_null());
+        assert!(author_test(&h, &bot("binance", "hyperliquid")).is_null());
+        // every other venue as before, and no test is no test
+        let t = author_test(&h, &bot("hyperliquid", "hyperliquid"));
+        assert_eq!((t["pct"].clone(), t["orders"].clone(), t["curve"].clone()), (json!(0.05), json!(2), json!([0.0, 0.05])));
+        assert!(author_test(&h, &bot("hyperliquid", "gone")).is_null());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -6,7 +6,7 @@ import { tfName } from '../../fmt';
 import { RpcError, rpc } from '../../rpc';
 import { onTheme, P } from '../../theme';
 import { B2, baseOf, Card, Icon, IconName } from '../../ui';
-import type { Old } from '../fill/types';
+import type { Far, Old } from '../fill/types';
 
 export type Trade = { i: number; j: number; side: number; q: number; inp: number; out: number; net: number; gross: number; fee: number; fund: number; why: string; t_in: number; t_out: number; stop?: number | null; take?: number | null };
 export type Brief = { net: number; n: number; dd: number; win: number; pf: number; sharpe: number; fees: number | null; fund: number | null };
@@ -15,14 +15,18 @@ export type Num = { name: string; value: number; saved?: number; lo: number | nu
 export type BotError = { type: string; message: string; file?: string | null; line?: number | null; function?: string | null; text?: string };
 export type Failed = { error: BotError; printed?: string | null; file: string };
 type Side = { n: number; win: number; avg: number; net: number };
-export type Check = { key: 'unseen' | 'hold' | 'trades' | 'fill'; label: string; ok: boolean | null; value: number | null; /** true fill only: a check of this bot at these numbers is kept */ made?: boolean;
-  /** true fill only: the kept check was made by a Truefill that priced the venue another way, so it is not counted (#879) */ old?: Old };
+export type Check = { key: 'unseen' | 'hold' | 'trades' | 'fill'; label: string; ok: boolean | null; value: number | null; /** true fill only: a check of this bot at these numbers is kept */ made?: boolean; /** unseen only: why the bot stopped when those days ran alone */ stopped?: string;
+  /** true fill only: the kept check was made by a Truefill that priced the venue another way, so it is not counted (#879) */ old?: Old;
+  /** true fill only: the price limit it was made with, the trades it looked at and those left out of it, and what it says without the trades filled far away */ limit_bps?: number; trades?: number; left_out?: number; far?: Far;
+  /** true fill only: under its limit fewer than half of the trades were made, so it is not counted */ few?: boolean };
 /** The answer of `test.run` / `test.get`: one bot on one market over one range. */
 export type Test = {
   id?: string; bot: { file: string; name: string }; market: Market; params: Record<string, number>; numbers: Num[]; cap: number; fee: number; lev?: number; funding?: boolean;
   i0: number; i1: number; split: number; t0: number; t1: number; t_split: number | null; step: number; days: number; span: { all: number; search: number; unseen: number };
   data: { bars: number; first: number; last: number }; times: number[];
-  all: Brief & { eq: number[]; dn: number[]; trades: Trade[] }; ret: number; search: Brief | null; unseen: Brief | null; hold: number[]; hold_net: number;
+  /** `orders`: what became of every order the bot asked for. `note`: the library's sentence beside the figures (why there is no trade, or that
+   *  orders did nothing which there was money for). A test saved before 0.1.6 has neither. */
+  all: Brief & { eq: number[]; dn: number[]; trades: Trade[]; orders?: { asked: number; held: number; room: number; unpaid: number }; note?: string | null }; ret: number; search: Brief | null; unseen: Brief | null; hold: number[]; hold_net: number;
   months: { t: number; start: number; end: number; ret: number }[]; money: { gross: number; fees: number; fund: number; net: number }; sides: { long: Side; short: Side };
   checks: Check[]; score: number; of: number; t: number; error?: undefined;
   /** Orders larger than the balance at this leverage, and when a loss took the whole balance (a test saved by 0.1.1 has neither). */
@@ -33,6 +37,8 @@ export type Test = {
   yearly?: string[];
   /** Orders of a dollar or less while the bot had more than $100: a plain number was meant as a share. */
   tiny?: number | null;
+  /** Trades whose last bar reached the stop and the take, and what they would have made more with the take first. */
+  both?: { n: number; more: number } | null;
 };
 
 export const isFailed = (x: unknown): x is Failed => !!x && typeof x === 'object' && !!(x as Failed).error;

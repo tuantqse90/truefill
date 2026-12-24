@@ -43,6 +43,14 @@ def _share(v) -> float:
     return v
 
 
+class _Percent(float):
+    """The value of a Param written with a % sign. Handed to `buy` or `sell` as it is, it is that share of the balance, as "50%" is.
+    In a sum it is the plain number, so `1000 * self.part` stays dollars and `self.part * self.cash` a share."""
+
+    def __mul__(self, k):
+        return float(self) * k
+
+
 class Param:
     """A number the app can show as a slider and Optimise can search.
 
@@ -72,7 +80,8 @@ class Param:
     def __get__(self, obj, owner=None):
         if obj is None:
             return self
-        return obj.__dict__.get("_p_" + self.name, self.value)
+        v = obj.__dict__.get("_p_" + self.name, self.value)
+        return _Percent(v) if self.percent else v
 
     def __set__(self, obj, value):
         obj.__dict__["_p_" + self.name] = _share(value)
@@ -181,6 +190,8 @@ class Bot(_WithParams):
             kind, amount = "share", 1.0
         elif isinstance(size, Cash):
             kind, amount = "share", size.share
+        elif isinstance(size, _Percent):
+            kind, amount = "share", float(size)
         elif isinstance(size, str) and size.strip().endswith("%"):
             kind, amount = "share", _share(size)
         else:
@@ -188,7 +199,7 @@ class Bot(_WithParams):
         _s().order(side, kind, amount, None if stop is None else float(_share(stop)), None if take is None else float(_share(take)))
 
     def buy(self, size=None, stop=None, take=None):
-        """Go long at the next open. ``size`` is USD, ``"50%"`` of the balance, or ``self.cash`` for all of it (the default).
+        """Go long at the next open. ``size`` is USD, ``"50%"`` of the balance (or a ``Param("50%")``), or ``self.cash`` for all of it (the default).
 
         ``stop`` and ``take`` are distances from the entry: ``"2%"`` or 0.02. A short is closed first.
         """
@@ -219,11 +230,19 @@ class Bot(_WithParams):
 
     def _prime(self):
         if type(self).signal is not Bot.signal:
-            self.__dict__["_sig"] = int(self.signal())
+            self.__dict__["_sig"] = self._asked()
+
+    def _asked(self) -> int:
+        s = self.signal()
+        try:
+            return int(s)
+        except (TypeError, ValueError):
+            from ._run import _at
+            raise _at(TypeError(f"signal returned {s!r}. Return 1 for long, -1 for short, 0 for neither."), type(self).signal) from None
 
     def on_bar(self, bar: Bar):
         """Write this: it is called once for every bar, just after it closed. Orders placed here fill at the next open."""
-        s = int(self.signal())
+        s = self._asked()
         before = self.__dict__.get("_sig", 0)
         self.__dict__["_sig"] = s
         pos = _s().position

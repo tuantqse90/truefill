@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import ast
 import base64
+import difflib
+import importlib.machinery
 import importlib.util
 import inspect
 import json
@@ -80,23 +82,68 @@ def _helpers(path: str, seen: set | None = None) -> None:
             raise
 
 
+_read: dict[str, tuple] = {}
+
+
+def _changed(path: str) -> None:
+    """A helper file that was saved again after this process read it is read again, and the bot's other helpers with it: Python keeps
+    a module for the life of the process, so in a notebook the second test ran the old helper."""
+    files, todo = {}, [path]
+    while todo:
+        tree = _tree(todo.pop())
+        for name in _imported(tree) if tree else []:
+            file = os.path.join(os.path.dirname(path), name + ".py")
+            if name not in files and os.path.isfile(file):
+                files[name] = file
+                todo.append(file)
+    now = {f: (os.stat(f).st_mtime_ns, os.stat(f).st_size) for f in files.values()}
+    if any(_read.get(f, v) != v for f, v in now.items()):
+        for name, file in files.items():
+            if getattr(sys.modules.get(name), "__file__", None) == file:
+                del sys.modules[name]
+    _read.update(now)
+
+
+class _Fresh(importlib.machinery.SourceFileLoader):
+    """Reads a bot from its own lines, never from Python's compiled copy. Python takes that copy for the file as long as the size and
+    the second of the save are the same, so a bot saved twice in one second ran its old lines."""
+
+    def get_code(self, fullname):
+        path = self.get_filename(fullname)
+        return self.source_to_code(self.get_data(path), path)
+
+
 def load(path: str):
     """Run a bot file and return its module."""
     path = os.path.abspath(path)
     name = "truefill_user_" + os.path.splitext(os.path.basename(path))[0]
-    spec = importlib.util.spec_from_file_location(name, path)
+    spec = importlib.util.spec_from_file_location(name, path, loader=_Fresh(name, path))
     if spec is None or spec.loader is None:
         raise FileNotFoundError(path)
     mod = importlib.util.module_from_spec(spec)
     sys.modules[name] = mod
     importable(os.path.dirname(path))
-    _helpers(path)
-    spec.loader.exec_module(mod)
+    _changed(path)
+    # no compiled copy of a helper file beside the bot either, for the same reason
+    kept, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+    try:
+        _helpers(path)
+        spec.loader.exec_module(mod)
+    finally:
+        sys.dont_write_bytecode = kept
     return mod
 
 
 def _classes(mod, base):
     return [c for c in vars(mod).values() if inspect.isclass(c) and issubclass(c, base) and c is not base and c.__module__ == mod.__name__]
+
+
+def _bots(mod) -> list:
+    """The bots of a file. A class that only helps the ones below it (`class Mine(Base)`) is not one."""
+    from . import Bot
+
+    cs = _classes(mod, Bot)
+    return [c for c in cs if _writes(c, "on_bar") or _writes(c, "signal") or not any(issubclass(x, c) for x in cs if x is not c)]
 
 
 def _places(path: str) -> dict:
@@ -117,7 +164,7 @@ def _places(path: str) -> dict:
 
 def describe(path: str) -> dict:
     """The bots, maker bots and indicators a file defines, with their parameters."""
-    from . import Bot, Indicator, Maker
+    from . import INDICATORS, Bot, Indicator, Maker
 
     mod = load(path)
     places = _places(path)
@@ -128,12 +175,13 @@ def describe(path: str) -> dict:
             p.update(places.get((c.__name__, p["name"]), {}))
         d = {"name": c.__name__, "kind": kind, "params": ps, "line": inspect.getsourcelines(c)[1], "doc": (c.__doc__ or "").strip()}
         if kind == "bot":
-            d.update(market=c.market, timeframe=c.timeframe, rules=c.signal is not Bot.signal)
+            # `figures`: the calls in it that read figures of another venue
+            d.update(market=c.market, timeframe=c.timeframe, rules=c.signal is not Bot.signal, figures=[x["py"] for x in INDICATORS if x.get("source") and _reads(c, x["py"])])
         if kind == "maker":
             d.update(market=c.market, refresh_ms=c.refresh_ms, look_on_fill=bool(c.look_on_fill), look_on_touch=bool(c.look_on_touch))
         return d
 
-    return {"bots": [one(c, "bot") for c in _classes(mod, Bot)], "indicators": [one(c, "indicator") for c in _classes(mod, Indicator)],
+    return {"bots": [one(c, "bot") for c in _bots(mod)], "indicators": [one(c, "indicator") for c in _classes(mod, Indicator)],
             "makers": [one(c, "maker") for c in _classes(mod, Maker)]}
 
 
@@ -144,40 +192,191 @@ def _pick(mod, base, name):
         makers = _classes(mod, Maker) if base is Bot else []
         if makers:
             raise LookupError(f"{makers[0].__name__} is a maker bot: it quotes on an order book, and Market making tests it")
+        plain = [c.__name__ for c in vars(mod).values() if inspect.isclass(c) and c.__module__ == mod.__name__ and any(n in vars(c) for n in ("on_bar", "signal"))]
+        if base is Bot and plain:
+            raise LookupError(f"{plain[0]} does not extend Bot. Write class {plain[0]}(Bot):")
         raise LookupError(f"this file has no {base.__name__} class")
     if name:
         for c in cs:
             if c.__name__ == name:
                 return c
         raise LookupError(f"this file has no class called {name}")
-    return cs[0]
+    return (_bots(mod) if base is Bot else cs)[0]
+
+
+def _writes(cls, name: str) -> bool:
+    """Whether a bot has its own `on_bar`, `signal`, …, not the library's."""
+    from . import Bot
+
+    return getattr(cls, name) is not getattr(Bot, name)
+
+
+def _reads(cls, name: str) -> bool:
+    """Whether a method of the bot asks for `self.name`, also from a function inside it."""
+    from . import Bot
+
+    def names(code):
+        return name in code.co_names or name in code.co_consts or any(names(c) for c in code.co_consts if inspect.iscode(c))
+
+    return any(names(getattr(f, "__func__", getattr(f, "fget", f)).__code__) for c in cls.__mro__[: cls.__mro__.index(Bot)] for f in vars(c).values()
+               if inspect.isfunction(getattr(f, "__func__", getattr(f, "fget", f))))
+
+
+def _unrun(bot) -> tuple[str, object] | None:
+    """Why Python would not run the lines of `on_bar` or `signal`, and which of the two: a `yield` or an `async` in it makes a call
+    that does nothing, and one name too few or too many ends in an error that names no line."""
+    cls = type(bot)
+    for n, args, right in (("on_bar", (None,), "def on_bar(self, bar):"), ("signal", (), "def signal(self):")):
+        if n in vars(bot) or not _writes(cls, n):
+            continue
+        f, call = getattr(cls, n), getattr(bot, n)
+        if not callable(call):
+            continue
+        if inspect.iscoroutinefunction(f) or inspect.isasyncgenfunction(f):
+            return f"{n} is async, so its lines would never run. Write {right}", f
+        if inspect.isgeneratorfunction(f):
+            return f"{n} has a yield in it, so its lines would never run. Take the yield out.", f
+        try:
+            inspect.signature(call).bind(*args)
+        except TypeError:
+            return f"{n} is written {right}", f
+        except ValueError:
+            pass
+    return None
+
+
+def _idle(bot, others: list[str]) -> str | None:
+    """Why a bot would run to the end and never trade: it has neither `on_bar` nor `signal`. One letter is enough
+    (`on_bars`), and the result was a clean +$0.00."""
+    from . import Bot
+
+    cls = type(bot)
+    if any(n in vars(bot) or _writes(cls, n) for n in ("on_bar", "signal")):
+        return None
+    mine: dict = {}
+    for c in cls.__mro__[: cls.__mro__.index(Bot)]:
+        for n, f in vars(c).items():
+            if inspect.isfunction(f) and not n.startswith("_"):
+                mine.setdefault(n.lower(), n)
+    said = f"{cls.__name__} has no on_bar and no signal, so it would never trade."
+    for want in ("on_bar", "signal"):
+        near = difflib.get_close_matches(want, mine, 1, 0.7)
+        if near:
+            return f"{said} It has {mine[near[0]]}: did you mean {want}?"
+    theirs = next((n for k, n in mine.items() if k in ("next", "on_data", "on_candle", "on_tick", "handle_data")), None)
+    if theirs:
+        return f"{said} It has {theirs}: here it is called on_bar."
+    return said + (f" This file also has {' and '.join(others)}." if others else " Write on_bar(self, bar): it is called once for every bar.")
+
+
+def _count(n: int, one: str) -> str:
+    return f"{n:,} {one if n == 1 else one + 's'}"
+
+
+#: What a class may say in a line of its own.
+_LINES = ("stop", "take", "market", "timeframe", "exit_when_rules_stop")
+
+
+def _day(ms: float) -> str:
+    from datetime import datetime, timezone
+
+    return datetime.fromtimestamp(ms / 1000, timezone.utc).strftime("%Y-%m-%d")
+
+
+def _note(rep: dict, bars: int, bot) -> str | None:
+    """What a report has to say beside its figures: why there is no trade in it, orders that did nothing and may have been meant to
+    add to the position (`Orders` in the engine), a line of the class that was never read, an account that was lost. The command
+    and the app show these sentences as they are."""
+    from . import Bot
+
+    cls, o, i0, run = type(bot), rep["orders"], rep["i0"], rep["i1"] - rep["i0"]
+    if rep["n"] == 0:
+        if run <= 0:
+            return f"No bar was tested: the test starts at bar {i0:,}, and there are {_count(bars, 'bar')}."
+        few = f" The first {i0:,} of {_count(bars, 'bar')} only warm its indicators up." if run < i0 else ""
+        if not o["asked"] and not _writes(cls, "on_bar") and bot.__dict__.get("_sig"):
+            return f"signal said {bot.__dict__['_sig']} on every bar. A bot made of rules enters on the bar its signal turns to a side, and this one never turned."
+        if not o["asked"] and _writes(cls, "on_bar") and not _reads(cls, "buy") and not _reads(cls, "sell"):
+            return f"{rep['bot']} has no self.buy() or self.sell(), so it asked for no order. Answering 1, -1 or 0 is for signal, not on_bar."
+        if not o["asked"]:
+            return f"{rep['bot']} asked for no order in the {_count(run, 'bar')} it was shown.{few} A print() in {'on_bar' if _writes(cls, 'on_bar') else 'signal'} shows what it saw."
+        return f"{rep['bot']} asked for {_count(o['asked'], 'order')} and none was filled: a balance of ${rep['cap']:,.2f} can not pay the fees."
+    said = []
+    for c in cls.__mro__[: cls.__mro__.index(Bot)]:
+        for k, v in vars(c).items():
+            near = [] if k.startswith("_") or callable(v) or hasattr(v, "__get__") or hasattr(Bot, k) else difflib.get_close_matches(k, _LINES, 1, 0.85)
+            if near and not _reads(cls, k):
+                said.append(f"The line {k} was never read: did you mean {near[0]}?")
+    if o["room"]:
+        said.append(f"{o['held']:,} of {_count(o['asked'], 'order')} did nothing: the bot already held that side. Truefill holds one position and never adds to it, "
+                    "so a grid or buying more on the way down can not be tested here.")
+    if _writes(cls, "on_bar"):
+        dead = [k for k in ("stop", "take") if getattr(cls, k) is not None and not _reads(cls, k) and not any(t[k] is not None for t in rep["trades"])]
+        if dead:
+            said.append(f"The {' and '.join(dead)} on the class {'was' if len(dead) == 1 else 'were'} never used: in on_bar {'it goes' if len(dead) == 1 else 'they go'} with the order, "
+                        f"self.buy({', '.join(f'{k}=self.{k}' for k in dead)}).")
+        if _writes(cls, "signal") and not _reads(cls, "signal"):
+            said.append("signal was never asked: this bot has an on_bar, and that decides.")
+    lost = rep["trades"][-1]
+    if lost["why"] == "Liquidated":
+        said.append(f"The account was gone on {_day(lost['t_out'])}: a loss reached the whole balance." + (f" {_count(o['unpaid'], 'order')} did nothing after that." if o["unpaid"] else ""))
+    elif o["unpaid"]:
+        said.append(f"{o['unpaid']:,} of {_count(o['asked'], 'order')} did nothing: what was left of the balance could not pay the fees.")
+    return " ".join(said) or None
 
 
 def _session(data) -> Session:
     return data if isinstance(data, Session) else Session.load(str(data))
 
 
+def _late(s: Session, rep: dict) -> str | None:
+    """Which figures of other venues do not reach over the whole test: outside their days an indicator says nothing, so a bot
+    that waits for it does nothing there. The last day does not count: they come a little later than the bars."""
+    if not s.figures_seen:
+        return None
+    t = s.column("time").tolist()
+    t0, t1 = t[rep["i0"] - 1], t[rep["i1"] - 1]
+    spans: dict[tuple, list] = {}
+    for name, a, b in s.figures_seen:
+        ends = (["before " + _day(a)] if a > t0 else []) + (["after " + _day(b)] if b < t1 - 86_400_000 else [])
+        if ends:
+            spans.setdefault(tuple(ends), []).append(f"{name}()")
+    return " ".join(f"{' and '.join([', '.join(names[:-1]), names[-1]] if names[1:] else names)} had no figures {' or '.join(ends)}." for ends, names in spans.items()) or None
+
+
 def test(bot, data, params: dict | None = None, i0: int = 300, i1: int | None = None, cap: float = 10_000.0, fee: float = 0.00028, name: str | None = None, on_progress=None,
-         lev: float = 1.0, funding: bool = True, hands: list | None = None) -> dict:
+         lev: float = 1.0, funding: bool = True, hands: list | None = None, live: bool = False) -> dict:
     """Run a bot (a class, or the path of its file) on a dataset and return the report.
 
     `data` is a `Session` or the path of a dataset file. The report has net, trades, equity, worst drop, Sharpe, fees.
     `lev` multiplies every order the bot places; `funding=False` leaves the venue's funding out.
-    `hands` is what a person did to a paper bot by hand: `(open time of a bar, "pause" | "resume" | "close")`.
+    `hands` is what a person did to a paper bot by hand: `(open time of a bar, "pause" | "resume" | "close")`. `live` is a paper
+    bot: an indicator whose figures come later than the bar is refused.
+    `orders` counts what became of every order, `note` is the sentence that goes with the figures or None, `others` are the
+    file's other bots.
     """
     import truefill as tf
 
     cls = bot if inspect.isclass(bot) else _pick(load(str(bot)), tf.Bot, name)
+    others = [c.__name__ for c in _bots(sys.modules[cls.__module__]) if c is not cls] if cls.__module__.startswith("truefill_user_") else []
     s = _session(data)
     s.configure(cap, fee, lev, funding)
+    s.live = live
     before = tf._use(s)
     try:
         b = cls(**(params or {}))
+        idle, unrun = _idle(b, others), _unrun(b)
+        if idle:
+            raise _at(LookupError(idle), cls)
+        if unrun:
+            raise _at(TypeError(unrun[0]), unrun[1])
         every = max(1, ((i1 if i1 is not None else s.bars) - i0) // 50) if on_progress else 0
         rep = json.loads(s.run(b, i0, i1, on_progress, every, [(int(t), str(w)) for t, w in hands] if hands else None))
         rep["params"] = b.values()
         rep["log"] = b.__dict__.get("_log", [])
         rep["bot"] = cls.__name__
+        rep["others"] = others
+        rep["note"] = " ".join(w for w in (_note(rep, s.bars, b), _late(s, rep)) if w) or None
         return rep
     finally:
         tf._use(before)
@@ -289,6 +488,29 @@ def _values(v):
     raise TypeError("compute() returns a series, or several: the result of an indicator or of maths on one")
 
 
+def _at(e: BaseException, what) -> BaseException:
+    """An error the library raises about a line of the person's: it says which (`what`: their class or method)."""
+    try:
+        e.at = (inspect.getsourcelines(what)[1], getattr(what, "__name__", None) if inspect.isfunction(what) else None)
+    except (OSError, TypeError):
+        pass
+    return e
+
+
+#: Orders other testers have and this one does not, by the word a person tries.
+_NOT_HERE = {"limit": "There are no limit orders: an order fills at the next open.", "price": "There are no limit orders: an order fills at the next open.",
+             "trail": "There is no trailing stop: keep the best price on self and call self.close() in on_bar.", "tp": "It is called take.", "sl": "It is called stop.",
+             "take_profit": "It is called take.", "stop_loss": "It is called stop."}
+
+
+def _said(e: BaseException) -> str:
+    """The words of an error, with what to do where Python's own do not say."""
+    m = str(e)
+    word = m.split("unexpected keyword argument '", 1)[1].split("'")[0] if isinstance(e, TypeError) and "unexpected keyword argument '" in m and any(f"Bot.{f}()" in m for f in ("buy", "sell")) else None
+    more = next((v for k, v in _NOT_HERE.items() if word and (word == k or word.startswith("trail") and k == "trail" or word.startswith("limit") and k == "limit")), None)
+    return f"{m}. {more}" if more else m
+
+
 def _beside(e: BaseException, path: str | None) -> str | None:
     """The person's file that Python passed over: the module it asked has the name of a file in the same folder."""
     name = getattr(getattr(e, "obj", None), "__name__", None) if isinstance(e, AttributeError) else e.name if isinstance(e, ImportError) else None
@@ -324,10 +546,13 @@ def _explain(e: BaseException, path: str | None) -> dict:
         except (OSError, TypeError):
             at = None
         return {"type": type(e).__name__, "message": str(e), "file": path, "line": at, "function": "on_book", "text": "", "trace": []}
+    at = getattr(e, "at", None)
+    if at and path:
+        return {"type": type(e).__name__, "message": str(e), "file": path, "line": at[0], "function": at[1], "text": "", "trace": []}
     if not user and path:
         # refused before any line of the file ran (no such class, a maker bot asked for a test on candles): the
         # library's own line would point nowhere useful
         return {"type": type(e).__name__, "message": str(e), "file": path, "line": None, "function": None, "text": "", "trace": []}
     f = user[-1] if user else (frames[-1] if frames else None)
-    return {"type": type(e).__name__, "message": str(e), "file": f.filename if f else None, "line": f.lineno if f else None, "function": f.name if f else None,
+    return {"type": type(e).__name__, "message": _said(e), "file": f.filename if f else None, "line": f.lineno if f else None, "function": f.name if f else None,
             "text": (f.line or "") if f else "", "trace": [{"file": x.filename, "line": x.lineno, "function": x.name} for x in user]}

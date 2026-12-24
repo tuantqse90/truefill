@@ -11,7 +11,8 @@
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 
-use truefill_data::{banned_until, download, fill_gaps, venue, Bar, Binance, Error, Gap, Okx, Progress, Store, Venue};
+use truefill_data::figures::{figures, Giver, Twin, Venues};
+use truefill_data::{banned_until, download, fill_gaps, venue, Bar, Error, Gap, Okx, Progress, Store, Venue};
 
 const H: i64 = 3_600_000;
 const DAY: i64 = 24 * H;
@@ -136,37 +137,26 @@ fn okx_sol_1h_10_days() {
 }
 
 #[test]
-#[ignore = "calls Binance (5 requests)"]
-fn binance_extras_sol_1h_10_days() {
+#[ignore = "calls Binance (5 requests) and Hyperliquid (3)"]
+fn figures_of_sol_1h_10_days() {
     stop_if_banned("binance");
-    let store = live_store("binance");
+    let store = live_store("okx");
     let now = now_ms();
-    let (from, to) = (now - 10 * DAY, now);
-    let extras = Binance::new().extras("SOLUSDT", "1h", from, to).unwrap_or_else(|e| panic!("Binance extras: {e}"));
-    assert_eq!(extras.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), ["oi", "ls", "top", "buy", "sell", "pr"]);
-    for (key, points) in &extras {
-        let (lo, hi) = points.iter().fold((f64::MAX, f64::MIN), |(lo, hi), p| (lo.min(p.1), hi.max(p.1)));
-        println!("Binance {key}: {} points, first {:?} last {:?}, least {lo} most {hi}", points.len(), points.first(), points.last());
-        assert!(points.len() >= 230 && points.len() <= 241, "{key}: {} points for 10 days of hours", points.len());
-        assert!(points.windows(2).all(|w| w[1].0 - w[0].0 == H) && points.iter().all(|p| p.0 % H == 0 && p.0 >= from && p.0 <= to), "{key}: one point an hour, on the hour");
-        match key.as_str() {
-            "oi" => assert!(lo > 1e6, "open interest in USD"),
-            "ls" | "top" => assert!(lo > 1.0 && hi < 99.0, "percent of longs"),
-            "buy" | "sell" => assert!(lo >= 0.0 && hi > 1000.0, "taker volume in coins"),
-            _ => assert!(lo > -5.0 && hi < 5.0, "premium in percent"),
-        }
-        assert_eq!(store.merge_series("binance", "SOLUSDT", key, points).unwrap(), points.len());
+    let first = (now - 10 * DAY) / H * H;
+    download(&store, venue("okx").unwrap().as_ref(), "SOL-USDT-SWAP", "1h", first, now, &mut |_| {}, &AtomicBool::new(false)).unwrap_or_else(|e| panic!("OKX: {e}"));
+    let twin = |symbol: &str| Ok(Twin { symbol: symbol.into(), scale: 1.0 });
+    let givers = [Giver { venue: "binance", twin: twin("SOLUSDT") }, Giver { venue: "hyperliquid", twin: twin("SOL") }];
+    let asked = figures(&store, &Venues, ("okx", "SOL-USDT-SWAP", "1h"), &givers, &mut |done, all| println!("{done} of {all}"), &AtomicBool::new(false)).unwrap();
+    assert!(asked.none.is_empty(), "{:?}", asked.none);
+    let d = store.data("okx", "SOL-USDT-SWAP", "1h").unwrap();
+    for (key, least, most) in [("oi", 1e6, 1e11), ("ls", 1.0, 99.0), ("top", 1.0, 99.0), ("buy", 0.0, 1e9), ("sell", 0.0, 1e9), ("pr", -5.0, 5.0), ("c2", 1.0, 1e4), ("f2", -1.0, 1.0)] {
+        let known: Vec<f64> = d.x[key].iter().copied().filter(|x| !x.is_nan()).collect();
+        let (lo, hi) = known.iter().fold((f64::MAX, f64::MIN), |(lo, hi), x| (lo.min(*x), hi.max(*x)));
+        println!("{key}: {} of {} bars, least {lo} most {hi}", known.len(), d.n);
+        // the bar still forming has none, and Binance's readings come some minutes late
+        assert!(known.len() + 2 >= d.n && lo >= least && hi <= most, "{key}: {} of {} bars, {lo} to {hi}", known.len(), d.n);
     }
-    // On bars: every series lands on the bars of its hours.
-    let bars: Vec<Bar> = extras[0].1.iter().map(|p| Bar { t: p.0, o: 1.0, h: 1.0, l: 1.0, c: 1.0, v: 0.0 }).collect();
-    store.merge("binance", "SOLUSDT", "1h", &bars).unwrap();
-    let d = store.data("binance", "SOLUSDT", "1h").unwrap();
-    for key in ["oi", "ls", "top", "buy", "sell", "pr"] {
-        let known = d.x[key].iter().filter(|x| !x.is_nan()).count();
-        assert!(known + 2 >= d.n, "{key}: {known} of {} bars have a value", d.n);
-    }
-    assert_eq!(store.series_keys("binance", "SOLUSDT"), ["buy", "ls", "oi", "pr", "sell", "top"]);
-    store.remove("binance", "SOLUSDT", None).unwrap();
+    store.remove("okx", "SOL-USDT-SWAP", None).unwrap();
 }
 
 /// The reference: `golden/ref/sol.js`, SOL H1 on Lighter up to 11 Dec 2026, packed from the venue's own records.

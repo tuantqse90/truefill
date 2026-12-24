@@ -28,7 +28,7 @@
 //! * An order is priced on the recorded market: an earlier order of the same test has not moved the book. Only orders of one
 //!   moment see each other ([`orders`]): the parts of one order, and the close and the open of a reversal. Two stops at
 //!   different prices that one jump of the price sets off together do not, which is a little too kind. The bar engine has
-//!   one position, so that is only in a list brought from elsewhere.
+//!   one position, so that is only in a list brought from elsewhere, and its pricer puts them in line (`bring_price.rs`).
 //! * A trade is closed the way the candle test closed it. If the recording reaches a trade's other level first
 //!   (the take of a trade the candle test stopped), true fill does not know: a trade carries one exit level.
 //! * Funding is taken as the candle test had it.
@@ -74,9 +74,14 @@ pub struct Cfg {
     /// The venue sends the book of a moment first and the trades that book already shows after it, with one time
     /// for both, as Hyperliquid does. Such trades are taken in before their book, or they would count twice.
     pub book_first: bool,
-    /// A price limit on every taker order. Off unless a caller sets it: the app never does, the study of
-    /// `docs/proof-2026-12.md` does. See [`Limit`].
+    /// A price limit on every taker order. Off unless a caller sets it: the switch on the True fill screen and the study of
+    /// `docs/proof-2026-12.md` do. See [`Limit`].
     pub limit: Option<Limit>,
+    /// The recording has the book only now and then (OKX's lighter file: once a second), not every change of it. A stop goes off
+    /// while the price runs, and the book before it is the one from before the run: too good a price. With this set, a stop gets
+    /// the worse of two books the venue published: the last one before it acts, and the first one after, when that comes within so
+    /// many ms. `None` for a recording that has every change.
+    pub sparse_ms: Option<i64>,
 }
 
 /// A price limit on a taker order: a buy never pays above the reference by more than `share`, a sale never gets
@@ -92,7 +97,7 @@ pub struct Limit {
 }
 
 impl Cfg {
-    pub fn new(delay_ms: u64, taker_fee: f64) -> Self { Cfg { delay_ms, taker_fee, gap_ms: GAP_MS, exit_bar: false, book_first: false, limit: None } }
+    pub fn new(delay_ms: u64, taker_fee: f64) -> Self { Cfg { delay_ms, taker_fee, gap_ms: GAP_MS, exit_bar: false, book_first: false, limit: None, sparse_ms: None } }
     pub(crate) fn delay(&self) -> i64 { i64::try_from(self.delay_ms).unwrap_or(i64::MAX) }
 }
 
@@ -119,10 +124,16 @@ pub enum FillError {
     Thin,
     /// The book could not fill the order whole inside its price limit ([`Cfg::limit`]).
     Limit,
-    /// A stop's bar is in the recording to its end, and nobody traded at its level.
+    /// The exit's bar is in the recording to its end, and nobody traded at the stop's level or the take's price.
     Untouched,
     /// The bot turned around, and the book could not fill the close whole: the position stayed, so the open was not made.
     Turn,
+    /// Under a price limit: the position before it was not closed yet, so this one was not opened.
+    Held,
+    /// A take's price was reached, and what traded there went to the orders waiting before it.
+    Unfilled,
+    /// A take was filled in part when its bar was over ([`Skip::filled`]).
+    Part,
 }
 
 impl std::fmt::Display for FillError {
@@ -135,8 +146,11 @@ impl std::fmt::Display for FillError {
             FillError::BadOrder => "The order needs a side and a size above zero.",
             FillError::Thin => "The recorded order book is too thin for the order.",
             FillError::Limit => "The order book could not fill the order inside its price limit.",
-            FillError::Untouched => "Nobody traded at the stop's level in that bar.",
             FillError::Turn => "The book was too thin to close the position, so the turn was not made.",
+            FillError::Held => "The position before it was not closed yet, so this one was not opened.",
+            FillError::Untouched => "Nobody traded at the order's price in that bar.",
+            FillError::Unfilled => "The price got to the order, and it was not filled.",
+            FillError::Part => "The order was filled only in part.",
         })
     }
 }
@@ -348,9 +362,12 @@ pub fn check_paged(load: &mut Load, trades: &[truefill_core::engine::Trade], bar
     check::run_paged(load, trades, orders(trades), bars_step_ms, cfg, page_ms, None)
 }
 
+/// A trade that was not opened, because the position before it was still open ([`Check::busy`]).
+pub fn held(trade: &truefill_core::engine::Trade) -> Check { check::held(trade) }
+
 /// One trade of a list, as [`check_paged`] prices it among the others: `own` is its place in [`orders`] of the whole list, after
 /// [`not_made`] for every trade before it that could not open, and `bars` the candles a price limit is counted from (see
-/// [`check_bars`]).
+/// [`check_bars`]). Under a price limit a trade that opens before [`Check::busy`] of those before it is [`held`].
 pub fn check_one(load: &mut Load, trade: &truefill_core::engine::Trade, own: [Order; 2], bars_step_ms: i64, bars: Option<&Bars>, cfg: &Cfg, page_ms: i64) -> Check {
     check::run_paged(load, std::slice::from_ref(trade), vec![own], bars_step_ms, cfg, page_ms, bars)
 }

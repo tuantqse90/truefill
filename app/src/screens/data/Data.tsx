@@ -143,6 +143,7 @@ export function DataBody() {
           <span style={{ minWidth: 0 }}>
             <b style={{ fontWeight: 650 }}><Named s={got.market.symbol} z={16}>{got.market.symbol} {tfName(got.tf)}</Named></b>: {plural(got.bars, 'bar')}, {dfull(got.first)} to {dfull(got.last)}.
             {got.skipped ? ` ${plural(got.skipped, 'line')} skipped${got.first_bad ? ` (${got.first_bad.line ? `line ${got.first_bad.line}: ` : ''}${got.first_bad.why})` : ''}.` : ''}
+            {got.repeated ? ` ${plural(got.repeated, 'line')} had the time of another line${got.changed ? `, ${num(got.changed)} with other prices` : ''}: the later line counts.${got.changed ? ' A file holds one market.' : ''}` : ''}
             {got.gaps ? ` ${plural(got.missing, 'bar')} missing in ${plural(got.gaps, 'gap')}.` : ''}
             <span style={{ color: 'var(--mid)' }}> A file has no funding: a test here holds a position for free.</span>
           </span>

@@ -9,7 +9,7 @@ import { B2, Icon } from '../../ui';
 
 type State = {
   state: 'none' | 'waiting' | 'published'; name: string; by: string; say: string; lines: number; code: string;
-  test: { pct: number; trades: number } | null; found: { line: number | null; message: string } | null; why: string | null;
+  test: { pct: number; trades: number; stays: boolean } | null; found: { line: number | null; message: string } | null; why: string | null;
   url: string | null; expires: number | null; page: { id: string; url: string; account: string; changed: boolean } | null;
 };
 
@@ -100,7 +100,7 @@ export default function Publish({ id, market, onClose }: { id: string; market: s
             <div style={label}>Anyone can read</div>
             <Row icon="up">The code, {s.lines.toLocaleString('en-US')} lines <button type="button" onClick={() => setCode((x) => !x)} aria-expanded={code} style={{ border: 0, padding: 0, background: 'none', color: 'var(--mid)', font: 'inherit', textDecoration: 'underline', textUnderlineOffset: 4, cursor: 'pointer' }}>{code ? 'Hide it' : 'See it'}</button></Row>
             <Row icon="up">{market} and its inputs</Row>
-            {s.test ? <Row icon="up">This test: {pct(s.test.pct, 1)}, {s.test.trades.toLocaleString('en-US')} trades</Row> : null}
+            {s.test && !s.test.stays ? <Row icon="up">This test: {pct(s.test.pct, 1)}, {s.test.trades.toLocaleString('en-US')} trades</Row> : null}
             <Row icon="up">Every paper trade from now on</Row>
           </div>
           <div>
@@ -109,6 +109,7 @@ export default function Publish({ id, market, onClose }: { id: string; market: s
             <Row icon="lock">Real trades</Row>
             <Row icon="lock">Other bots and data</Row>
             <Row icon="lock">Where its file is</Row>
+            {s.test?.stays ? <Row icon="lock">Its test, made on Binance</Row> : null}
           </div>
         </div>
         {code ? <pre className="sel" style={{ margin: '16px 0 0', maxHeight: 240, overflow: 'auto', padding: '12px 14px', borderRadius: 10, background: 'var(--well)', font: '12px/1.6 var(--mono)', color: 'var(--mid)' }}>{s.code}</pre> : null}

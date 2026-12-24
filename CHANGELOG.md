@@ -4,6 +4,30 @@ What changed in Truefill, newest first. The download page (getchord.xyz/truefill
 so a new entry goes here, in the same shape: `## <version> · <day> <month> <year>`, one line that says what the version
 is, then one bullet per change.
 
+## 0.1.6 · 24 Dec 2026
+
+The trades of another tester on a real order book, and a price limit at true fill.
+
+- **Bring trades.** Drop the list of trades of a test you ran in TradingView, backtesting.py, Freqtrade or vectorbt, or a CSV of your own, and see what is left of it on OKX's order book. The bot is not needed, and nothing in the file is run. Truefill first finds out whose prices your test used, to the last digit, and says so when it can not.
+- A brought trade that can not be priced says why and is in no sum: no order book for that moment, an entry inside its bar, an exit whose moment nobody knows. The reason of an exit is read in the words of MetaTrader, cTrader, Freqtrade, vectorbt and NinjaTrader; a word Truefill does not know is named, not guessed.
+- Over a brought list, trust the total more than any one trade: a stop gets the worse of the two books around it, a few still come out too good and others too harsh, and over many trades this mostly evens out.
+- **Two tests, trade by trade.** Lay a list of another tester beside a test of Truefill: how many trades are the same, and the first bar where the two differ. It says when the file is on another clock.
+- **A price limit at true fill**, off unless you set it: 1, 2 or 5%. An entry the book can not fill inside it is not made. A close is sent again until it is filled, and the bot opens nothing before that. A saved check and the Report say which limit it was made with, and the Report does not count a check in which fewer than half of the trades got a price.
+- **Trades filled far from the test's price are counted.** When a fill was 5% or more away, mostly because the order book was all but empty there, the check says how many trades that is and shows the result without them beside the whole result.
+- **A size written as `Param("50%")` buys half of the balance.** Before, it bought for $0.50: run such a bot again.
+- A take that did not fill before its bar was over has no price, and the check says why. Before, one that filled in the first moments of the next bar was counted, so a true fill check with takes can give another result than in 0.1.5.
+- Eleven indicators have figures again, on every market whose coin trades on Binance or Hyperliquid: open interest, long accounts, top traders, taker volume, premium and the gaps between venues. Your computer fetches them after a download. Binance keeps open interest and the accounts for the last 30 days. Where there are none, the app says why.
+- A test says how many orders did nothing because the bot already held that side, and why a test has no trade. A stop on the class that was never used, a signal that was never asked and a misspelt line are named.
+- When a bot stops on the unseen days alone, the Report says so. Before, it said that no days were kept unseen.
+- The Report says how many trades reached their stop and their take in the same bar, and what the take first would have made.
+- The exported report holds every trade's size, fee and profit in full. Before, a size was cut to four decimals.
+- Import CSV says how many lines had the time of another line, and whether their prices differed: often that is two markets in one file.
+- Opening a .py file and pasting code ask first, because reading a bot runs it. A bot runs like any program on your computer: read one that somebody else wrote.
+- A screen that stops offers an error report. You read all of it and send it yourself, or not.
+- `truefill test my_bot.py --data candles.csv` runs a test from the command line, for now built from the source (README). Exit code 0 is a result, 1 is none, 2 is a wrong file or option.
+- A bot tested on Binance is published without its test: its page shows the code, the settings and the paper trades, and the Publish sheet says that the test stays on your computer.
+- Also: "Use in a rule" is shown only for an indicator that can be one; from Python and the command line, a bot saved twice in the same second is no longer tested with its old lines; and Monte, the order book simulator under true fill, moves to a2b1c57c without moving one fill.
+
 ## 0.1.5 · 23 Dec 2026
 
 True fill prices stops and turns as a real book would, and paper market making reads Hyperliquid right.

@@ -1,0 +1,19 @@
+[package]
+name = "truefill-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "Apache-2.0"
+publish = false
+description = "truefill, the command line: a bot tested on a CSV of candles. A client of the host, like the app's window."
+
+[[bin]]
+name = "truefill"
+path = "src/main.rs"
+
+[dependencies]
+truefill-host = { path = "../host" }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+truefill-core = { path = "../core" }

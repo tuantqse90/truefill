@@ -1,14 +1,18 @@
 // The one way a screen talks to the host: rpc('area.verb', args). In the app it goes through Tauri, in a browser
 // through the development bridge. A screen never computes a figure itself; it asks.
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { did } from './ui/report';
 
 export class RpcError extends Error {
   code: string; detail: unknown;
-  constructor(code: string, message: string, detail?: unknown) { super(message); this.code = code; this.detail = detail; }
+  constructor(code: string, message: string, detail?: unknown) { super(message); this.name = 'RpcError'; this.code = code; this.detail = detail; }
 }
 
 type Answer = { ok: true; result: any } | { ok: false; error: { code: string; message: string; detail?: unknown } };
 const tauri = (): ((cmd: string, args: any) => Promise<any>) | null => (window as any).__TAURI_INTERNALS__?.invoke ?? null;
+
+/** The command each job came from, for the last lines of an error report. */
+const JOBS = new Map<string, string>();
 
 export async function rpc<T = any>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
   let a: Answer;
@@ -19,7 +23,8 @@ export async function rpc<T = any>(cmd: string, args: Record<string, unknown> = 
     if (!r.ok) throw new RpcError('bridge', `The host did not answer (${r.status}).`);
     a = await r.json();
   }
-  if (!a.ok) throw new RpcError(a.error.code, a.error.message, a.error.detail);
+  if (!a.ok) { did.refused(cmd, a.error.code); throw new RpcError(a.error.code, a.error.message, a.error.detail); }
+  if (typeof a.result?.job === 'string' && !JOBS.has(a.result.job)) { JOBS.set(a.result.job, cmd); did.started(cmd); }
   return a.result as T;
 }
 
@@ -54,7 +59,7 @@ export async function follow<R = any, Pr = any>(id: string, onTick?: (j: Job<R, 
   for (;;) {
     const j = await rpc<Job<R, Pr>>('job.get', { id });
     onTick?.(j);
-    if (j.state !== 'running') return j;
+    if (j.state !== 'running') { const from = JOBS.get(id); if (from) { JOBS.delete(id); did.ended(from, j.state); } return j; }
     await new Promise((r) => setTimeout(r, every));
   }
 }

@@ -39,7 +39,7 @@ pub fn about(x: &Ind) -> Value {
     let d = x.defs(None);
     json!({
         "id": x.id, "name": x.name, "py": x.py, "group": x.cat, "about": x.w, "mt5": MT5.contains(&x.id), "lookahead": x.lookahead(),
-        "own": x.o.own, "range": x.o.rg, "levels": x.o.lv, "mid": x.o.mid, "unit": x.o.u, "future": x.o.fut, "source": x.o.src,
+        "own": x.o.own, "range": x.o.rg, "levels": x.o.lv, "mid": x.o.mid, "unit": x.o.u, "future": x.o.fut, "source": x.o.src, "rule": super::combine::fits(x),
         "label": x.label(&d), "code": x.code(&d),
         "params": x.prm.iter().map(|q| match &q.def {
             PVal::Num(v) => json!({ "key": q.key, "label": q.label, "value": v, "min": q.min, "max": q.max, "step": q.step }),
@@ -175,10 +175,10 @@ fn one_digit(v: f64) -> f64 { format!("{v:.0e}").parse().unwrap_or(v) }
 
 /// What price did after each event (a bar): how many there were in the last 50 days, how often the close was
 /// higher one day later, and the average move by then (a share: 0.01 is 1 %). `days` is how far back it looked
-/// (fewer than 50 when the market is shorter), `ahead` how many bars a day is.
-fn after(d: &Data, events: &[usize]) -> Value {
+/// (fewer than 50 when the market is shorter, or when there was nothing to see before bar `known`), `ahead` how many bars a day is.
+fn after(d: &Data, events: &[usize], known: usize) -> Value {
     let day = ((86_400_000 / d.step_ms().max(1)) as usize).max(1);
-    let first = d.n.saturating_sub(50 * day);
+    let first = d.n.saturating_sub(50 * day).max(known.min(d.n));
     let seen: Vec<usize> = events.iter().copied().filter(|i| *i >= first && *i < d.n).collect();
     let done: Vec<usize> = seen.iter().copied().filter(|i| i + day < d.n).collect();
     let (higher, mv) = if done.is_empty() { (Value::Null, Value::Null) } else {
@@ -212,7 +212,9 @@ fn cross(r: &Run, d: &Data, ask: &Value, from: usize) -> Value {
     };
     let side: Vec<f64> = if own { figure.iter().map(|y| y - level).collect() } else { r.past(d, dir) };
     let events: Vec<usize> = (1..d.n).filter(|&i| { let (a, b) = (side[i - 1], side[i]); !a.is_nan() && !b.is_nan() && if dir > 0 { a <= 0.0 && b > 0.0 } else { a >= 0.0 && b < 0.0 } }).collect();
-    let mut out = after(d, &events);
+    // a figure of another venue can be younger than the market: Binance keeps 30 days of some
+    let known = if x.o.src.is_empty() { 0 } else { side.iter().position(|v| !v.is_nan()).unwrap_or(d.n) };
+    let mut out = after(d, &events, known);
     out["own"] = json!(own);
     out["edge"] = json!(matches!(x.o.by, By::Edge(_)));
     // one with several lines (Alligator, a ribbon) is watched at its first, and the sheet says so
@@ -229,15 +231,30 @@ fn run(h: &Arc<Host>, a: &Value) -> Res {
     let (k, d) = h.market(a)?;
     if let Some(file) = own_of(a) { return own_spec(h, a, file, int_or(a, "last", d.n)); }
     let last = int_or(a, "last", d.n);
-    if !a["cross"].is_object() { return compute(&d, a, last); }
+    let of = super::figures::Why::of(h, &k, &d);
+    if !a["cross"].is_object() { return Ok(figures(&of, &d, compute(&d, a, last)?)); }
     // the sheet asks what a crossing did: it opens on the alert this indicator has here, and says whether it has one
     let id = a["id"].as_str().unwrap_or("");
     let alert = super::tell::crossing(h, &k, id);
     let mut a = a.clone();
     if let Some(x) = &alert { for q in ["level", "dir"] { if a["cross"][q].is_null() { a["cross"][q] = x[q].clone(); } } }
     let mut r = compute(&d, &a, last)?;
-    if !r["cross"].is_null() { r["cross"]["can_tell"] = json!(!redraws(id)?); r["cross"]["alert"] = json!(alert); }
-    Ok(r)
+    if !r["cross"].is_null() {
+        let no = super::figures::no_alert(find(id)?);
+        r["cross"]["can_tell"] = json!(no.is_none() && !redraws(id)?);
+        r["cross"]["no_alert"] = json!(no);
+        r["cross"]["alert"] = json!(alert);
+    }
+    Ok(figures(&of, &d, r))
+}
+
+/// One that reads figures of another venue says so with its answer: `whose` they are and how far back they go, or in `none`
+/// why this market has none.
+fn figures(of: &super::figures::Why, d: &Data, mut r: Value) -> Value {
+    let Some(x) = r["id"].as_str().and_then(|id| find(id).ok()) else { return r };
+    r["none"] = json!(of.none(x));
+    r["whose"] = json!(super::figures::whose(d, x));
+    r
 }
 
 /// Whether an indicator draws its past again as bars come in: a crossing it shows now may be gone later.
@@ -267,6 +284,7 @@ fn many(h: &Arc<Host>, a: &Value) -> Res {
     let (k, d) = h.market(a)?;
     let last = int_or(a, "last", d.n);
     let list = a["list"].as_array().ok_or_else(|| bad("list is missing"))?;
+    let of = super::figures::Why::of(h, &k, &d);
     Ok(Value::Array(list.iter().map(|s| {
         let off = s["hide"] == true || s["tfs"].as_array().map(|t| !t.iter().any(|x| x.as_str() == Some(k.tf.as_str()))).unwrap_or(false);
         if let Some(file) = own_of(s) {
@@ -278,7 +296,7 @@ fn many(h: &Arc<Host>, a: &Value) -> Res {
             let named = s["id"].as_str().and_then(|id| find(id).ok()).map(|x| (x.name, x.label(&params(x, &s["p"]).unwrap_or_else(|_| x.defs(None)))));
             return json!({ "id": s["id"], "name": named.as_ref().map(|n| n.0), "label": named.as_ref().map(|n| n.1.clone()), "hidden": true, "error": { "code": "hidden", "message": "Hidden", "detail": null } });
         }
-        compute(&d, s, last).unwrap_or_else(|e| json!({ "id": s["id"], "error": e.json() }))
+        compute(&d, s, last).map(|r| figures(&of, &d, r)).unwrap_or_else(|e| json!({ "id": s["id"], "error": e.json() }))
     }).collect()))
 }
 
@@ -470,7 +488,7 @@ fn own_run(h: &Arc<Host>, a: &Value) -> Res {
     Ok(json!({ "file": name, "ok": true, "name": out["name"], "label": words(out["name"].as_str().unwrap_or("")), "own": out["pane"] == true, "levels": out["levels"], "range": null, "unit": "",
         "plots": plots, "value": lines.first().map(|l| cut(&l["y"])).unwrap_or_default(), "lines": lines.iter().map(|l| l["name"].clone()).collect::<Vec<_>>(),
         "marks": marks.iter().filter(|i| **i >= from).map(|i| i - from).collect::<Vec<_>>(), "marked": out["marks"].as_array().map(|m| !m.is_empty()).unwrap_or(false),
-        "after": after(&d, &marks), "from": from, "n": d.n - from, "params": cls["params"], "values": out["params"], "doc": cls["doc"] }))
+        "after": after(&d, &marks, 0), "from": from, "n": d.n - from, "params": cls["params"], "values": out["params"], "doc": cls["doc"] }))
 }
 
 #[cfg(test)]

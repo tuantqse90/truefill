@@ -153,3 +153,15 @@ fn indicators_match_the_reference() {
     assert!(bad.is_empty(), "{} indicators differ from the reference", bad.len());
     if std::env::var("TF_ALLOW_MISSING").is_err() { assert!(missing.is_empty(), "{} indicators are not ported", missing.len()); }
 }
+
+/// The figures of other venues an indicator reads, and the venue its page names: one without the other would leave a tile empty
+/// with no reason given.
+#[test]
+fn one_that_reads_another_venue_names_it() {
+    use truefill_core::ind::{needs, thirty_days};
+    let reads: Vec<&str> = registry().list.iter().filter(|x| needs(x.id).is_some()).map(|x| x.id).collect();
+    let names: Vec<&str> = registry().list.iter().filter(|x| !x.o.src.is_empty()).map(|x| x.id).collect();
+    assert_eq!(reads, names);
+    assert_eq!(reads.len(), 11);
+    assert_eq!(registry().list.iter().filter(|x| thirty_days(x.id)).count(), 5);
+}

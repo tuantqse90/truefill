@@ -18,7 +18,7 @@ export type Live = { id: string; kind: 'download' | 'fix'; why: 'add' | 'update'
 export type RowJob = { id: string; kind: string; why: string; state: 'waiting' | 'running'; phase: string; done: number; total: number; share: number };
 /** What `market.import` found in a CSV (`cmd/import.rs`): the market it became, and what could not be read. */
 export type Imported = { market: { venue: string; symbol: string; tf: string }; tf: string; bars: number; read: number; added: number; skipped: number;
-  first_bad: { line: number | null; why: string } | null; first: number; last: number; gaps: number; missing: number };
+  first_bad: { line: number | null; why: string } | null; first: number; last: number; gaps: number; missing: number; /** lines with the time of another line, and those of them with other prices */ repeated: number; changed: number };
 export type Row = {
   kind: 'candles' | 'funding' | 'perp' | 'book'; venue: string; venue_name: string; symbol: string; name: string; first: number; last: number; end: number; bytes: number;
   tf?: string; bars?: number; updated_ms?: number; gaps?: [number, number, boolean][]; gaps_n?: number; gaps_open?: number; missing?: number; missing_open?: number; behind?: number;

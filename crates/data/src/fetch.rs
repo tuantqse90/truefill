@@ -111,7 +111,7 @@ fn missing(times: &[i64], a: i64, b: i64, step: i64) -> Vec<(i64, i64)> {
 
 /// Stretches of `[a, b]` where funding is not on disk: before the first event, after the last, and between two
 /// events more than two days apart. An edge shorter than an hour is not a hole (no venue settles more often).
-fn funding_holes(events: &[(i64, f64)], a: i64, b: i64) -> Vec<(i64, i64)> {
+pub(crate) fn funding_holes(events: &[(i64, f64)], a: i64, b: i64) -> Vec<(i64, i64)> {
     let inside: Vec<i64> = events.iter().map(|e| e.0).filter(|t| *t >= a && *t <= b).collect();
     let (Some(first), Some(last)) = (inside.first().copied(), inside.last().copied()) else {
         return if a <= b { vec![(a, b)] } else { Vec::new() };

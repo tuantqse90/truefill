@@ -59,7 +59,7 @@ pub(super) fn book_first(venue: &str) -> bool { venue == "hyperliquid" }
 
 fn cfg(h: &Host, venue: &str, a: &Value) -> Cfg {
     let fee = a["fee"].as_f64().or_else(|| super::app::settings(h)["fees"][venue].as_f64()).unwrap_or(0.00028);
-    // a price limit only when asked for (`limit_bps`, and `limit_ref: "mid"`): the screens never ask, the study does
+    // a price limit only when asked for: `limit_bps` (the switch on the True fill screen, and the study), `limit_ref: "mid"` (the study)
     let limit = a["limit_bps"].as_f64().filter(|x| x.is_finite() && *x > 0.0).map(|b| tf::Limit { share: b / 1e4, mid: a["limit_ref"] == "mid" });
     Cfg { gap_ms: hole_ms(venue), book_first: book_first(venue), limit, ..Cfg::new(a["delay_ms"].as_u64().unwrap_or(delays(venue).0).min(60_000), fee) }
 }
@@ -291,7 +291,8 @@ fn costs(h: &Arc<Host>, a: &Value) -> Res {
 
 // ---- the check
 
-fn trade(v: &Value) -> Option<Trade> {
+/// A trade of a saved test.
+pub(super) fn trade(v: &Value) -> Option<Trade> {
     let f = |k: &str| v[k].as_f64();
     Some(Trade {
         side: v["side"].as_i64()? as i8, i: v["i"].as_u64()? as usize, j: v["j"].as_u64()? as usize, t_in: v["t_in"].as_i64()?, t_out: v["t_out"].as_i64()?,
@@ -300,7 +301,29 @@ fn trade(v: &Value) -> Option<Trade> {
     })
 }
 
-/// `fill.start {file, market?, params?, delay_ms?}`: a job. Brings the candles up to now, runs the candle test,
+/// A fill this far from the candle test's price is counted by itself: there the book was all but empty, and a few such
+/// trades can make most of a bot's loss.
+const FAR: f64 = 0.05;
+
+/// How far a trade's fills are from the candle test's prices, the farther of the two, when that is [`FAR`] or more.
+fn far(row: &tf::Row, t: &Trade) -> Option<f64> {
+    let off = |a: f64, b: f64| if b > 0.0 { (a / b - 1.0).abs() } else { 0.0 };
+    Some(off(row.entry, t.inp).max(off(row.exit, t.out))).filter(|x| *x >= FAR)
+}
+
+/// What the priced trades add up to without the `n` that are [`far`]: beside the whole answer, never instead of it. Null when
+/// there is none.
+fn without(n: usize, candles: f64, true_net: f64) -> Value {
+    if n == 0 { return Value::Null; }
+    json!({ "n": n, "share": FAR, "candles": candles, "true_net": true_net, "kept": (candles > 0.0).then(|| true_net / candles) })
+}
+
+/// What stands beside a trade without a price. An exit its price limit refused was tried until the recording ended.
+fn unpriced(s: &tf::Skip) -> String {
+    match (s.at, s.why) { ("exit", tf::FillError::Limit) => "No order to close it was filled inside the price limit before the recording ended.".into(), _ => s.why.to_string() }
+}
+
+/// `fill.start {file, market?, params?, delay_ms?, limit_bps?}`: a job. Brings the candles up to now, runs the candle test,
 /// then prices every trade that happened while the order book was being recorded.
 fn start(h: &Arc<Host>, a: &Value) -> Res {
     let file = a["file"].as_str().ok_or_else(|| bad("file is the bot"))?.to_string();
@@ -338,8 +361,11 @@ fn start(h: &Arc<Host>, a: &Value) -> Res {
         let (mut rows, mut skips) = (Vec::<Value>::new(), Vec::<Value>::new());
         let (mut candles, mut true_net, mut delay, mut stop, mut book) = (0.0, 0.0, 0.0, 0.0, 0.0);
         let mut src = live::source(h, &Mk { venue: k.venue.clone(), symbol: k.symbol.clone() });
-        // under a price limit (the study's, never the screens'): the candles every order is counted from
-        let candles_of = if c.limit.is_some() { Some(h.store.data(&k.venue, &k.symbol, &k.tf).map_err(|e| Fail::new("data", e.to_string()))?) } else { None };
+        // under a price limit: the candles every order is counted from, and until when a position is open whose exit it refused
+        let mut busy = i64::MIN;
+        // the trades filled near the candle test's prices, and how many were not
+        let (mut away, mut near, mut near_true) = (0usize, 0.0, 0.0);
+        let candles_of = if c.limit.is_some() { Some(h.store.data(&k.venue, &k.symbol, &k.tf).map_err(Fail::from)?) } else { None };
         let bars = candles_of.as_ref().map(|d| tf::Bars { t: &d.t, c: &d.c, step, end: last });
         for (n, &j) in inside.iter().enumerate() {
             let t = &trades[j];
@@ -348,7 +374,8 @@ fn start(h: &Arc<Host>, a: &Value) -> Res {
             say("book", json!({ "done": n, "total": inside.len(), "covered": rows.len(), "true_net": true_net, "candles": candles, "day": t.t_in.div_euclid(DAY_MS) * DAY_MS, "days": days }));
             // a stretch at a time; once the job is stopped nothing more is read, and the answer is thrown away
             let mut load = |from: i64, to: i64| if job.cancelled() { Vec::new() } else { src.events(from, to) };
-            let one = tf::check_one(&mut load, t, own[j], step, bars.as_ref(), &c, PAGE_MS);
+            let one = if t.t_in < busy { tf::held(t) } else { tf::check_one(&mut load, t, own[j], step, bars.as_ref(), &c, PAGE_MS) };
+            busy = busy.max(one.busy);
             if job.cancelled() { return Err(Fail::new("cancelled", "stopped")); }
             for row in &one.rows {
                 candles += row.candles; true_net += row.true_net; delay += row.delay; stop += row.stop; book += row.book;
@@ -356,12 +383,13 @@ fn start(h: &Arc<Host>, a: &Value) -> Res {
                 v["i"] = json!(n);
                 v["t_out"] = json!(t.t_out);
                 v["q"] = json!(t.q);
+                match far(row, t) { Some(x) => { away += 1; v["far"] = json!(x); } None => { near += row.candles; near_true += row.true_net; } }
                 rows.push(v);
                 if let Some(day) = days.get_mut(di) { day["trades"] = json!(day["trades"].as_u64().unwrap_or(0) + 1); day["net"] = json!(day["net"].as_f64().unwrap_or(0.0) + row.true_net); }
             }
             for s in &one.skips {
                 if s.at == "entry" { tf::not_made(&mut own, &trades, j, s.why); }
-                skips.push(json!({ "i": n, "t_in": s.t_in, "at": s.at, "why": s.why, "message": s.why.to_string() }));
+                skips.push(json!({ "i": n, "t_in": s.t_in, "at": s.at, "why": s.why, "filled": s.filled, "net": t.net, "message": unpriced(s) }));
             }
             // every day before this trade's has been read
             for day in days.iter_mut().take(di) { day["done"] = json!(true); }
@@ -370,8 +398,11 @@ fn start(h: &Arc<Host>, a: &Value) -> Res {
         let kept = if candles > 0.0 { Some(true_net / candles) } else { None };
         let out = json!({
             "t": now_ms(), "file": file, "market": k, "params": r["params"], "delay_ms": c.delay_ms, "fee": c.taker_fee,
+            // the price limit every order had, or null
+            "limit_bps": c.limit.map(|l| (l.share * 1e6).round() / 100.0), "limit_ref": c.limit.map(|l| if l.mid { "mid" } else { "trade" }),
             "from": first, "to": last, "trades": trades.len(), "inside": inside.len(), "covered": rows.len(), "skipped": skips.len(),
             "candles": candles, "true_net": true_net, "kept": kept, "delay": delay, "stop": stop, "book": book,
+            "far": without(away, near, near_true),
             "rows": rows, "skips": skips, "days": days,
             // the Truefill that made it: a Kuru result made before 0.1.4 used a book that showed the next change (#846)
             "made_by": super::update::VERSION,
@@ -443,6 +474,21 @@ mod tests {
         assert_eq!(old(&check("0.1.3", 1, &[json!({ "i": 0 })]), None), Some((false, Some(false))));
         // a venue that was priced anew says that first
         assert_eq!(old_check("kuru", &json!({ "rows": [] }), || None).unwrap()["since"], "0.1.4");
+    }
+
+    #[test]
+    fn trades_filled_far_from_the_test_are_counted_and_taken_out() {
+        let t = Trade { side: 1, i: 0, j: 1, t_in: 0, t_out: 1, inp: 100.0, out: 110.0, q: 1.0, why: "Close".into(), gross: 10.0, fee: 0.0, fund: 0.0, net: 10.0, stop: None, take: None };
+        let row = |entry: f64, exit: f64| tf::Row { i: 0, t_in: 0, side: 1, why: "Close".into(), candles: 10.0, true_net: exit - entry, delay: 0.0, stop: 0.0, book: 0.0, entry, exit, t_entry: 0, t_exit: 1, tries: 1, asked: 1, apart: 0.0 };
+        // either order, either way, from 5 % on
+        assert_eq!(far(&row(104.99, 110.0), &t), None);
+        assert!((far(&row(100.0, 99.0), &t).unwrap() - 0.1).abs() < 1e-12);
+        assert!((far(&row(94.0, 108.0), &t).unwrap() - 0.06).abs() < 1e-12);
+        assert!((far(&row(107.0, 121.0), &t).unwrap() - 0.1).abs() < 1e-12);
+        // no such trade says nothing, and a share is only kept of a profit
+        assert_eq!(without(0, 10.0, 9.0), Value::Null);
+        assert_eq!(without(2, 10.0, 9.0), json!({ "n": 2, "share": 0.05, "candles": 10.0, "true_net": 9.0, "kept": 0.9 }));
+        assert_eq!(without(2, -10.0, -19.0)["kept"], Value::Null);
     }
 
     #[test]

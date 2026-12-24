@@ -11,7 +11,7 @@ import { Market, useRpc } from '../../rpc';
 import { P } from '../../theme';
 import { B2, Icon, Named, Note } from '../../ui';
 import { BookWall } from '../../chart/BookInd';
-import { Answer, IndBar, Info, marketName, noFigures, px, NOT_YET, Spec, useBars, useChartList, useIndList, VIEWS } from './shared';
+import { Answer, IndBar, Info, marketName, newest, px, Spec, useBars, useChartList, useFigures, useIndList, VIEWS } from './shared';
 import { Sheet } from './Sheet';
 
 /** Bars asked for: the widest picture shows 400 of them. */
@@ -28,18 +28,18 @@ const Tile = memo(function Tile({ x, name, cat, sm, tw, d, ans, back, on, venue,
   const [over, setOver] = useState(false), R = useRef<PaneOut | null>(null);
   const plots: Plot[] | null = useMemo(() => (ans && !ans.error ? fixPlots(ans.plots) : null), [ans]);
   const ok = !!(d && plots && ans && ans.n === d.n);
-  const none = ok && noFigures(x, ans!), i = ok ? d!.n - 1 - (back || 0) : -1, v = ok && !none ? ans!.value[i] : null, side = ok && !none && ans!.vote ? ans!.vote[i] : 0;
+  const none = ok ? ans!.none : null, i = ok ? d!.n - 1 - (back || 0) : -1, v = !ok || none ? null : back ? ans!.value[i] : newest(ans!), side = ok && !none && ans!.vote ? ans!.vote[i] : 0;
   // nothing to show at all: the market has no such data (open interest on a venue that does not publish it)
   const blank = ok && ans!.value.every((q) => q === null) && !plots!.some((e) => e.m?.length || e.bx?.length || e.sg?.length || e.zs?.length || e.q?.length);
   return (
     <div data-tile={x.id} onPointerEnter={() => setOver(true)} onPointerLeave={() => setOver(false)} style={{ position: 'relative', background: 'var(--pan)', borderRadius: 12, overflow: 'hidden', display: 'flex', flexDirection: 'column', minWidth: 0, minHeight: 0 }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: sm ? '7px 8px 0 10px' : '9px 10px 0 14px', height: sm ? 24 : 26, flex: 'none' }}>
-        <A to={`ind/${x.id}?cat=${cat}`} title={x.about} style={{ fontSize: sm ? 12 : 13.5, fontWeight: 650, letterSpacing: '-.01em', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', color: 'inherit' }}>{name}</A>
+        <A to={`ind/${x.id}?cat=${cat}`} title={x.about} style={{ fontSize: sm ? 12 : 13.5, fontWeight: 650, letterSpacing: '-.01em', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', color: 'inherit' }}>{name}{ok && ans!.whose && x.source !== venue ? <span style={{ fontWeight: 500, color: 'var(--low)' }}> on {x.source}</span> : null}</A>
         <span style={{ flex: 1 }} />
         <span data-v="" style={{ fontSize: sm ? 11.5 : 13, fontWeight: 600, whiteSpace: 'nowrap', color: side > 0 ? 'var(--up)' : side < 0 ? 'var(--dn)' : 'var(--mid)' }}>{v === null || v === undefined ? '' : short(v, x.unit)}</span>
       </div>
       <div style={{ flex: 1, minHeight: 0, padding: '4px 0 6px', position: 'relative' }}>
-        {ans?.error || none || blank ? <div style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', padding: '0 14px', textAlign: 'center', fontSize: 12, color: 'var(--low)' }}>{ans?.error ? ans.error.message : none ? NOT_YET : `${venue} has no data for it`}</div> : null}
+        {ans?.error || none || blank ? <div style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', padding: '0 14px', textAlign: 'center', fontSize: 12, color: 'var(--low)' }}>{ans?.error ? ans.error.message : none || `${venue} has no data for it`}</div> : null}
         <Surface label={`${name}: ${x.about}`} style={{ cursor: 'pointer', touchAction: 'auto' }}
           paint={(g, w, h) => {
             if (!ok || none) return;
@@ -76,6 +76,7 @@ export default function Wall({ params, query }: { params: Params; query: URLSear
   const ids = members.map((x) => x.id).join(',');
   const bars = useBars(m, LAST), d = bars.d;
   const many = useRpc<Answer[]>(members.length ? 'ind.many' : null, { market: m, last: LAST, list: members.map((x) => ({ id: x.id })) }, [ids, m.venue, m.symbol, m.tf]);
+  useFigures(m, many.reload);
   // answers by id, only once they belong to this wall and to the bars on screen
   const by = useMemo(() => { const o: Record<string, Answer> = {}; if (many.data && bars.raw) for (const a of many.data) if (a.error || a.from === bars.raw.from) o[a.id] = a; return o; }, [many.data, bars.raw]);
   const [back, setBack] = useState<number | null>(null);

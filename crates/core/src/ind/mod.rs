@@ -175,6 +175,28 @@ pub const LOOKAHEAD: &[&str] = &["frac", "zz", "fib", "vp", "sr", "regch", "avwa
 /// asked. A bot is handed no figure for them (`Run::seen`); their direction is worked out bar by bar and holds.
 pub const END_FIGURE: &[&str] = &["sess", "fvg", "cdl", "round"];
 
+/// The series an indicator reads that a market's own candles and funding do not hold: a figure of another venue
+/// (`truefill-data`, `figures.rs`). `None` for every other one.
+pub fn needs(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "oi" | "oic" | "oip" => "oi",
+        "ls" => "ls",
+        "top" => "top",
+        "taker" | "delta" | "cvd" => "buy",
+        "prem" => "pr",
+        "fgap" => "f2",
+        "vgap" => "c2",
+        _ => return None,
+    })
+}
+
+/// Whether that figure is one Binance keeps for the last 30 days only.
+pub fn thirty_days(id: &str) -> bool { matches!(needs(id), Some("oi" | "ls" | "top")) }
+
+/// Why a paper bot does not get them: a rule that decides at the close of a bar can not wait for a figure that comes minutes
+/// later, or with the next update.
+pub const NOT_LIVE: &str = "reads figures that come when the market is updated, not with every bar";
+
 /// The 38 indicators built into MetaTrader 5.
 pub const MT5: &[&str] = &["ama", "adx", "adxw", "bb", "dema", "env", "frama", "ichi", "ma", "psar", "std", "tema", "vidya", "atr", "bears", "bulls",
     "cho", "cci", "dem", "force", "macd", "mom", "osma", "rsi", "rvi", "stoch", "trix", "wpr", "ad", "mfi", "obv", "volu", "ac", "alli", "ao", "frac", "gator", "bwm"];

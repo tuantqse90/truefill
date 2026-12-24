@@ -1,6 +1,6 @@
 //! `market.*`: venues, the markets they list, what is on this Mac, bars for the chart, downloads, gaps.
 //!
-//! Downloads are jobs. One job covers one venue and runs its items (a market on a timeframe) one after another;
+//! Downloads are jobs, and what other venues say of the same coin comes after them (`figures.rs`). One job covers one venue and runs its items (a market on a timeframe) one after another;
 //! two jobs on one venue wait their turn in the order they were asked for ([`Lines`]), so a venue never sees two
 //! downloads at once. Its progress is `{done, total, phase}` of the item at work (the shape `market.download` had
 //! from the start) plus `at`, `share`, `left_s`, `ahead` and `items` (one entry per market and timeframe).
@@ -452,7 +452,7 @@ struct Lines {
 }
 
 /// A place in a venue's line. Dropping it lets the next one go, however the download ended.
-struct Turn {
+pub(super) struct Turn {
     lines: Arc<Lines>,
     venue: String,
     ticket: u64,
@@ -466,9 +466,12 @@ impl Lines {
     }
 }
 
+/// A place at the end of a venue's line, for calls that are no download of its candles.
+pub(super) fn turn(h: &Host, venue: &str) -> Turn { h.state::<Lines>().join(venue) }
+
 impl Turn {
     /// Waits until this download is first in its venue's line. `false` when `stop` came before its turn.
-    fn wait(&self, stop: impl Fn() -> bool, mut ahead: impl FnMut(usize)) -> bool {
+    pub(super) fn wait(&self, stop: impl Fn() -> bool, mut ahead: impl FnMut(usize)) -> bool {
         let mut q = lock(&self.lines.q);
         let mut said = usize::MAX;
         loop {
@@ -572,10 +575,19 @@ impl Board {
 fn start(h: &Arc<Host>, kind: &str, why: &str, items: Vec<Item>) -> Result<String, Fail> {
     let venue = items.first().map(|i| i.key.venue.clone()).ok_or_else(|| bad("pick at least one market and one timeframe"))?;
     let v = the_venue(h, &venue)?;
-    start_on(h, kind, why, items, v)
+    // with a venue's own candles come the figures other venues have of the same coin, once these are here
+    let asked = why != "update";
+    launch(h, kind, why, items, v, Some(Box::new(move |h: &Arc<Host>, keys: Vec<Key>| super::figures::after(h, keys, asked))))
 }
 
-fn start_on(h: &Arc<Host>, kind: &str, why: &str, items: Vec<Item>, v: Box<dyn data::Venue>) -> Result<String, Fail> {
+type Then = Option<Box<dyn FnOnce(&Arc<Host>, Vec<Key>) + Send>>;
+
+/// The same on a client that is given, with nothing after it.
+#[cfg(test)]
+fn start_on(h: &Arc<Host>, kind: &str, why: &str, items: Vec<Item>, v: Box<dyn data::Venue>) -> Result<String, Fail> { launch(h, kind, why, items, v, None) }
+
+/// `then` hears which markets were fetched to their end.
+fn launch(h: &Arc<Host>, kind: &str, why: &str, items: Vec<Item>, v: Box<dyn data::Venue>, then: Then) -> Result<String, Fail> {
     let venue = v.id().to_string();
     if items.is_empty() { return Err(bad("pick at least one market and one timeframe")); }
     if let Some(until) = data::banned_until(&venue) { return Err(banned(&venue, until)); }
@@ -590,7 +602,7 @@ fn start_on(h: &Arc<Host>, kind: &str, why: &str, items: Vec<Item>, v: Box<dyn d
     let turn = h.state::<Lines>().join(&venue);
     let span = items[0].span;
     let about = json!({ "venue": venue, "why": why, "market": items[0].key, "from": span.map(|s| s.0), "to": span.map(|s| s.1), "items": items.iter().map(|i| json!(i.key)).collect::<Vec<_>>() });
-    let id = h.jobs.start(h, kind, about, move |h, run| work(h, run, turn, items, board, v));
+    let id = h.jobs.start(h, kind, about, move |h, run| work(h, run, turn, items, board, v, then));
     h.emit("data", json!({ "job": id, "state": "started" }));
     Ok(id)
 }
@@ -598,7 +610,7 @@ fn start_on(h: &Arc<Host>, kind: &str, why: &str, items: Vec<Item>, v: Box<dyn d
 /// A failure that stops every item after it: the venue as a whole does not answer, or the disk does not take more.
 fn stops_all(f: &Fail) -> bool { matches!(f.code, "offline" | "banned" | "limited" | "io") }
 
-fn work(h: &Arc<Host>, run: &Run, turn: Turn, items: Vec<Item>, mut board: Board, v: Box<dyn data::Venue>) -> Res {
+fn work(h: &Arc<Host>, run: &Run, turn: Turn, items: Vec<Item>, mut board: Board, v: Box<dyn data::Venue>, then: Then) -> Res {
     let venue = v.id().to_string();
     run.progress(board.json());
     let free = turn.wait(|| run.cancelled(), |ahead| { board.ahead = ahead; run.progress(board.json()); });
@@ -647,6 +659,8 @@ fn work(h: &Arc<Host>, run: &Run, turn: Turn, items: Vec<Item>, mut board: Board
     for r in &mut board.rows { if r.state == "waiting" || r.state == "running" { r.state = "stopped"; } }
     run.progress(board.json());
     drop(turn);
+    let came: Vec<Key> = board.rows.iter().filter(|r| r.state == "done").map(|r| r.key.clone()).collect();
+    if let Some(then) = then.filter(|_| !came.is_empty()) { then(h, came); }
     let items_out = board.items();
     // one failure that is the venue's (or the only item's) fails the job; a market that failed among others that worked is said in `items`
     let first_error = board.rows.iter().find_map(|r| r.error.clone());
@@ -888,18 +902,17 @@ fn overview(h: &Host) -> Value {
             first = first.min(a.0);
             rows.push(with(json!({ "kind": "funding", "first": a.0, "last": b.0, "end": b.0 + HOUR, "count": f.len(), "bytes": f.len() * 16 })));
         }
-        let (mut keys, mut n, mut span) = (Vec::new(), 0usize, None::<(i64, i64)>);
+        let (mut n, mut span) = (0usize, None::<(i64, i64)>);
         for key in h.store.series_keys(venue, symbol) {
             let p = h.store.series(venue, symbol, &key).unwrap_or_default();
             let (Some(a), Some(b)) = (p.first(), p.last()) else { continue };
             span = Some(span.map_or((a.0, b.0), |s| (s.0.min(a.0), s.1.max(b.0))));
             n += p.len();
-            keys.push(key);
         }
         if let Some((a, b)) = span {
             sizes[2] += n as u64 * 16;
             first = first.min(a);
-            rows.push(with(json!({ "kind": "perp", "first": a, "last": b, "end": b + HOUR, "count": n, "bytes": n * 16, "series": keys })));
+            rows.push(with(json!({ "kind": "perp", "first": a, "last": b, "end": b + HOUR, "count": n, "bytes": n * 16, "series": h.store.series_names(venue, symbol) })));
         }
     }
     // the order book recordings (`live.record`): one row a market, its stretches on the time line

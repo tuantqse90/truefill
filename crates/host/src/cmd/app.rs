@@ -29,8 +29,18 @@ pub fn call(h: &Arc<Host>, area: &str, verb: &str, a: &Value) -> Res {
 /// and Truefill's own releases and download page (What's new, `update.rs`).
 const OPENS: [&str; 3] = ["https://getchord.xyz/ask/", "https://github.com/tuantqse90/truefill/releases/", "https://getchord.xyz/truefill"];
 
+/// Where an error report the person has read goes, when they choose to send it (`ui/report.ts`): a mail their own mail program
+/// writes, or a new issue their browser shows. Both hold the text and wait for the person to send it.
+const REPORTS: [&str; 2] = ["mailto:hello@getchord.xyz?subject=", "https://github.com/tuantqse90/truefill/issues/new?title="];
+
 /// Whether `url` is an address the app may open: one of those, printable, nothing that a shell or the browser reads twice.
 fn opens(url: &str) -> bool {
+    if REPORTS.iter().any(|o| url.starts_with(o)) {
+        // a second question mark or a second address would make it another mail (cc, bcc, attach)
+        let rest = url.split_once('?').map_or("", |x| x.1);
+        let keys: Vec<&str> = rest.split('&').map(|p| p.split('=').next().unwrap_or("")).collect();
+        return url.len() < 7_800 && (keys == ["subject", "body"] || keys == ["title", "body"]) && rest.chars().all(|c| c.is_ascii_alphanumeric() || "&=._-%".contains(c));
+    }
     let place = OPENS.iter().any(|o| url.starts_with(o) && (o.ends_with('/') || url.len() == o.len() || url[o.len()..].starts_with(['#', '?'])));
     place && url.len() < 600 && url.chars().all(|c| c.is_ascii_alphanumeric() || "/:?&=._-%#".contains(c))
 }
@@ -53,13 +63,21 @@ mod opens_tests {
             "https://getchord.xyz/ask/x y", "https://getchord.xyz/ask/x\"`id`\"", "https://getchord.xyz/ask/x;open -a Calculator", ""] {
             assert!(!super::opens(bad), "{bad}");
         }
+        // an error report: only to us, only a subject and a text
+        assert!(super::opens("mailto:hello@getchord.xyz?subject=Truefill%20error%20report&body=Truefill%200.1.6%0Aline%202"));
+        assert!(super::opens("https://github.com/tuantqse90/truefill/issues/new?title=Error%20report&body=x"));
+        for bad in ["mailto:someone@else.com?subject=a&body=b", "mailto:hello@getchord.xyz?subject=a&body=b&bcc=x%40y.com", "mailto:hello@getchord.xyz?subject=a&attach=%2Fetc%2Fpasswd",
+            "mailto:hello@getchord.xyz?subject=a&body=b?c", "mailto:hello@getchord.xyz?subject=a&body=b c", "https://github.com/tuantqse90/truefill/issues/new?title=a&body=b&labels=x", "https://github.com/tuantqse90/truefill/issues/1"] {
+            assert!(!super::opens(bad), "{bad}");
+        }
+        assert!(!super::opens(&format!("mailto:hello@getchord.xyz?subject=a&body={}", "x".repeat(8_000))));
     }
 }
 
 /// Opens a link in the person's own browser. Nothing is sent from the app: the page opens, the person does the rest.
 fn open(url: &str) -> Res {
     if !opens(url) {
-        return Err(bad("only a Chord link of a paper bot, or Truefill's own release page, is opened from here"));
+        return Err(bad("only a Chord link of a paper bot, Truefill's own release page or an error report is opened from here"));
     }
     #[cfg(target_os = "macos")]
     let run = std::process::Command::new("open").arg(url).spawn();

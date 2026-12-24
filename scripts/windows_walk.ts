@@ -13,12 +13,18 @@
 // the host have answered, and looks. Nothing is clicked but Set up's Skip. No account, no order, no money: Truefill has
 // no orders, and the walk never signs in.
 //
+// The window gets a browser folder of its own (WEBVIEW2_USER_DATA_FOLDER): the self-check has just closed the app, and a
+// browser process still open on the same folder with other arguments would leave this one without its DevTools port.
+// desktop.png is the whole Windows desktop, taken before the app is closed, also when the walk failed: it shows whether
+// the window stood when the script could not reach it. No picture of the desktop is not a fault of the app.
+//
 // A screen fails on: an uncaught exception or a console error in the page, a host answer with an error that is not a
 // venue's (a venue a runner can not reach is not the app's fault), an empty main area, the window's own error texts,
 // a text it must show (WANT below), or no answer in its time. Exit code 0 only when every screen passed.
 //
 // Windows only in practice (WebView2). The DevTools client is the one of scripts/screens.ts, made smaller.
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 const PKG = resolve(import.meta.dir, '..');
@@ -128,6 +134,25 @@ async function freePort(lo: number, hi: number): Promise<number> {
   throw new Stop(`no free port between ${lo} and ${hi}`);
 }
 
+/** The whole desktop as a picture, and the title of the app's window ('' = the process has none). Windows only. */
+async function desktop(pid: number, file: string): Promise<string> {
+  const ps = `$ErrorActionPreference = 'Stop'
+$p = Get-Process -Id ${pid} -ErrorAction SilentlyContinue
+if ($p) { "window: '$($p.MainWindowTitle)' handle $($p.MainWindowHandle) responding $($p.Responding)" } else { 'the process is gone' }
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+$b = [System.Windows.Forms.SystemInformation]::VirtualScreen
+$i = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+$g = [System.Drawing.Graphics]::FromImage($i)
+$g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+$i.Save('${file.replace(/'/g, "''")}')
+"desktop $($b.Width)x$($b.Height)"`;
+  const run = Bun.spawn(['powershell', '-NoProfile', '-NonInteractive', '-Command', ps], { stdout: 'pipe', stderr: 'pipe' });
+  const timer = setTimeout(() => run.kill(), 30_000);
+  const [out, err] = await Promise.all([new Response(run.stdout).text(), new Response(run.stderr).text()]);
+  clearTimeout(timer);
+  return [out, err.split('\n')[0]].map((t) => t.trim().replace(/\s*\r?\n\s*/g, '; ')).filter(Boolean).join('; ');
+}
+
 async function main() {
   const attach = process.argv[2] === '--attach';
   const exe = attach ? '' : process.argv[2];
@@ -136,7 +161,7 @@ async function main() {
   mkdirSync(out, { recursive: true });
   const port = attach ? Number(process.argv[3]) : await freePort(9333, 9399);
   // Tauri's own WebView2 arguments, then the DevTools port (the variable replaces what the app would pass)
-  const env = { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --remote-debugging-port=${port}` };
+  const env = { ...process.env, WEBVIEW2_USER_DATA_FOLDER: mkdtempSync(join(tmpdir(), 'truefill-walk-')), WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --remote-debugging-port=${port}` };
   say(attach ? `attaching to the page on :${port}` : `starting ${exe} with DevTools on :${port}`);
   const app = attach ? null : Bun.spawn([exe], { env, stdout: 'inherit', stderr: 'inherit' });
   const fails: string[] = [];
@@ -144,16 +169,17 @@ async function main() {
   let cdp: CDP | null = null;
   try {
     // the window's page (Tauri serves it from tauri.localhost on Windows)
-    let target: any = null;
+    let target: any = null, seen = 'nothing answered on the port';
     for (let i = 0; i < 120 && !target; i++) {
       if (app && app.exitCode !== null) throw new Stop(`the app quit at its start (exit ${app.exitCode})`);
       try {
         const list = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json() as any[];
+        seen = `the port answered with ${list.length} page(s): ${list.map((t) => `${t.type} ${t.url}`).join(', ').slice(0, 300) || 'none'}`;
         target = list.find((t) => t.type === 'page' && (attach || /^(https?:\/\/tauri\.localhost|tauri:)/.test(t.url))) ?? null;
       } catch { /* not up yet */ }
       if (!target) await sleep(1000);
     }
-    if (!target) throw new Stop(`no window page on :${port} after 120 s (is WebView2 honouring WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS?)`);
+    if (!target) throw new Stop(`no window page on :${port} after 120 s: ${seen}`);
     say(`window: ${target.url}`);
     cdp = await CDP.open(target.webSocketDebuggerUrl);
     let route = '(start)';
@@ -220,6 +246,11 @@ async function main() {
     for (const f of pageFaults) fails.push(f);
   } finally {
     cdp?.close();
+    if (app && process.platform === 'win32') {
+      const f = join(out, 'desktop.png');
+      const told = await desktop(app.pid, f).catch((e) => String(e));
+      say(`${told}${existsSync(f) ? '' : ' (no picture of the desktop)'}`);
+    }
     if (app) { app.kill(); await Promise.race([app.exited, sleep(10_000)]); }
   }
   console.log(`\n${rows.length} screens, screenshots in ${out}`);

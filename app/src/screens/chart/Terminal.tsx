@@ -8,7 +8,7 @@ import { A } from '../../router';
 import { useRpc } from '../../rpc';
 import { Coin, Note, Panel, Sp, Table } from '../../ui';
 
-export type BotRun = { loading: boolean; file: string | null; name: string | null; trades: Trade[]; error: { type: string; message: string; line: number | null } | null; net: number | null };
+export type BotRun = { loading: boolean; file: string | null; name: string | null; trades: Trade[]; error: { type: string; message: string; line: number | null } | null; net: number | null; note?: string | null };
 type Notes = { list: { id: string; t: number; title: string; text?: string | null; link?: string | null }[]; unread: number };
 
 const two = (x: number) => x.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -25,7 +25,7 @@ export function Terminal({ run, symbol, onPick, narrow }: { run: BotRun; symbol:
           !run.file ? <Note title="Pick a bot in the Navigator">Its trades on this market show here and on the chart.</Note>
           : run.error ? <Note title={`${run.name || run.file} stopped with an error`} tone="dn">{run.error.message}{run.error.line ? `, line ${run.error.line}` : ''}</Note>
           : run.loading && !trades.length ? null
-          : !trades.length ? <Note title="No trades on this market">The bot ran over these bars and never traded.</Note>
+          : !trades.length ? <Note title="No trades on this market">{run.note || 'The bot ran over these bars and never traded.'}</Note>
           : <Table head={['Opened', 'Market', 'Side', 'Size', 'Entry', 'Exit', 'Closed', 'Exit reason', 'Fee', 'Funding', 'Profit']} widths={[12, 8, 6, 8, 9, 9, 12, 10, 7, 8, 11]} onRow={(i) => onPick(trades[i])}
               rows={trades.slice(0, 300).map((t) => [dtime(t.t_in), <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}><Coin s={symbol} z={14} />{symbol}</span>, <Sp c={t.side > 0 ? 'var(--up)' : 'var(--dn)'}>{t.side > 0 ? 'Buy' : 'Sell'}</Sp>, two(t.q), price(t.inp), price(t.out), dtime(t.t_out), t.why,
                 two(-t.fee), (t.fund > 0 ? '-' : t.fund < 0 ? '+' : '') + two(Math.abs(t.fund)), <Sp c={t.net >= 0 ? 'var(--up)' : 'var(--dn)'} w={600}>{money(t.net)}</Sp>])} />

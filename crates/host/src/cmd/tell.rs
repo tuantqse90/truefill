@@ -186,7 +186,10 @@ struct Crossing {
 }
 
 const CROSSINGS: &str = "crossings.json";
-fn crossings(h: &Host) -> Vec<Crossing> { h.read::<Vec<Crossing>>(CROSSINGS).unwrap_or_default() }
+/// The ones that are kept. One set on a figure of another venue, when the sample market still had them, can not ring any more.
+fn crossings(h: &Host) -> Vec<Crossing> {
+    h.read::<Vec<Crossing>>(CROSSINGS).unwrap_or_default().into_iter().filter(|c| truefill_core::ind::needs(&c.id).is_none()).collect()
+}
 
 impl Crossing {
     fn same(&self, k: &Key, id: &str) -> bool { self.market == *k && self.id == id }
@@ -216,6 +219,7 @@ pub fn cross_alert(h: &Arc<Host>, a: &Value) -> Res {
     if on {
         if list.len() >= 50 { return Err(bad("There are 50 of these already. Turn one off first.")); }
         if super::ind::redraws(id)? { return Err(bad("This indicator draws its past again as bars come in, so a crossing may be taken back. It has no alert.")); }
+        if let Some(no) = super::figures::no_alert(super::ind::find(id)?) { return Err(bad(no)); }
         let d = h.data(&k)?;
         let r = super::ind::compute(&d, &json!({ "id": id, "p": a["p"], "cross": { "level": a["level"], "dir": a["dir"] } }), 1)?;
         let c = &r["cross"];

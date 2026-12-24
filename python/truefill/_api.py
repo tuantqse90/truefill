@@ -115,9 +115,10 @@ cross_up(fast, ema(50))  # True on the bar it crosses above
 '''
 _ORDERS = '''self.buy()                                   # all of the balance
 self.buy("50%")                              # half of it
+self.buy(self.part)                          # the same, with part = Param("50%") on the class
 self.buy(2000)                               # 2,000 USD
 self.buy(self.cash, stop="2%", take="4%")    # closed 2 % against the entry, or 4 % for it
-self.sell("50%")                             # the same, short
+self.sell("50%")                             # the same, short. While long it closes ALL of the long and opens a short
 self.close()                                 # close what is open
 self.position                                # 1 long, -1 short, 0 flat
 '''
@@ -260,6 +261,7 @@ def _guide(refused: list[str], blind: list[str]) -> list[dict]:
             {"list": [
                 "Every order is a market order at the next open. There are no limit orders. An order with no `stop` has no stop, and one with no `take` has no take profit.",
                 "A plain number as the size is USD: `self.buy(0.5)` buys half a dollar. A share is `\"50%\"` or a part of the cash, and a share kept in a `Param(\"50%\")` reads as 0.5, so size with it as `self.buy(self.cash * self.share)`.",
+                "`self.sell()` is not the way out of a long, `self.close()` is: `self.sell()` closes the long and opens a short. No order sells a part of a position.",
                 "Several orders placed on one bar all fill at the next open, in the order they were called: `self.close(\"Out\")` then `self.buy()` while long closes the long and opens a new one; `self.buy()` then `self.sell()` opens a long and turns it short at the same price, for two fees.",
                 "`stop` and `take` are distances from the entry price, as a share: `\"2%\"`, `\"1.5%\"` or 0.02. The test closes the position when price reaches one. A bar that reaches both is closed at the stop. A bar that opens beyond the stop closes it at that open, which is worse; one that opens beyond the take still closes it at the take's own price, never better.",
                 "An order placed at one bar is filled before `on_bar` runs for the next, so `self.position` already shows it there. Closing a position ends its stop and take.",
@@ -321,7 +323,7 @@ def _guide(refused: list[str], blind: list[str]) -> list[dict]:
             {"list": [
                 "It can not read a bar that has not closed. These indicators redraw old bars or read ahead, so a bot is refused them: " + ", ".join(f"`{n}`" for n in refused) + ".",
                 "These are drawings for the chart and give a bot neither a figure nor a direction: " + ", ".join(f"`{n}`" for n in blind) + ".",
-                "It can not add to a position: an order on the side already held is ignored.",
+                "It can not add to a position: an order on the side already held is ignored, so a grid or buying more on the way down can not be tested. The report counts such orders (`orders`) and says so where there was money for them (`note`).",
                 "A `Param` can not take the name of something a bot does or reads: " + ", ".join(f"`{n}`" for n in taken) + "; in a maker bot, " + ", ".join(f"`{n}`" for n in taken_m) + ". The class is refused with a sentence that says so. `stop` and `take` may be Params.",
                 "Only Python's standard library and `truefill` are there to import.",
             ]},
@@ -400,6 +402,8 @@ def _notes(x: dict, seen: dict) -> list[str]:
     side = x["side"]
     if x["lookahead"]:
         return out
+    if x["source"]:
+        out.append(f"Figures of {x['source']}{', the last 30 days' if x['thirty_days'] else ''}: a test stops where the market has none, and a paper bot can not use it.")
     if side == "price":
         out.append("Direction: up while the close is above it.")
     elif side == "middle":
@@ -425,7 +429,7 @@ def _probe() -> dict:
     o = [c[0]] + c[:-1]
     s = tf.Session.from_columns([1_700_000_000_000 + i * 3_600_000 for i in range(n)], o, [max(a, b) * 1.003 for a, b in zip(o, c)],
                                 [min(a, b) * 0.997 for a, b in zip(o, c)], c, [1000 + 500 * math.sin(i / 5) for i in range(n)],
-                                {"f": [0.0001 * math.sin(i / 30) for i in range(n)]})
+                                {k: [0.0001 * math.sin(i / 30) for i in range(n)] for k in ("f", "f2", "c2", "oi", "ls", "top", "buy", "sell", "pr")})
     s.seek(n)
     before, out = tf._use(s), {}
     try:

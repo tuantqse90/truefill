@@ -6,7 +6,8 @@ import { botPath, VENUE } from '../../bot';
 import { money, tfName, tone } from '../../fmt';
 import { A, go } from '../../router';
 import { rpc, RpcError, useRpc } from '../../rpc';
-import { B2, baseOf, Coin, Grow, Icon } from '../../ui';
+import { B2, baseOf, Coin, Confirm, Grow, Icon } from '../../ui';
+import { agreed, THEIRS } from '../../ui/theirs';
 import { Market, sameMarket, Spark } from './parts';
 
 type Held = { venue: string; symbol: string; tf: string; bars: number };
@@ -43,7 +44,7 @@ export default function NewBot() {
   const [market, setMarket] = useState<Market | null>(null);
   const [pick, setPick] = useState('ma_cross'), [name, setName] = useState(''), [busy, setBusy] = useState(false), [why, setWhy] = useState<string | null>(null);
   const [group, setGroup] = useState('All');
-  const file = useRef<HTMLInputElement>(null);
+  const file = useRef<HTMLInputElement>(null), [theirs, setTheirs] = useState<{ name: string; code: string } | null>(null);
   // the market the chart shows when its candles are here, else the first one that is
   useEffect(() => {
     if (!held.data || market) return;
@@ -68,6 +69,7 @@ export default function NewBot() {
     setBusy(true); setWhy(null);
     try {
       const r = await rpc<{ file: string }>('bots.new', args);
+      if (args.code) agreed('bots/' + r.file);
       if (market) await rpc('bots.meta', { file: r.file, market });
       go(botPath(r.file, 'code'));
     } catch (e) { setWhy(e instanceof RpcError ? e.message : String(e)); setBusy(false); }
@@ -76,7 +78,8 @@ export default function NewBot() {
   const opened = async (f: File | undefined) => {
     if (!f) return;
     if (f.size > 1_000_000) { setWhy('A bot file is at most 1 MB.'); return; }
-    await make({ name: name || clean(f.name.replace(/\.py$/i, '')) || 'my_bot', code: await f.text() });
+    // reading a bot's numbers runs its file, so the question comes before the app takes it
+    setTheirs({ name: f.name, code: await f.text() });
   };
 
   const card = (s: Starter) => {
@@ -97,6 +100,8 @@ export default function NewBot() {
 
   return (
     <main style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', gap: 16, padding: '26px 60px 22px' }}>
+      {theirs ? <Confirm title={`Open ${theirs.name}?`} yes="Open it" bad={false} onNo={() => setTheirs(null)}
+        onYes={() => { const f = theirs; setTheirs(null); void make({ name: name || clean(f.name.replace(/\.py$/i, '')) || 'my_bot', code: f.code }); }}>{THEIRS}</Confirm> : null}
       <h1 style={{ margin: 0, fontSize: 60, lineHeight: 1.02, fontWeight: 650, letterSpacing: '-.036em' }}>New bot</h1>
       <div style={{ flex: 'none', borderRadius: 16, background: 'var(--pan)', padding: '22px 24px 18px', display: 'flex', flexDirection: 'column', gap: 16 }}>
         <div style={{ minHeight: 78, font: '600 30px/1.3 var(--font)', letterSpacing: '-.03em', color: 'var(--mid)' }}>{picked?.doc || ''}</div>

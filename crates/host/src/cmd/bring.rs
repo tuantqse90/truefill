@@ -1,18 +1,23 @@
 //! A finished test's list of trades, from another tester's file, as the trades true fill prices. The bot itself is not
-//! needed: when, which way, how much and at what price is all `truefill_fill::check_paged` asks for.
+//! needed: when, which way, how much and at what price is all `truefill_fill::check_one` asks for.
 //!
 //! Read here: the JSON a Freqtrade backtest writes, the trades of backtesting.py (`stats._trades.to_csv()`) and of vectorbt
-//! (`pf.trades.records_readable.to_csv()`), Truefill's own Export report, and any CSV whose first line names its columns.
+//! (`pf.trades.records_readable.to_csv()`), TradingView's list of trades (`bring/tradingview.rs`), Truefill's own Export report, and any CSV whose first line names its columns.
 //!
 //! What a file does not say is said in the answer, never filled in: no market (`symbol` is `None`), no time zone
-//! (`zoned` is false and the times were read as UTC), a bar length worked out from the times (`step`). Then `fit` lays the
-//! list on the market's candles. Price it with `truefill_fill::Cfg { exit_bar: true, .. }`: a file has a stop's last price only.
+//! (`zoned` is false and the times were read as UTC), a bar length worked out from the times (`step`). Then `source::find`
+//! says which venue's candles the test was made of. Price it with `truefill_fill::Cfg { exit_bar: true, .. }`: a file has a stop's last price only.
 
 use serde_json::Value;
 use truefill_core::engine::Trade;
-use truefill_data::Bar;
 
 use super::import::{bare, when};
+use reason::Reason;
+
+pub mod beside;
+pub mod reason;
+pub mod source;
+pub mod tradingview;
 
 /// The trades of one market of a file, oldest first.
 #[derive(Debug)]
@@ -67,20 +72,27 @@ struct Raw {
 
 impl Raw {
     /// True fill asks one thing of an exit: a stop (the first moment its price was reached, then the book), a take (an order
-    /// resting at its price) or an order at a time. A file that gives the two prices and no reason says it with the exit.
-    fn trade(self) -> Result<Trade, &'static str> {
+    /// resting at its price) or an order at a time. A file that gives the two prices and no reason says it with the exit, and so does
+    /// one whose reason is not known here (`reason.rs`): that word stays as it is, for `judge` and for the person. A report of our own
+    /// (`ours`) has the engine's words, and a bot's own word in it is an order whatever it says.
+    fn trade(self, ours: bool) -> Result<Trade, &'static str> {
         if self.side == 0 { return Err("it does not say long or short"); }
         if !(self.inp > 0.0 && self.out > 0.0 && self.inp.is_finite() && self.out.is_finite()) { return Err("a price is zero, less, or not a number"); }
         if !(self.q > 0.0) || !self.q.is_finite() { return Err("its size is zero or not a number"); }
         if self.t_out < self.t_in { return Err("it closes before it opens"); }
-        let (s, word) = (self.side as f64, bare(&self.why));
+        let (s, said) = (self.side as f64, if ours { None } else { reason::of(&self.why) });
         let past = |level: f64, way: f64| (self.out - level) * s * way >= -level.abs() * 1e-9;
-        let why = if word.contains("liquidat") { "Liquidated" } else if word.contains("stop") && !word.contains("profit") { "Stop" }
-            else if ["roi", "take", "tp", "takeprofit", "target"].contains(&word.as_str()) { "Take" }
-            else if !word.is_empty() { self.why.trim() }
-            else if self.stop.is_some_and(|x| past(x, -1.0)) { "Stop" }
-            else if self.take.is_some_and(|x| past(x, 1.0)) { "Take" }
-            else { "Close" };
+        let why = match said {
+            _ if ours && !self.why.trim().is_empty() => self.why.trim(),
+            Some(Reason::Stop) => "Stop",
+            Some(Reason::Take) => "Take",
+            Some(Reason::Liquidated) => "Liquidated",
+            Some(Reason::Order) => self.why.trim(),
+            _ if self.stop.is_some_and(|x| past(x, -1.0)) => "Stop",
+            _ if self.take.is_some_and(|x| past(x, 1.0)) => "Take",
+            None => "Close",
+            Some(_) => self.why.trim(),
+        };
         let gross = s * self.q * (self.out - self.inp);
         let fee = self.fee.unwrap_or(0.0);
         Ok(Trade { side: self.side, i: 0, j: 0, t_in: self.t_in, t_out: self.t_out, inp: self.inp, out: self.out, q: self.q, why: why.to_string(), gross, fee, fund: self.fund,
@@ -94,7 +106,7 @@ pub fn read(text: &str) -> Result<Brought, String> {
     if text.is_empty() { return Err("The file is empty.".into()); }
     if text.starts_with("PK") { return Err("That is a zip. Open it and bring the .json file inside.".into()); }
     if text.starts_with('{') { return freqtrade(text); }
-    table(text)
+    tradingview::read(text).unwrap_or_else(|| table(text))
 }
 
 /// A file read to its end: the trades by market, and the figures that hold for all of them.
@@ -102,7 +114,7 @@ fn done(from: Option<&'static str>, raws: Vec<(usize, Result<Raw, String>)>, ope
     let (rows, mut skipped, mut first_bad, mut markets) = (raws.len() + open, 0, None, Vec::<Market>::new());
     let (mut paid, mut turned) = (0.0, 0.0);
     for (line, r) in raws {
-        let read = r.and_then(|r| { let (symbol, had) = (r.symbol.clone(), r.fee.is_some()); r.trade().map(|t| (symbol, had, t)).map_err(str::to_string) });
+        let read = r.and_then(|r| { let (symbol, had) = (r.symbol.clone(), r.fee.is_some()); r.trade(from == Some("Truefill")).map(|t| (symbol, had, t)).map_err(str::to_string) });
         match read {
             Ok((symbol, had, t)) => {
                 if had { paid += t.fee; turned += t.q * (t.inp + t.out); }
@@ -215,6 +227,8 @@ fn table(text: &str) -> Result<Brought, String> {
     let (side, net, fee, symbol) = (find(SIDE), find(NET), find(FEE), find(SYMBOL));
     let (fees_in, fees_out, status, funding) = (find(&["entryfees"]), find(&["exitfees"]), find(&["status"]), find(&["funding"]));
     let (stop, take, reason) = (find(&["sl", "stop", "stoploss", "stopprice"]), find(&["tp", "take", "takeprofit", "takeprice"]), find(&["exitreason", "reason", "why"]));
+    // a heading that says UTC says it for every time below it
+    let utc = [t_in, t_out].iter().all(|i| cells(lines[k].1, sep).get(*i).is_some_and(|c| c.to_ascii_lowercase().contains("(utc)")));
     let vectorbt = find(&["exittradeid"]).is_some() && fees_in.is_some();
     let from = if vectorbt { Some("vectorbt") } else if find(&["entrybar"]).is_some() && find(&["exitbar"]).is_some() { Some("backtesting.py") }
         else if names[0] == "opened" && find(&["beforecosts"]).is_some() { Some("Truefill") } else { None };
@@ -245,98 +259,10 @@ fn table(text: &str) -> Result<Brought, String> {
         })();
         raws.push((*n, raw));
     }
-    done(from, raws, open, zoned, None)
+    done(from, raws, open, zoned || utc, None)
 }
 
-/// How a list sits on the market's candles.
-#[derive(Debug, Default, PartialEq)]
-pub struct Fit {
-    /// Trades whose entry and exit bars are both among the candles.
-    pub known: usize,
-    /// The list fills at the close of the bar it names (vectorbt does): `late` moves its orders to the bar's end.
-    pub at_close: bool,
-    /// Trades, by their place in the list, that opened or closed at a price their bar never had: another market or venue, a
-    /// clock that is off, or a bot that read ahead.
-    pub never: Vec<usize>,
-}
-
-/// Lay a list on the candles of the market it is priced on (`bars` oldest first, `step` apart). A tester writes a bar's
-/// opening time whether it filled at the bar's open or at its close; the candles tell which. The list may be another venue's,
-/// or carry a slippage, so its prices are only near a bar's: a price speaks where it is four times nearer to one end of the
-/// bar than the bar is long from open to close. `slack` is how far, as a share, two venues' prices of one market may differ.
-pub fn fit(trades: &[Trade], bars: &[Bar], step: i64, slack: f64) -> Fit {
-    let at = |t: i64| { let k = t - t.rem_euclid(step); bars.binary_search_by_key(&k, |b| b.t).ok().map(|i| &bars[i]) };
-    let (mut f, mut open, mut close) = (Fit::default(), 0usize, 0usize);
-    for (i, t) in trades.iter().enumerate() {
-        let (Some(a), Some(b)) = (at(t.t_in), at(t.t_out)) else { continue };
-        f.known += 1;
-        // an open is the close before it on most bars: only a bar where the two differ says which was meant
-        let body = (a.o - a.c).abs();
-        if body > 0.0 { open += ((t.inp - a.o).abs() * 4.0 < body) as usize; close += ((t.inp - a.c).abs() * 4.0 < body) as usize; }
-        let had = |p: f64, b: &Bar| p >= b.l * (1.0 - slack) && p <= b.h * (1.0 + slack);
-        if !had(t.inp, a) || !had(t.out, b) { f.never.push(i); }
-    }
-    f.at_close = close > open * 2 && close * 3 > f.known;
-    f
-}
-
-/// How near to the open (or the close) of its bar an order filled there is, as a share, on another venue's candles. Two
-/// venues open a bar at nearly the same price, so an order at the market is close to that open on both, while a stop or a
-/// take is mostly much further away.
-/// Where one price step is large against the price, two venues can be a step or two apart: `NEAR_STEPS` allows for that, up
-/// to `NEAR_MOST`.
-/// A stop or a take that filled as near as this to the open can not be told from an order there: it is the same price.
-const NEAR: f64 = 0.001;
-const NEAR_STEPS: f64 = 2.5;
-const NEAR_MOST: f64 = 0.0025;
-/// Entries it takes to tell a slippage the test added to every price from orders that happened to fill there, and the most a
-/// slippage can be: it counts above `NEAR` only where the exits carry it too, as a breakout's distance would not.
-const SLIPPED: usize = 10;
-const SLIP_MOST: f64 = 0.005;
-/// A list with more than one entry in this many inside its bar is of a bot that enters by stops or limits, and those of its
-/// entries near an open are not taken for orders at the market: on short
-/// bars many of the levels between a bar's open and its high or low are that near as well.
-const MIXED: usize = 5;
-
-/// The orders of a list that filled inside the bar they name, by their place in the list: a stop or a limit order, at a moment
-/// the file does not say.
-#[derive(Debug, Default, PartialEq)]
-pub struct Inside {
-    pub opened: Vec<usize>,
-    /// Entries near the open of a bot that mostly does not enter there (`MIXED`).
-    pub unsure: Vec<usize>,
-    /// Exits whose reason the file does not give as a stop or a take, and which of the two each was.
-    pub closed: Vec<(usize, &'static str)>,
-}
-
-/// A file names an order's bar, never the moment in it. An order at the market filled at the bar's open, or at its close
-/// (`at_close`): one that is not near it was waiting at its price. An exit below the open was a long's stop and one above it a
-/// take (a stop that trailed up through the open is taken for one, at the same price).
-pub fn inside(trades: &[Trade], bars: &[Bar], step: i64, at_close: bool) -> Inside {
-    let at = |t: i64| { let k = t - t.rem_euclid(step); bars.binary_search_by_key(&k, |b| b.t).ok().map(|i| &bars[i]) };
-    let tick = (0..=12).map(|d| 10f64.powi(-d)).find(|k| bars.iter().flat_map(|b| [b.o, b.h, b.l, b.c]).all(|p| p / k > 0.5 && (p / k - (p / k).round()).abs() < 1e-4)).unwrap_or(0.0);
-    // how much worse than its bar's price an order filled, for the one who sent it, and how much is still near
-    let off = |b: &Bar, p: f64, way: i8| way as f64 * (p / if at_close { b.c } else { b.o } - 1.0);
-    let near = |b: &Bar| (NEAR_STEPS * tick / b.o).clamp(NEAR, NEAR_MOST);
-    let mut paid: Vec<f64> = trades.iter().filter_map(|t| at(t.t_in).map(|b| off(b, t.inp, t.side))).collect();
-    paid.sort_by(f64::total_cmp);
-    let usual = paid.get(paid.len() / 2).copied().unwrap_or(0.0);
-    let same = |v: &[f64]| v.iter().filter(|x| (*x - usual).abs() <= NEAR / 2.0).count();
-    let left: Vec<f64> = trades.iter().filter(|t| !matches!(t.why.as_str(), "Stop" | "Take" | "Liquidated")).filter_map(|t| at(t.t_out).map(|b| off(b, t.out, -t.side))).collect();
-    let both = usual > 0.0 && usual <= SLIP_MOST && !left.is_empty() && same(&left) * 2 >= left.len();
-    let slip = if paid.len() >= SLIPPED && same(&paid) * 4 >= paid.len() * 3 && (usual.abs() <= NEAR || both) { usual } else { 0.0 };
-    let mut out = Inside::default();
-    for (i, t) in trades.iter().enumerate() {
-        if at(t.t_in).is_some_and(|b| (off(b, t.inp, t.side) - slip).abs() > near(b)) { out.opened.push(i); }
-        if matches!(t.why.as_str(), "Stop" | "Take" | "Liquidated") { continue; }
-        let Some(b) = at(t.t_out).filter(|b| (off(b, t.out, -t.side) - slip).abs() > near(b)) else { continue };
-        out.closed.push((i, if (t.out - b.o) * (t.side as f64) < 0.0 { "Stop" } else { "Take" }));
-    }
-    if out.opened.len() * MIXED > paid.len() { out.unsure = (0..trades.len()).filter(|i| at(trades[*i].t_in).is_some() && !out.opened.contains(i)).collect(); }
-    out
-}
-
-/// Move every order of a list that fills at the close of the bar it names (`Fit::at_close`) to that bar's end. A stop, a take
+/// Move every order of a list that fills at the close of the bar it names (`Reading::at_close`) to that bar's end. A stop, a take
 /// or a liquidation stays in its bar: it was reached there.
 pub fn late(trades: &mut [Trade], step: i64) {
     for t in trades {
@@ -401,6 +327,7 @@ mod tests {
         let (b, t) = one("Truefill report\nBot,MaCross\nMarket,SOL\n\nOpened (UTC),Closed (UTC),Side,Size,Entry,Exit,Exit reason,Before costs,Fee,Funding,Profit\n\
             2026-03-01 00:00,2026-03-01 04:00,Long,3,\"1,000.5\",990,Stop,-31.5,1,0.1,-32.6\n");
         assert_eq!((b.from, t[0].inp, t[0].why.as_str(), t[0].fund, t[0].net), (Some("Truefill"), 1000.5, "Stop", 0.1, -32.6));
+        assert!(b.zoned, "its heading says UTC");
         let (b, t) = one("entry_time;exit_time;side;size;entry_price;exit_price;symbol\n2026-03-01T00:00:00Z;2026-03-01T00:05:00Z;sell;1;10;9;SOL\n");
         assert_eq!((b.from, b.fee, b.zoned, b.step, t[0].side, t[0].net), (None, None, true, Some(5 * MINUTE), -1, 1.0));
     }
@@ -420,70 +347,11 @@ mod tests {
     }
 
     #[test]
-    fn the_candles_say_whether_a_list_fills_at_the_open_or_the_close() {
-        let bars: Vec<Bar> = (0..10).map(|i| { let o = 100.0 + i as f64; Bar { t: T0 + i * HOUR, o, h: o + 2.0, l: o - 1.0, c: o + 1.0, v: 1.0 } }).collect();
-        let csv = |a: f64| format!("entry_time,exit_time,entry_price,exit_price,size\n2026-03-01 01:00,2026-03-01 03:00,{},{},1\n2026-03-01 04:00,2026-03-01 06:00,{},{},1\n", 101.0 + a, 103.0 + a, 104.0 + a, 106.0 + a);
-        // at the open, and at the open of a venue a few cents away
-        for a in [0.0, 0.05, -0.05] { let (_, t) = one(&csv(a)); assert_eq!(fit(&t, &bars, HOUR, 0.0), Fit { known: 2, at_close: false, never: vec![] }, "{a}"); }
-        for a in [1.0, 0.95, 1.05] {
-            let (_, mut t) = one(&csv(a));
-            assert_eq!(fit(&t, &bars, HOUR, 0.0), Fit { known: 2, at_close: true, never: vec![] }, "{a}");
-            late(&mut t, HOUR);
-            assert_eq!((t[0].t_in, t[0].t_out), (T0 + 2 * HOUR, T0 + 4 * HOUR));
-        }
-        // in the middle of its bar: nothing is taken for granted
-        let (_, t) = one(&csv(0.5));
-        assert!(!fit(&t, &bars, HOUR, 0.0).at_close);
-        // prices the bars never had, unless two venues may differ by that much
-        let (_, t) = one(&csv(5.0));
-        assert_eq!(fit(&t, &bars, HOUR, 0.0), Fit { known: 2, at_close: false, never: vec![0, 1] });
-        assert_eq!(fit(&t, &bars, HOUR, 0.04).never, Vec::<usize>::new());
-        // a list that goes past the candles is not judged there
-        assert_eq!(fit(&t, &bars[..4], HOUR, 0.0).known, 1);
+    fn orders_at_the_close_move_to_the_end_of_their_bar() {
         // a stop stays in the bar it was hit in, and nothing closes before it opens
-        let (_, mut t) = one("entry_time,exit_time,entry_price,exit_price,size,reason\n2026-03-01 01:00,2026-03-01 03:00,101,99,1,stop loss\n2026-03-01 04:00,2026-03-01 04:00,101,99,1,stop loss\n");
+        let (_, mut t) = one("entry_time,exit_time,entry_price,exit_price,size,reason\n2026-03-01 01:00,2026-03-01 03:00,101,99,1,\n2026-03-01 01:00,2026-03-01 03:00,101,99,1,stop loss\n2026-03-01 04:00,2026-03-01 04:00,101,99,1,stop loss\n");
         late(&mut t, HOUR);
-        assert_eq!(t.iter().map(|t| (t.t_in, t.t_out)).collect::<Vec<_>>(), [(T0 + 2 * HOUR, T0 + 3 * HOUR), (T0 + 5 * HOUR, T0 + 5 * HOUR)]);
-    }
-
-    #[test]
-    fn an_order_inside_its_bar_is_told_from_one_at_its_open() {
-        // every bar opens at 100 + i, goes 1 up and 1 down, and closes 0.5 higher; a price step is 0.001
-        let bars: Vec<Bar> = (0..40).map(|i| { let o = 100.0 + i as f64; Bar { t: T0 + i * HOUR, o, h: o + 1.001, l: o - 1.0, c: o + 0.5, v: 1.0 } }).collect();
-        let t = |i: i64, side: i8, a: f64, b: f64, why: &str| Raw { side, t_in: T0 + i * HOUR, t_out: T0 + (i + 2) * HOUR, inp: 100.0 + i as f64 + a, out: 102.0 + i as f64 + b, q: 1.0, why: why.into(), ..Raw::default() }.trade().unwrap();
-        // at the open, and at the open of a venue 9 bps away
-        for a in [0.0, 0.09, -0.09] { assert_eq!(inside(&[t(1, 1, a, a, ""), t(4, -1, a, a, "flat")], &bars, HOUR, false), Inside::default(), "{a}"); }
-        // a breakout buys above the open, a limit order below it: neither moment is known
-        assert_eq!(inside(&[t(1, 1, 0.6, 0.0, ""), t(4, 1, -0.6, 0.0, ""), t(7, -1, -0.6, 0.0, "")], &bars, HOUR, false).opened, [0, 1, 2]);
-        // an exit without a reason, or with a name of the author's: a long's below the open is a stop, above it a take; a short's the other way
-        let l = [t(1, 1, 0.0, -0.6, "bracket"), t(4, 1, 0.0, 0.6, "bracket"), t(7, -1, 0.0, 0.6, ""), t(10, -1, 0.0, -0.6, "")];
-        assert_eq!(inside(&l, &bars, HOUR, false), Inside { closed: vec![(0, "Stop"), (1, "Take"), (2, "Stop"), (3, "Take")], ..Inside::default() });
-        // the file's own word stands
-        assert_eq!(inside(&[t(1, 1, 0.0, 0.6, "stop_loss")], &bars, HOUR, false), Inside::default());
-        // a list at the close: its orders are near the close, and a stop is still told by the open
-        assert_eq!(inside(&[t(1, 1, 0.5, 0.5, ""), t(4, 1, 0.5, -0.6, "")], &bars, HOUR, true), Inside { closed: vec![(1, "Stop")], ..Inside::default() });
-        // a test that adds 0.1% to every price: the same step on ten entries or more is its slippage
-        let slipped = |n: i64, by: f64, out: f64| (0..n).map(|i| { let o = 100.0 + i as f64; t(i, 1, o * by, -(o + 2.0) * out, "") }).collect::<Vec<_>>();
-        let mut l = slipped(12, 0.001, 0.001);
-        l.push(t(20, 1, 0.3, 0.0, ""));
-        assert_eq!(inside(&l, &bars, HOUR, false), Inside { opened: vec![12], ..Inside::default() });
-        // one entry in five inside its bar is an odd one; more, and the bot enters by stops: its entries near an open are not sure
-        let mix = |n: i64| (0..10).map(|i| t(i * 3, 1, if i < n { 0.6 } else { 0.0 }, 0.0, "")).collect::<Vec<_>>();
-        assert_eq!(inside(&mix(2), &bars, HOUR, false), Inside { opened: vec![0, 1], ..Inside::default() });
-        assert_eq!(inside(&mix(3), &bars, HOUR, false), Inside { opened: vec![0, 1, 2], unsure: vec![3, 4, 5, 6, 7, 8, 9], ..Inside::default() });
-        // a larger one has to be on the exits too: a breakout 0.3% above every open is not a slippage
-        assert_eq!(inside(&slipped(12, 0.003, 0.003), &bars, HOUR, false), Inside::default());
-        assert_eq!(inside(&slipped(12, 0.003, 0.0), &bars, HOUR, false).opened.len(), 12);
-        // and three trades are too few to tell
-        assert_eq!(inside(&slipped(3, 0.003, 0.003), &bars, HOUR, false).opened.len(), 3);
-        // a price step of 10 bps: two venues are up to two steps apart there
-        let coarse: Vec<Bar> = (0..10).map(|i| Bar { t: T0 + i * HOUR, o: 1.0, h: 1.013, l: 0.987, c: 1.004, v: 1.0 }).collect();
-        let c = |a: f64| Raw { side: 1, t_in: T0, t_out: T0 + HOUR, inp: 1.0 + a, out: 1.0, q: 1.0, ..Raw::default() }.trade().unwrap();
-        assert_eq!((inside(&[c(0.002)], &coarse, HOUR, false).opened, inside(&[c(0.003)], &coarse, HOUR, false).opened), (vec![], vec![0]));
-        // a coin of a few millionths of a dollar has its own small step, not one of a dollar
-        let small: Vec<Bar> = coarse.iter().map(|b| Bar { o: 4.123e-6, h: 4.2e-6, l: 4.1e-6, c: 4.15e-6, ..*b }).collect();
-        let c = |a: f64| Raw { side: 1, t_in: T0, t_out: T0 + HOUR, inp: 4.123e-6 * (1.0 + a), out: 4.123e-6, q: 1.0, ..Raw::default() }.trade().unwrap();
-        assert_eq!((inside(&[c(0.0009)], &small, HOUR, false).opened, inside(&[c(0.0015)], &small, HOUR, false).opened), (vec![], vec![0]));
+        assert_eq!(t.iter().map(|t| (t.t_in, t.t_out)).collect::<Vec<_>>(), [(T0 + 2 * HOUR, T0 + 4 * HOUR), (T0 + 2 * HOUR, T0 + 3 * HOUR), (T0 + 5 * HOUR, T0 + 5 * HOUR)]);
     }
 
     /// A file of the person's own machine: `BROUGHT=/path cargo test -p truefill-host --lib bring::tests::a_real -- --nocapture`.

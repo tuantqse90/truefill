@@ -1,21 +1,17 @@
 // One brought list: what was read, how much of it to check, then what a real fill leaves. The host reads OKX's days and
 // prices (`bring.plan`, `bring.start`); a trade without a book has a reason here and never a figure.
 import { CSSProperties, ReactNode, useCallback, useEffect, useMemo, useState } from 'react';
-import { bytes, dfull, dtime, dday, money, p2, tone } from '../../fmt';
+import { bytes, dfull, dtime, dday, money, tone } from '../../fmt';
 import { go, Screen } from '../../router';
 import { follow, Job, rpc, RpcError, useRpc } from '../../rpc';
 import { B2, Card, Coin, Grow, Icon, Input, Note, tidy } from '../../ui';
 import { about } from '../data/kit';
-import { Brought, Choice, count, Done, Plan, Prog, Result, Row, trades } from './api';
+import { Ask, Brought, Choice, count, Done, Plan, Prog, Result, Row, trades, zone, ZONES } from './api';
 
 const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const DAY = 86_400_000;
 const PAGE = 200;
 const under: CSSProperties = { border: 0, padding: 0, background: 'none', color: 'inherit', textDecoration: 'underline', textUnderlineOffset: 3 };
-/** The clocks people write in, in minutes ahead of UTC. */
-const ZONES = [-720, -660, -600, -540, -480, -420, -360, -300, -240, -210, -180, -120, -60, 0, 60, 120, 180, 210, 240, 270, 300, 330, 345, 360, 390, 420, 480, 540, 570, 600, 660, 720, 780, 840];
-const zone = (m: number) => (m === 0 ? 'UTC' : `UTC${m < 0 ? '-' : '+'}${Math.floor(Math.abs(m) / 60)}${m % 60 ? ':' + p2(Math.abs(m) % 60) : ''}`);
-
 /** "2 to 11 Dec", "Nov 2025 to Dec 2026". */
 function stretch(a: number, b: number) {
   const x = new Date(a), y = new Date(b), mon = (d: Date) => `${MON[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
@@ -24,11 +20,12 @@ function stretch(a: number, b: number) {
   return `${x.getUTCDate()}${x.getUTCMonth() === y.getUTCMonth() ? '' : ' ' + MON[x.getUTCMonth()]} to ${y.getUTCDate()} ${MON[y.getUTCMonth()]}`;
 }
 
-function Head({ right, more }: { right: ReactNode; more?: boolean }) {
+function Head({ right, more, id }: { right: ReactNode; more?: boolean; id: string }) {
   return (
     <div style={{ display: 'flex', alignItems: 'flex-end', gap: 16, flex: 'none' }}>
       <h1 style={{ margin: 0, fontSize: 44, lineHeight: 1.1, fontWeight: 650, letterSpacing: '-.036em' }}>Your trades, on the real book</h1>
       <Grow /><span style={{ fontSize: 14, color: 'var(--mid)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{right}</span>
+      <B2 to={`bring/${id}/beside`} icon="copy">Compare with a test</B2>
       {more ? <B2 to="bring" icon="plus">Another file</B2> : null}
     </div>
   );
@@ -81,7 +78,7 @@ function Facts({ b, onSet }: { b: Brought; onSet: (a: Record<string, unknown>) =
         <Cell label="Read from the file" foot={<>{left}{b.first_bad ? <span style={{ display: 'block' }}>{b.first_bad.line ? `Line ${b.first_bad.line}: ` : ''}{b.first_bad.why}</span> : null}</>}>{trades(b.trades)}</Cell>
         <Cell label="Your test said" foot={b.fee === null ? 'The file has no fees, so none are taken' : 'Fees included'}><span style={{ color: tone(b.net) }}>{money(b.net, 0)}</span></Cell>
         <Cell label="From, to" foot={b.zoned ? 'The file names its time zone' : (
-          <label>Times read as <select value={b.zone} aria-label="The clock of the file" onChange={(e) => onSet({ zone: +e.target.value })} style={{ ...under, font: 'inherit', cursor: 'pointer' }}>{ZONES.map((z) => <option key={z} value={z}>{zone(z)}</option>)}</select></label>
+          <label>Times read as <select value={b.zone} aria-label="The clock of the file" onChange={(e) => onSet({ zone: +e.target.value })} style={{ ...under, font: 'inherit', cursor: 'pointer', width: `${zone(b.zone).length + 3}ch` }}>{ZONES.map((z) => <option key={z} value={z}>{zone(z)}</option>)}</select>{b.zone_by === 'prices' ? ', as the prices say' : ''}</label>
         )}>{stretch(b.t0, b.t1)}</Cell>
         <Cell label="Priced on" foot={b.okx ? <>{b.okx_by === 'file' ? `${named} in the file. ` : b.okx_by === 'name' ? "From the file's name. " : 'You picked it. '}{change('Change')}</> : named ? `The file says ${named}. OKX has no such market.` : 'The file names no market.'}>
           {b.okx ? <><Coin s={b.okx} z={28} />{tidy(b.okx).replace(/-USDT$/, '')}, OKX</> : <B2 kind="main" h={36} onClick={() => setOpen(true)}>Pick a market</B2>}
@@ -119,15 +116,30 @@ function Working({ j, onStop }: { j: Job<Done, Prog> | null; onStop: () => void 
   );
 }
 
-function Choose({ b, onStart, onSet }: { b: Brought; onStart: (a: Record<string, unknown>) => void; onSet: (a: Record<string, unknown>) => void }) {
-  const [plan, setPlan] = useState<Plan | null>(null), [err, setErr] = useState<string | null>(null), [n, setN] = useState<number | null>(null), [again, setAgain] = useState(0);
+/** Every entry has the same distance from its bar's price. Only the person knows whether their test added it. */
+function Slipped({ a, venue, onSay }: { a: Ask; venue: string; onSay: (yes: boolean) => void }) {
+  const far = a.share !== null ? `${+(a.share * 100).toFixed(3)}%` : a.steps === 1 ? 'one price step' : `${a.steps} price steps`;
+  return (
+    <Card style={{ borderRadius: 12, padding: '20px 24px', flex: 'none' }}>
+      <div style={{ fontSize: 24, fontWeight: 650, letterSpacing: '-.025em' }}>Did your test add slippage?</div>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginTop: 12 }}>
+        <span style={{ fontSize: 14, color: 'var(--mid)', lineHeight: 1.45 }}>Every entry is {far} worse than its bar's {a.at_close ? 'close' : 'open'} on {venue}.<br />If it did not, the orders filled inside their bars.</span><Grow />
+        <B2 h={46} style={{ borderRadius: 10 }} onClick={() => onSay(false)}>No</B2>
+        <B2 kind="main" h={46} style={{ borderRadius: 10 }} onClick={() => onSay(true)}>Yes, it did</B2>
+      </div>
+    </Card>
+  );
+}
+
+function Choose({ b, onStart, onSet, onView }: { b: Brought; onView: (b: Brought) => void; onStart: (a: Record<string, unknown>) => void; onSet: (a: Record<string, unknown>) => void }) {
+  const [plan, setPlan] = useState<Plan | null>(null), [err, setErr] = useState<string | null>(null), [n, setN] = useState<number | null>(null), [again, setAgain] = useState(0), [days, setDays] = useState(false);
   useEffect(() => {
     let live = true;
-    setPlan(null); setErr(null);
+    setPlan(null); setErr(null); setDays(false);
     if (!b.okx) return;
-    rpc<{ job: string }>('bring.plan', { id: b.id }).then((r) => follow<Plan>(r.job)).then((j) => {
+    rpc<{ job: string }>('bring.plan', { id: b.id }).then((r) => follow<Plan, { phase: 'source' | 'days' }>(r.job, (j) => { if (live) setDays(j.progress?.phase === 'days'); })).then((j) => {
       if (!live) return;
-      if (j.state === 'done' && j.result) { const p = j.result; setPlan(p); setN((was) => (p.choices.find((c) => c.days === was && c.left) ?? p.choices.find((c) => c.left) ?? p.choices[0])?.days ?? null); } else setErr(j.error?.message ?? 'OKX did not answer.');
+      if (j.state === 'done' && j.result) { const p = j.result; onView(p.view); if (p.view.zone !== b.zone) return; setPlan(p); setN((was) => (p.choices.find((c) => c.days === was && c.left) ?? p.choices.find((c) => c.left) ?? p.choices[0])?.days ?? null); } else setErr(j.error?.message ?? 'OKX did not answer.');
     }).catch((e) => { if (live) setErr((e as RpcError).message); });
     return () => { live = false; };
   }, [b.id, b.okx, b.market, b.zone, again]);
@@ -138,8 +150,10 @@ function Choose({ b, onStart, onSet }: { b: Brought; onStart: (a: Record<string,
     <>
       <Facts b={b} onSet={onSet} />
       {wrong ? <Warn>{coin} was not at these prices on OKX: {count(plan.odd)} of {trades(plan.known)}. Pick another market, or the clock these times were written in.</Warn> : null}
-      {!b.okx ? null : err ? <Card style={{ borderRadius: 12, minHeight: 240 }}><Note title="OKX could not say which days it has" tone="dn" action={<B2 onClick={() => setAgain((x) => x + 1)}>Try again</B2>}>{err}</Note></Card>
-        : !plan ? <Card style={{ borderRadius: 12, minHeight: 240 }}><Note title="Asking OKX which days it has" /></Card>
+      {!b.okx ? null : err ? <Card style={{ borderRadius: 12, minHeight: 240 }}><Note title="Your trades could not be looked up" tone="dn" action={<B2 onClick={() => setAgain((x) => x + 1)}>Try again</B2>}>{err}</Note></Card>
+        : !plan ? <Card style={{ borderRadius: 12, minHeight: 240 }}><Note title={days ? 'Asking OKX which days it has' : "Finding where your test's prices come from"}>{days ? 'A list of a year takes about 20 seconds.' : null}</Note></Card>
+        : b.shut ? <Card style={{ borderRadius: 12, minHeight: 240 }}><Note title="These trades can't be checked">{b.shut}</Note></Card>
+        : b.asks ? <Slipped a={b.asks} venue={b.source?.venue ?? ''} onSay={(slip) => onSet({ slip })} />
         : !plan.choices.length ? <Card style={{ borderRadius: 12, minHeight: 240 }}><Note title="OKX has no order book of these days">Nothing can be checked, and no figure is guessed.</Note></Card>
         : (
           <Card style={{ borderRadius: 12, padding: '20px 24px', flex: 'none' }}>
@@ -176,11 +190,20 @@ function Where({ r }: { r: Result }) {
 
 /** Why trades have no price, a sentence for each reason. */
 function unchecked(r: Result): string[] {
-  const book = r.none - r.inside - r.maybe - r.odd, one = (n: number, a: string, b: string) => `${count(n)} ${n === 1 ? a : b}`;
+  const short = r.untouched + r.unfilled + r.part, book = r.none - r.inside - r.never - r.no_bar - r.closed - r.moved - r.both - r.maybe - r.beside - r.unknown - short, one = (n: number, a: string, b: string) => `${count(n)} ${n === 1 ? a : b}`;
   return [
     r.inside ? `${one(r.inside, 'opened inside its bar', 'opened inside their bars')}, by a stop or limit order. The file does not say when.` : '',
-    r.maybe ? `${count(r.maybe)} more may have: ${r.maybe === 1 ? 'it' : 'they'} opened near the bar's first price, but this bot mostly does not.` : '',
-    r.odd ? `${one(r.odd, 'has', 'have')} a price OKX's candle never had.` : '',
+    r.never ? `${one(r.never, 'has', 'have')} a price its bar never had.` : '',
+    r.unknown ? `${one(r.unknown, 'gives', 'give')} a reason Truefill does not know: ${r.words.slice(0, 3).map((w) => `“${w[0]}”`).join(', ')}${r.words.length > 3 ? ` and ${r.words.length - 3} more` : ''}. Write Stop, Take or Exit there and bring the file again.` : '',
+    r.closed ? `${one(r.closed, 'closed inside its bar', 'closed inside their bars')}. The file does not say when.` : '',
+    r.both ? `${one(r.both, 'closed', 'closed')} in a bar that opened and ended at the same price. The file does not say which of the two it was.` : '',
+    r.maybe ? `${one(r.maybe, 'left at the closing price of its bar', 'left at the closing price of their bars')}. The file does not say if that was a stop, a take or a sale at the close.` : '',
+    r.beside ? `${one(r.beside, 'was', 'were')} sent at the moment of an exit that is not known. The price depends on which went first.` : '',
+    r.moved ? `${one(r.moved, 'stop was moved inside its bar', 'stops were moved inside their bars')}. The file does not say when.` : '',
+    r.no_bar ? `${one(r.no_bar, 'has', 'have')} no candle.` : '',
+    r.untouched ? `${one(r.untouched, 'stop or take was', 'stops or takes were')} never reached on OKX.` : '',
+    r.unfilled ? `${one(r.unfilled, 'take was', 'takes were')} reached and not filled.` : '',
+    r.part ? `${one(r.part, 'take was', 'takes were')} filled only in part.` : '',
     book ? `${one(book, 'has', 'have')} no order book on OKX.` : '',
     r.left ? `The ${r.left === 1 ? 'day' : 'days'} of ${count(r.left)} ${r.left === 1 ? 'was' : 'were'} not read.` : '',
   ].filter(Boolean);
@@ -190,6 +213,7 @@ function Shown({ b, r, onExact, busy }: { b: Brought; r: Result; onExact: (i: nu
   const [only, setOnly] = useState(false), [n, setN] = useState(PAGE);
   const long = b.t1 - b.t0 > 300 * DAY;
   const rows = useMemo(() => r.rows.filter((x) => !only || x.never).reverse(), [r, only]);
+  const short = r.untouched + r.unfilled + r.part;
   const out = r.left + r.none, figure = r.priced ? money(r.net, 0, false) : r.left ? 'Nothing yet' : 'No price';
   const line = (x: Row) => (
     <div key={x.i} style={{ display: 'grid', gridTemplateColumns: COLS, alignItems: 'center', minHeight: 44, flex: 'none', padding: '0 20px', borderTop: '1px solid var(--ln)', fontSize: 14 }}>
@@ -209,12 +233,13 @@ function Shown({ b, r, onExact, busy }: { b: Brought; r: Result; onExact: (i: nu
           <div style={{ fontWeight: 600, fontSize: 16 }}>What a real fill leaves</div>
           <div style={{ fontSize: figure.length > 8 ? 60 : figure.length > 6 ? 72 : 88, fontWeight: 650, letterSpacing: '-.045em', lineHeight: 1, margin: '14px 0 16px', whiteSpace: 'nowrap' }}>{figure}</div>
           <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, fontWeight: 600, fontSize: 14 }}><span>{r.priced ? `of ${money(r.mine, 0, false)} in your test` : ''}</span><span>{out ? `${count(r.priced)} of ${trades(r.priced + out)}` : trades(r.priced)}{r.kept === null ? '' : `, ${Math.round(r.kept * 100)}% kept`}</span></div>
+          {short ? <div style={{ fontWeight: 600, fontSize: 14, lineHeight: 1.4, marginTop: 6 }}>Not in it: {count(short)} {short === 1 ? 'order' : 'orders'} that did not fill, {money(r.short, 0)} in your test</div> : null}
         </div>
         {r.priced ? <Where r={r} /> : null}
         {out ? (
           <Card style={{ borderRadius: 12, padding: '16px 22px 18px', flex: 'none', fontSize: 14, lineHeight: 1.5 }}>
-            <div style={{ fontWeight: 650, fontSize: 16, marginBottom: 4 }}>{trades(out)} {out === 1 ? 'was' : 'were'} not checked</div>
-            <div style={{ color: 'var(--mid)' }}>{unchecked(r).map((x) => <div key={x}>{x}</div>)}<div>No figure is guessed, and they are in no sum here.</div></div>
+            <div style={{ fontWeight: 650, fontSize: 16, marginBottom: 4 }}>{trades(out)} {out === 1 ? 'has' : 'have'} no price</div>
+            <div style={{ color: 'var(--mid)' }}>{unchecked(r).map((x) => <div key={x}>{x}</div>)}<div>No figure is guessed, and {out === 1 ? 'it is' : 'they are'} in no sum here.</div></div>
             {r.left ? <B2 h={42} style={{ borderRadius: 10, marginTop: 12 }} disabled={busy} onClick={() => go(`bring/${b.id}?more=1`)}>Get more days</B2> : null}
           </Card>
         ) : null}
@@ -227,13 +252,13 @@ function Shown({ b, r, onExact, busy }: { b: Brought; r: Result; onExact: (i: nu
         </div>
         {r.never ? (
           <div style={{ flex: 'none', padding: '16px 20px', borderTop: '1px solid var(--ln)', display: 'flex', alignItems: 'center', gap: 18, fontSize: 14, lineHeight: 1.5 }}>
-            <span style={{ flex: 1 }}><b style={{ fontSize: 16, fontWeight: 650 }}>{r.never === 1 ? '1 trade looks' : `${count(r.never)} trades look`} too good</b><br /><span style={{ color: 'var(--mid)' }}>They opened or closed at a price their candle never had on OKX, so they are not priced. Your test may be reading ahead.</span></span>
+            <span style={{ flex: 1 }}><b style={{ fontSize: 16, fontWeight: 650 }}>{r.never === 1 ? '1 trade looks' : `${count(r.never)} trades look`} too good</b><br /><span style={{ color: 'var(--mid)' }}>They opened or closed at a price their candle never had, so they are not priced. Your test may be reading ahead.</span></span>
             <B2 h={42} style={{ borderRadius: 10 }} onClick={() => { setOnly(!only); setN(PAGE); }}>{only ? 'Show all' : 'Show them'}</B2>
           </div>
         ) : null}
         <div style={{ flex: 'none', padding: '12px 20px 14px', borderTop: '1px solid var(--ln)', fontSize: 13, lineHeight: 1.5, color: 'var(--mid)' }}>
-          {r.full && r.full === r.priced ? "Priced on OKX's full book." : <>Priced on OKX's book, once a second. When the price runs, one order can be 0.3% off or more: such a trade says about. The sum is closer.</>}
-          {b.measured ? '' : ` This was measured on BTC, SOL, ATOM and SUSHI, not on ${tidy(b.okx ?? '').replace(/-USDT$/, '')}.`} {`${r.delay_ms} ms from order to book.`}{b.fee === null ? ' The file has no fees, so none are taken.' : ''}
+          {r.full && r.full === r.priced ? "Priced on OKX's full book." : <>Priced on OKX's book, once a second. A trade that says about can be well off, because the price ran just then. A stop gets the worse of the two books around it; a few still come out too good, others too harsh. Over many trades this mostly evens out, so trust the total more than any one trade.</>}
+          {r.by_price ? ' Your file gives no reasons, so stops, takes and sales at the close were told by their price. A few can be the wrong one.' : ''} {`${r.delay_ms} ms from order to book.`}{b.fee === null ? ' The file has no fees, so none are taken.' : ''}
         </div>
       </Card>
     </div>
@@ -265,7 +290,7 @@ export const Bring: Screen = ({ params, query }) => {
   const many = b.markets.length > 1 && !running;
   return (
     <main className="scroll" style={{ flex: 1, padding: '24px max(24px, calc(50vw - 660px))', display: 'flex', flexDirection: 'column', gap: 14 }}>
-      <Head more={!!shown && !running} right={shown && b.okx && b.result ? <>{tidy(b.okx).replace(/-USDT$/, '')} on OKX{b.result.from !== null && b.result.to !== null ? `, ${stretch(b.result.from, b.result.to)}` : ''}</> : [b.from, b.name].filter(Boolean).join(', ')} />
+      <Head id={b.id} more={!!shown && !running} right={shown && b.okx && b.result ? <>{tidy(b.okx).replace(/-USDT$/, '')} on OKX{b.result.from !== null && b.result.to !== null ? `, ${stretch(b.result.from, b.result.to)}` : ''}</> : [b.from, b.name].filter(Boolean).join(', ')} />
       {many ? (
         <label style={{ flex: 'none', fontSize: 14, color: 'var(--mid)' }}>This file holds {count(b.markets.length)} markets. One at a time: <select value={b.market} aria-label="The market of the file" onChange={(e) => set({ market: +e.target.value })} style={{ height: 32, borderRadius: 8, border: '1px solid var(--ln)', background: 'var(--rai)', color: 'var(--ink)', padding: '0 8px', fontWeight: 600 }}>{b.markets.map((m, i) => <option key={i} value={i}>{m.symbol ?? 'No name'}, {trades(m.trades)}</option>)}</select>{b.result ? ' Another one drops what was checked here.' : ''}</label>
       ) : null}
@@ -273,7 +298,7 @@ export const Bring: Screen = ({ params, query }) => {
       {exact ? <Working j={job} onStop={() => void rpc('job.cancel', { id: b.job })} /> : null}
       {shown && b.result ? <Shown b={b} r={b.result} busy={running} onExact={(i) => void start({ exact: [i] })} />
         : running ? <><Facts b={b} onSet={() => setErr('These trades are being checked. Stop that first.')} /><Working j={job} onStop={() => void rpc('job.cancel', { id: b.job })} /></>
-        : <Choose b={b} onStart={(a) => void start(a)} onSet={set} />}
+        : <Choose b={b} onStart={(a) => void start(a)} onSet={set} onView={setB} />}
     </main>
   );
 };

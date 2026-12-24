@@ -47,6 +47,8 @@ def differs(a, b):
             return f"trade {k}: " + ", ".join(f"{q} {x[q]} / {y[q]}" for q in bad)
     if a["n"] != b["n"] or not near(a["net"], b["net"]):
         return f'{a["n"]} trades, {a["net"]} / {b["n"]}, {b["net"]}'
+    if a["orders"] != b["orders"] or a["orders"]["asked"] != a["n"] + a["orders"]["held"] + a["orders"]["unpaid"]:
+        return f'{a["n"]} trades, orders {a["orders"]} / {b["orders"]}'
     if abs(a["dd"] - b["dd"]) > 1e-9 or abs(a["sharpe"] - b["sharpe"]) > 1e-6 * max(1.0, abs(b["sharpe"])):
         return f'worst drop {a["dd"]} / {b["dd"]}, Sharpe {a["sharpe"]} / {b["sharpe"]}'
     return next((f"account at bar {k}: {x} / {y}" for k, (x, y) in enumerate(zip(a["eq"], b["eq"])) if not near(x, y)), None)

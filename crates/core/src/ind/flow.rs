@@ -188,6 +188,7 @@ pub fn register(r: &mut Registry) {
     r.add("flow", "cvd", "Cumulative delta", "cvd", vec![], |d, _| {
         let y = sub(&d.ext("buy"), &d.ext("sell"));
         let s = beg(&y);
-        vec![ln(m1(&cum(&y), |x, i| if i < s { f64::NAN } else { x }))]
+        // a bar whose takers are not known has no total either
+        vec![ln(m1(&cum(&y), |x, i| if i < s || y[i].is_nan() { f64::NAN } else { x }))]
     }, "Delta added up. Price up while it falls is weak.", Opts::new().own().vt_all(vs_avg).src("Binance"));
 }

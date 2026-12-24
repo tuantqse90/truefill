@@ -298,10 +298,12 @@ const Report: Screen = ({ params, query }) => {
 
   // ---- the stage: the verdict, the figure, the curve
   const st = (l: string, v: string, why?: string) => <div title={why} style={{ whiteSpace: 'nowrap' }}><div style={{ color: 'var(--low)', fontSize: 12 }}>{l}</div><div style={{ fontSize: 20, fontWeight: 650, letterSpacing: '-.02em', marginTop: 2 }}>{v}</div></div>;
+  const fill = res.checks.find((c) => c.key === 'fill'), far = fill && !fill.old ? fill.far : undefined;
   const said = (c: Test['checks'][number]) => {
     // a check an older Truefill made on a venue priced another way since: not counted, and the screen it opens runs it again (#879)
     if (c.key === 'fill' && c.old) return <A to={botPath(file, 'fill')} title={oldSaid(c.old, res.market.venue)} style={{ color: 'var(--tr)', textDecoration: 'underline' }}>Out of date</A>;
-    if (c.key === 'fill') return <A to={botPath(file, 'fill')} style={{ color: 'var(--ink)', textDecoration: 'underline' }}>{c.ok === null || c.value === null ? (c.made ? 'No profit to keep' : 'Not checked') : `Kept ${Math.round(c.value * 100)}%`}</A>;
+    if (c.key === 'fill') return <A to={botPath(file, 'fill')} title={c.limit_bps && c.left_out ? `With a price limit of ${c.limit_bps / 100}% on every order. ${c.left_out.toLocaleString('en-US')} of ${(c.trades ?? 0).toLocaleString('en-US')} trades were not made or not priced, and are in neither figure.` : undefined} style={{ color: 'var(--ink)', textDecoration: 'underline' }}>{c.few ? `${((c.trades ?? 0) - (c.left_out ?? 0)).toLocaleString('en-US')} of ${(c.trades ?? 0).toLocaleString('en-US')} trades priced` : c.ok === null || c.value === null ? (c.made ? 'No profit to keep' : 'Not checked') : `Kept ${Math.round(c.value * 100)}%${c.limit_bps ? `, ${c.limit_bps / 100}% limit` : ''}`}</A>;
+    if (c.stopped) return <span title={`Tested alone on those days, the bot stopped. ${c.stopped}`} style={{ color: 'var(--dn)' }}>Bot stopped</span>;
     if (c.value === null) return 'None kept';
     return c.key === 'unseen' ? money(c.value, 0) : c.key === 'hold' ? `Hold ${money(c.value, 0)}` : `${c.value.toLocaleString('en-US')} ${c.value === 1 ? 'trade' : 'trades'}`;
   };
@@ -329,7 +331,7 @@ const Report: Screen = ({ params, query }) => {
         </div>
         <div style={{ flex: 1, display: 'grid', gridTemplateColumns: 'repeat(3,auto)', gap: '16px clamp(14px, calc(14px + (100vw - 1240px) * .04), 22px)', justifyContent: 'center', paddingTop: 22 }}>
           {st('Return', pct(res.ret, 1))}{st('Worst drop', (r.dd * 100).toFixed(1) + '%')}{res.sharpe_was === undefined ? st('Sharpe', r.sharpe.toFixed(2)) : st(`Sharpe, was ${res.sharpe_was.toFixed(2)}`, r.sharpe.toFixed(2), 'This test was saved before 0.1.4, which counted 24 bars as a day on every timeframe. The figure is worked out again with days of 24 hours.')}
-          {st('Trades', r.n.toLocaleString('en-US'))}{st('Won', (r.win * 100).toFixed(0) + '%')}{st('Profit factor', r.pf > 999 ? 'n/a' : r.pf.toFixed(2))}
+          {st('Trades', r.n.toLocaleString('en-US'), r.orders?.held ? `The bot asked for ${r.orders.asked.toLocaleString('en-US')} orders. ${r.orders.held.toLocaleString('en-US')} did nothing: it already held that side.` : undefined)}{st('Won', (r.win * 100).toFixed(0) + '%')}{st('Profit factor', r.pf > 999 ? 'n/a' : r.pf.toFixed(2))}
         </div>
         {verdict}
       </div>
@@ -340,6 +342,9 @@ const Report: Screen = ({ params, query }) => {
         {res.larger ? <span style={{ color: 'var(--dn)', fontWeight: 600 }} title="They are filled as asked. A venue would want leverage for them: set Leverage, or ask for 100% or less.">{res.larger.n === 1 ? `1 order of ${res.larger.most}x the balance` : `${res.larger.n} orders larger than the balance, up to ${res.larger.most}x`}</span> : null}
         {res.yearly?.length ? <span style={{ color: 'var(--dn)', fontWeight: 600 }} title="It is a yearly figure, and before 0.1.4 it was right on 1h candles only. Check the numbers this bot compares it with.">{yearlyText(res.yearly, res.step, res.market)}</span> : null}
         {res.tiny ? <span style={{ color: 'var(--dn)', fontWeight: 600 }} title={'A plain number is dollars: buy(0.5) buys half a dollar. Half the balance is buy("50%").'}>{res.tiny === 1 ? '1 order of $1 or less' : `${res.tiny.toLocaleString('en-US')} orders of $1 or less`}</span> : null}
+        {r.note && (!r.n || r.orders?.room || !res.gone) ? <span style={{ color: 'var(--dn)', fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis' }} title={r.note}>{r.n && r.orders?.room ? `${r.orders.held.toLocaleString('en-US')} of ${r.orders.asked.toLocaleString('en-US')} orders did nothing: Truefill never adds to a position` : r.note}</span> : null}
+        {res.both ? <span style={{ color: 'var(--mid)' }} title="A candle does not say which came first. The test counts the stop.">{res.both.n === 1 ? '1 trade' : `${res.both.n.toLocaleString('en-US')} trades`} reached stop and take in one bar: {money(res.both.more, 0)} if the take came first</span> : null}
+        {far ? <span style={{ color: 'var(--mid)', overflow: 'hidden', textOverflow: 'ellipsis' }} title="The order book was all but empty there, or the price jumped. The True fill screen marks them.">At true fill {far.n === 1 ? '1 trade was' : `${far.n.toLocaleString('en-US')} trades were`} filled {far.share * 100}% or more away. Without {far.n === 1 ? 'it' : 'them'}: {far.kept === null ? money(far.true_net - far.candles, 0) : `kept ${Math.round(far.kept * 100)}%`}</span> : null}
         <Grow /><span ref={hov} style={{ whiteSpace: 'pre', color: 'var(--ink)' }} />
       </div>
       <div style={{ flex: 1, minHeight: 0, padding: '0 0 4px 20px' }}><Equity key={res.times[0] + ':' + res.times.length} res={res} onHover={(t) => { if (hov.current) hov.current.textContent = t; }} /></div>
@@ -395,7 +400,7 @@ const Report: Screen = ({ params, query }) => {
                   </tr>
                 ))}</tbody>
               </table>
-            ) : <div style={{ padding: '14px 12px', fontSize: 12.5, color: 'var(--mid)' }}>The bot made no trade in this range.</div>}
+            ) : <div style={{ padding: '14px 12px', fontSize: 12.5, color: 'var(--mid)' }}>{r.note || 'The bot made no trade in this range.'}</div>}
           </div>
         ) : (
           <table className="t">

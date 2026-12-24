@@ -145,6 +145,12 @@ fn run(args: &[String]) {
     let limit_ref = opt(args, "--limit-ref").unwrap_or("trade");
     assert!(limit_ref == "trade" || limit_ref == "mid", "--limit-ref is trade or mid");
 
+    // a new folder without the app's example bots: two of them have a starter's name, and the study writes its own
+    let mark = root.join("bots/.seeded");
+    if !root.join("bots").exists() {
+        std::fs::create_dir_all(root.join("bots")).expect("the folder can be made");
+        std::fs::write(mark, b"1").expect("the folder can be written to");
+    }
     let h = Host::open(Config { root, python, pythonpath: None }).expect("the folder can be made");
     let mk = json!({ "venue": venue, "symbol": symbol });
     let key = json!({ "venue": venue, "symbol": symbol, "tf": tf });

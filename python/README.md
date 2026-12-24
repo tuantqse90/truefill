@@ -40,6 +40,10 @@ keeps one for each market you tested, in `cache/` inside its data folder
 (`~/Library/Application Support/xyz.truefill.app` on macOS). The repository has one too,
 `crates/host/assets/sample_sol_lighter_1h.tfd`, where this bot makes +$5,066.73 in 118 trades.
 
+`test` ends with 0 when there is a result, 1 when the bot stopped on a mistake or made no trade (it says why), and 2 when
+a file or an option is wrong. Orders that did nothing because the bot already held that side are counted in the report
+(`orders`), and `note` says so where the balance had money for them: a grid can not be tested here.
+
 Your own candles need no `.tfd`: `s = truefill.Session.from_columns(t, o, h, l, c, v)` takes six lists of one length,
 `t` the open time of each bar in milliseconds, UTC. `truefill.test("my_bot.py", s)` then gives the report as a dict
 (`net` in dollars, `trades` the list of trades). It takes a fee of 0.028% a side; give your venue's with `fee=0.0005`.

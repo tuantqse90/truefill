@@ -437,10 +437,14 @@ class Account:
 
     def open_result(self, p): return self.side * self.q * (p - self.entry) if self.side else 0.0
 
+    def usd(self, size):
+        """What an order of this size is worth now."""
+        part = self.balance * getattr(size, "share", 1.0) if size is None or isinstance(size, Cash) else self.balance * share(size) if isinstance(size, str) else float(size)
+        return part * self.lev
+
     def open(self, i, side, size, stop, take, p):
         if self.dead or self.balance <= 0: return
-        usd = self.balance * getattr(size, "share", 1.0) if size is None or isinstance(size, Cash) else self.balance * share(size) if isinstance(size, str) else float(size)
-        usd *= self.lev
+        usd = self.usd(size)
         if 2 * usd * self.fee >= self.balance: return       # it cannot pay for getting in and out
         self.side, self.entry, self.q, self.held = side, p, usd / p, 0
         self.stop = p * (1 - side * stop) if stop else None
@@ -475,7 +479,7 @@ def run(source, market, cap=10_000.0, fee=0.00028, lev=1.0, i0=300, i1=None, par
         sys.modules.pop("truefill"); kept and sys.modules.__setitem__("truefill", kept)
     cls = ns[name] if name else next(v for v in ns.values() if isinstance(v, type) and issubclass(v, Bot) and v is not Bot)
     CUR = i0
-    bot = cls(**(params or {})); a = bot._a = Account(cap, fee, lev); eq = []
+    bot = cls(**(params or {})); a = bot._a = Account(cap, fee, lev); eq = []; count = dict(asked=0, held=0, room=0, unpaid=0)
     if hasattr(cls, "signal"):
         CUR = i0 - 1; bot._side = bot.signal()   # a signal that was there before the first bar is not a turn
     for i in range(i0, i1):
@@ -487,9 +491,15 @@ def run(source, market, cap=10_000.0, fee=0.00028, lev=1.0, i0=300, i1=None, par
         for side, size, stop, take in bot.orders:
             if side == 0:
                 if a.side: a.shut(i, o, size or "Signal")
-            elif side != a.side:
-                if a.side: a.shut(i, o, "Turn")
-                a.open(i, side, size, stop, take, o)
+                continue
+            count["asked"] += 1
+            if side == a.side:       # held already: nothing happens. Was there money for more, to within 1%?
+                count["held"] += 1
+                count["room"] += a.usd(size) + a.q * a.entry <= 1.01 * a.balance * lev
+                continue
+            if a.side: a.shut(i, o, "Turn")
+            a.open(i, side, size, stop, take, o)
+            count["unpaid"] += not a.side
         if a.side:
             a.held += 1; s = a.side; worst, best = (M.l[i], M.h[i]) if s == 1 else (M.h[i], M.l[i])
             gone = a.ruin(); safe = a.stop is not None and s * min(s * a.stop, s * o) * s > s * gone
@@ -502,7 +512,7 @@ def run(source, market, cap=10_000.0, fee=0.00028, lev=1.0, i0=300, i1=None, par
                 if s * M.c[i] <= s * a.ruin(): a.shut(i, a.ruin(), "Liquidated")     # funding took the last of it
         eq.append(a.balance + a.open_result(M.c[i]))
     if a.side: a.shut(i1 - 1, M.c[i1 - 1], "End"); eq[-1] = a.balance
-    return {"trades": a.trades, "eq": eq, "net": a.balance - cap, "n": len(a.trades), **figures(eq, cap, M.t[i0:i1])}
+    return {"trades": a.trades, "eq": eq, "net": a.balance - cap, "n": len(a.trades), "orders": count, **figures(eq, cap, M.t[i0:i1])}
 
 
 def figures(eq, cap, times):

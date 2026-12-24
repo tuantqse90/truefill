@@ -8,6 +8,7 @@ import inspect
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 
@@ -234,7 +235,7 @@ with tempfile.TemporaryDirectory() as d:
         except Exception as e:  # noqa: BLE001
             check(f"guide bot {k} runs", False, f"{type(e).__name__}: {e}")
     p = os.path.join(d, "snips.py")
-    open(p, "w").write("import truefill\nfrom truefill import *\n\nclass Snips(Bot):\n    def on_bar(self, bar):\n        if bar.index % 500 == 0:\n"
+    open(p, "w").write("import truefill\nfrom truefill import *\n\nclass Snips(Bot):\n    part = Param(\"50%\")\n    def on_bar(self, bar):\n        if bar.index % 500 == 0:\n"
                        + "".join("            " + ln + "\n" for code in snips for ln in code.splitlines() if ln.strip()))
     try:
         r = tf.test(p, s)
@@ -243,7 +244,178 @@ with tempfile.TemporaryDirectory() as d:
         check("every snippet of the guide runs inside a bot", False, f"{type(e).__name__}: {e}")
     p = os.path.join(d, "twice.py")
     open(p, "w").write("from truefill import Bot\n\nclass Twice(Bot):\n    def on_bar(self, bar):\n        self.buy()\n")
-    check("buy while long does nothing", tf.test(p, s)["n"] == 1)
+    r = tf.test(p, s)
+    check("buy while long does nothing", r["n"] == 1)
+    # a figure of another venue the market has none of: the bot stops at its first bar and the call is named (#904)
+    from truefill import _run
+    crowd = os.path.join(d, "crowd.py")
+    open(crowd, "w").write("from truefill import Bot, open_interest\n\nclass Crowd(Bot):\n    def on_bar(self, bar):\n        if open_interest().last > 1e7: self.buy()\n        else: self.close()\n")
+    bare, ours = sol(figures=False), [x["py"] for x in tf.INDICATORS if x["source"]]
+    check("eleven indicators read figures of other venues", len(ours) == 11 and {x["source"] for x in tf.INDICATORS} == {None, "Binance", "Hyperliquid"}, str(ours))
+    ok, said = raises(lambda: tf.test(crowd, bare), ValueError, "open_interest() has no figures on this market.")
+    check("a bot on a market without the figures it reads stops and says which call", ok, said)
+    bare.seek(bare.bars)
+    kept = tf._use(bare)
+    quiet = [x["py"] for x in tf.INDICATORS if not raises(getattr(tf, x["py"]), ValueError, f'{x["py"]}() has no figures on this market.')[0]]
+    tf._use(kept)
+    check("only those eleven do", len(quiet) == len(tf.INDICATORS) - 11 and not set(quiet) & set(ours), f"{len(quiet)} work")
+    c = tf.test(crowd, s)
+    check("with the figures there it runs, and says nothing of them", c["n"] > 50 and c["note"] is None, f'{c["n"]} trades, {c["note"]}')
+    ok, said = raises(lambda: tf.test(crowd, s, live=True), ValueError, "so a paper bot can not use it")
+    check("a paper bot is refused them", ok and not raises(lambda: tf.test(crowd, s), ValueError, "")[0], said)
+    check("which a file reads is said before it runs", [b["figures"] for f in (crowd, os.path.join(d, "twice.py")) for b in _run.describe(f)["bots"]] == [["open_interest"], []])
+    # the venue keeps 30 days of it: the test runs, does nothing before them, and the report has the day
+    own = lambda k: s.column(k).tolist()
+    n30 = s.bars - 720
+    late = tf.Session.from_columns(*[own(k) for k in ("time", "open", "high", "low", "close", "volume")], {"oi": [float("nan")] * n30 + s.column("oi").tolist()[n30:]})
+    c, day = tf.test(crowd, late), _run._day(late.column("time").tolist()[n30])
+    check("a test the figures cover in part says from which day", c["n"] > 5 and min(t["t_in"] for t in c["trades"]) >= late.column("time").tolist()[n30]
+          and c["note"] == f"open_interest() had no figures before {day}.", str(c["note"]))
+    check("and a bot after it that reads none hears nothing of them", tf.test(p, late)["note"] is None)
+    # orders that did nothing are counted; the sentence comes only where the balance had money for one of them (#932)
+    asked = s.bars - 300
+    check("a bot that says 'be long' on every bar is counted and gets no warning", r["orders"] == {"asked": asked, "held": asked - 1, "room": 0, "unpaid": 0} and r["note"] is None, str((r["orders"], r["note"])))
+    GRID = """from truefill import Bot
+
+class Grid(Bot):
+    last = asked = None
+    def on_bar(self, bar):
+        if self.last is None: self.last, Grid.asked = bar.close, 0
+        if abs(bar.close / self.last - 1) >= 0.01:
+            (self.buy if bar.close < self.last else self.sell)(self.cash * 0.1)
+            self.last = bar.close
+            Grid.asked += 1
+"""
+    open(p, "w").write(GRID)
+    r = tf.test(p, s)
+    o = r["orders"]
+    check("a grid is told that Truefill never adds to a position", o["asked"] == sys.modules["truefill_user_twice"].Grid.asked and o["held"] == o["room"] == o["asked"] - r["n"] > 100 and o["unpaid"] == 0
+          and r["note"] == f"{o['held']:,} of {o['asked']:,} orders did nothing: the bot already held that side. Truefill holds one position and never adds to it, so a grid or buying more on the way down can not be tested here.",
+          str((o, r["note"])))
+
+    def refused(code):
+        open(p, "w").write("from truefill import Bot\n\n" + code)
+        try:
+            tf.test(p, s)
+        except LookupError as e:
+            return str(e)
+        return None
+    no = "Grid has no on_bar and no signal, so it would never trade."
+    for code, says in [("class Grid(Bot):\n    def on_bars(self, bar):\n        self.buy()\n", f"{no} It has on_bars: did you mean on_bar?"),
+                       ("class Grid(Bot):\n    def signals(self):\n        return 1\n", f"{no} It has signals: did you mean signal?"),
+                       ("class Grid(Bot):\n    def next(self):\n        self.buy()\n", f"{no} It has next: here it is called on_bar."),
+                       ("class Grid(Bot):\n    pass\n\nclass Fast(Bot):\n    def on_bar(self, bar):\n        self.buy()\n", f"{no} This file also has Fast."),
+                       ("class Grid(Bot):\n    def helper(self):\n        pass\n\nclass Fast(Grid):\n    def on_bar(self, bar):\n        self.buy()\n", None),
+                       ("class Grid:\n    def on_bar(self, bar):\n        pass\n", "Grid does not extend Bot. Write class Grid(Bot):"),
+                       ("class Grid(Bot):\n    pass\n", f"{no} Write on_bar(self, bar): it is called once for every bar."),
+                       ("class Base(Bot):\n    def on_bar(self, bar):\n        self.buy()\n\nclass Fast(Base):\n    pass\n", None)]:
+        got = refused(code)
+        check(f"without on_bar: {says or 'one it inherits is enough'}", got == says, str(got))
+
+    from truefill import _run
+    # a line of the class that is never read, an account that is gone, an answer that is no direction (an outside developer, 22 Dec)
+    def bot(code):
+        open(p, "w").write("from truefill import Bot, Param, ema, price\n\nclass X(Bot):\n" + code)
+        return tf.test(p, s)
+    never = "The stop on the class was never used: in on_bar it goes with the order, self.buy(stop=self.stop)."
+    cross = "    def on_bar(self, bar):\n        if bar.index %% 40 == 0: self.buy(1000%s)\n        if bar.index %% 40 == 20: self.close()\n"
+    for name, code, says in [("a stop on the class that no order carries", '    stop = "2%"\n' + cross % "", never),
+                             ("a stop and a take that no order carries", '    stop, take = "2%", 0.04\n' + cross % "", "The stop and take on the class were never used: in on_bar they go with the order, self.buy(stop=self.stop, take=self.take)."),
+                             ("the same stop given with the order", '    stop = "2%"\n' + cross % ", stop=self.stop", None),
+                             ("a stop the bot looks after itself", '    stop = Param("2%")\n' + cross % "" + "        if self.position and bar.close < self.entry * (1 - self.stop): self.close()\n", None),
+                             ("no stop at all", cross % "", None),
+                             ("signal beside on_bar", cross % "" + "    def signal(self): return 1\n", "signal was never asked: this bot has an on_bar, and that decides."),
+                             ("signal that on_bar asks", "    def on_bar(self, bar):\n        if self.signal() and not self.position: self.buy(1000)\n    def signal(self): return 1\n", None),
+                             ("a stop on the class of a bot made of rules", '    stop = "2%"\n    def signal(self): return 1 if price("close").last > ema(50).last else -1\n', None),
+                             ("a line of the class with a letter missing", "    exit_when_rule_stop = True\n" + cross % "", "The line exit_when_rule_stop was never read: did you mean exit_when_rules_stop?"),
+                             ("the same line, read by the bot itself", "    stops = 0.02\n" + cross % ", stop=self.stops", None),
+                             ("on_bar that answers as signal does", "    def on_bar(self, bar):\n        return 1\n", "X has no self.buy() or self.sell(), so it asked for no order. Answering 1, -1 or 0 is for signal, not on_bar."),
+                             ("a signal that never turns", "    def signal(self): return 1\n", "signal said 1 on every bar. A bot made of rules enters on the bar its signal turns to a side, and this one never turned.")]:
+        got = bot(code)["note"]
+        check(f"{name}: {says or 'no word'}", got == says, str(got))
+    bot("    def on_bar(self, bar):\n        if not self.position: self.buy()\n")
+    got = tf.test(p, s, lev=50)
+    check("an account that is gone is dated", got["trades"][-1]["why"] == "Liquidated" and got["note"].startswith("The account was gone on 20") and "a loss reached the whole balance." in got["note"], str(got["note"]))
+    for code, says, line in [("    def signal(self):\n        return 'buy'\n", "signal returned 'buy'. Return 1 for long, -1 for short, 0 for neither.", 4),
+                             ("    def signal(self):\n        pass\n", "signal returned None. Return 1 for long, -1 for short, 0 for neither.", 4),
+                             ("    def on_bar(self, bar):\n        self.buy(limit=20)\n", "There are no limit orders: an order fills at the next open.", 5),
+                             ("    def on_bar(self, bar):\n        self.sell(trail='2%')\n", "There is no trailing stop: keep the best price on self and call self.close() in on_bar.", 5),
+                             ("    def on_bar(self, bar):\n        yield self.buy()\n", "on_bar has a yield in it, so its lines would never run. Take the yield out.", 4),
+                             ("    async def on_bar(self, bar):\n        self.buy()\n", "on_bar is async, so its lines would never run. Write def on_bar(self, bar):", 4),
+                             ("    def on_bar(self):\n        self.buy()\n", "on_bar is written def on_bar(self, bar):", 4),
+                             ("    def signal(self, bar):\n        return 1\n", "signal is written def signal(self):", 4),
+                             ("    def on_bars(self, bar):\n        pass\n", "did you mean on_bar?", 3)]:
+        try:
+            bot(code)
+            x = {}
+        except Exception as e:  # noqa: BLE001
+            x = _run.explain(e, p)
+        check(f"the error names its line and what to write: {says[:40]}", x.get("message", "").endswith(says) and x.get("line") == line, str(x))
+
+    # a Param as the size of an order: with a percent it is a share of the balance, as "50%" is; a plain number is dollars
+    size = "    part = Param(%s)\n    def on_bar(self, bar):\n        if bar.index %% 40 == 0: self.buy(%s)\n        if bar.index %% 40 == 20: self.close()\n"
+    def nets(*what): return [(round(r["net"], 6), r["n"]) for r in (bot(size % w) for w in what)]
+    half, text, cash, turned = nets(('"50%"', "self.part"), ("1", '"50%"'), ('"50%"', "self.cash * self.part"), ('"50%"', "self.part * self.cash"))
+    check('Param("50%") buys half of the balance, as "50%" and self.cash * self.part do', half == text == cash == turned and half[1] > 100, str((half, text, cash, turned)))
+    sums, dollars, plain, half_dollar = nets(('"50%"', "2000 * self.part"), ("1000", "self.part"), ("1", "1000"), ("0.5", "self.part"))
+    check("a Param in dollars is dollars, and so is a sum with a percent in it", sums == dollars == plain and plain != half, str((sums, dollars, plain)))
+    check("a plain 0.5 stays half a dollar", abs(half_dollar[0]) < 5 and half_dollar[1] == half[1], str(half_dollar))
+    set_ = tf.test(p, s, {"part": 0.5})
+    bot(size % ('"10%"', "self.part"))
+    check("a percent set from the app is a share too", (round(tf.test(p, s, {"part": 0.5})["net"], 6), set_["n"]) == half)
+    check("and the report holds it as a number", json.dumps(tf.test(p, s)["params"]) == '{"part": 0.1}')
+
+    # a bot saved again is run again: the same length in the same second was the old bot to Python, and a helper file stayed as first read
+    with tempfile.TemporaryDirectory() as d:
+        x, h = os.path.join(d, "again.py"), os.path.join(d, "steps_of_mine.py")
+        code = "from truefill import Bot\nfrom steps_of_mine import EVERY\n\nclass X(Bot):\n    def on_bar(self, bar):\n        if bar.index % EVERY == 0: self.buy(1000)\n        if bar.index % EVERY == 10: self.close()\n"
+        got = []
+        for every, more in ((50, ""), (30, ""), (30, "self.position or ")):
+            open(h, "w").write(f"EVERY = {every}\n")
+            open(x, "w").write(code.replace("1000", "2000" if more else "1000"))
+            r = tf.test(x, s)
+            got.append((r["n"], round(r["trades"][0]["q"] * r["trades"][0]["inp"], -2)))
+        check("a bot and its helper are read again after every save", got[0][0] < got[1][0] == got[2][0] and [g[1] for g in got] == [1000, 1000, 2000], str(got))
+        check("and no compiled copy is left beside them", sorted(os.listdir(d)) == ["again.py", "steps_of_mine.py"], str(os.listdir(d)))
+
+    # the command: what it was tested on, why there is no trade, and an exit code a script can read
+    def cmd(code, *more):
+        open(p, "w").write(code)
+        data = os.path.join(ROOT, "crates", "host", "assets", "sample_sol_lighter_1h.tfd")
+        x = subprocess.run([sys.executable, "-m", "truefill", "test", p, "--data", data, *more], capture_output=True, text=True, env={**os.environ, "PYTHONPATH": os.path.join(ROOT, "python")})
+        return x.returncode, x.stdout, x.stderr
+    quiet = "from truefill import Bot\n\nclass Quiet(Bot):\n    def on_bar(self, bar):\n        if bar.close < 0: self.buy()\n"
+    c, out, err = cmd(GRID)
+    check("the command says what it tested on, the figures, and the orders that did nothing", c == 0 and out.startswith("SOL 1h on Lighter: 2025-11-18 to 2026-12-11, 9,300 bars, fee 0.028% a side\nGrid  ") and "orders did nothing" in out and " trades (" in out and "leave them out with --to 7200.\n" in out and not err, out + err)
+    c, out, err = cmd(quiet)
+    check("no order: the reason and exit code 1", (c, err) == (1, "Quiet asked for no order in the 9,300 bars it was shown. A print() in on_bar shows what it saw.\n") and "$" not in out, str((c, out, err)))
+    c, out, err = cmd(quiet, "--json")
+    check("the same with --json", c == 1 and json.loads(out)["note"] == err.strip() and json.loads(out)["n"] == 0, str((c, out[:200], err)))
+    c, out, err = cmd(quiet, "--from", "9598")
+    check("few bars are named", c == 1 and "in the 2 bars it was shown. The first 9,598 of 9,600 bars only warm its indicators up." in err, err)
+    c, out, err = cmd("from truefill import Bot\n\nclass Poor(Bot):\n    def on_bar(self, bar):\n        self.buy(1_000_000)\n", "--cash", "100")
+    check("orders the balance can not pay", c == 1 and "asked for 9,300 orders and none was filled: a balance of $100.00 can not pay the fees." in err, err)
+    c, out, err = cmd(GRID + "\n\nclass Other(Grid):\n    pass\n")
+    check("two bots in a file: the one tested and the other are named", c == 0 and "Grid was tested. The file also has Other: --name Other\n" in out, out + err)
+    for more, says in [(["--fee", "0.05"], "0.05 is 5% of every order. Write the sign: 0.05% or 5%"), (["--cash", "0"], "a test needs a balance above zero"), (["--from", "99999"], "has 9,600 bars and the test starts at bar 99,999"),
+                       (["--to", "200"], "--to 200 leaves nothing to test"), (["--from", "1"], "A test starts at bar 2 or later"), (["--leverage", "0"], "leverage is above 0 and at most 100, not 0"), (["--leverage", "-2"], "not -2"),
+                       (["--from", "2026-01-01"], "2026-01-01 is not the number of a bar but a date"), (["--set", "part=10"], "Grid has no parameter called part. It has none.")]:
+        c, out, err = cmd(GRID, *more)
+        check(f"{' '.join(more)} is refused with the reason", c == 2 and says in err and not out, str((c, out, err)))
+    check("a fee given as the share it is still works", cmd(GRID, "--fee", "0.0005")[0] == 0)
+    check("with --to nothing is said of the last days", "last 100 days" not in cmd(GRID, "--to", "7200")[1])
+    HELP = GRID.replace("class Grid(Bot):", "class Base(Bot):\n    def size(self):\n        return 0.1\n\nclass Grid(Base):")
+    c, out, err = cmd(HELP)
+    check("a class that only helps the bot is not offered as a second bot", c == 0 and "Grid  -$1,130.60" in out and "--name" not in out, str((c, out, err)))
+    open(p, "w").write(HELP)
+    check("and the app does not list it", [b["name"] for b in _run.describe(p)["bots"]] == ["Grid"])
+    c, out, err = cmd(GRID.replace("    def on_bar(self, bar):\n", "    def on_bar(self, bar):\n        if bar.index % 1000 == 0: self.log(bar.close)\n"))
+    check("the command says where self.log went", c == 0 and "self.log holds 9 lines: --json prints them." in out, str((c, out, err)))
+    PART = GRID.replace("import Bot", "import Bot, Param").replace("    last = asked", '    market, timeframe = "BTC", "4h"\n    part, n = Param("10%"), Param(3)\n    last = asked').replace("0.1)", "self.part)")
+    for more, code, says in [(["--set", "part=10"], 2, "--set part=10: part is a share, and 10 is 1000%. Write the sign: part=10%"), (["--set", "trail=5"], 2, "Grid has no parameter called trail. It has part (10%), n (3)."),
+                             (["--set", "part=x"], 2, "part takes a number, for example part=10%"), (["--set", "part=10%"], 0, "Grid is written for BTC 4h and was tested on SOL 1h."), (["--set", "part=0.1", "--set", "n=5"], 0, "777 of")][:4]:
+        c, out, err = cmd(PART, *more)
+        check(f"{' '.join(more)}: {says[:60]}", c == code and says in (err if code else out), str((c, out, err)))
     open(p, "w").write("from truefill import Bot\n\nclass Both(Bot):\n    held = []\n    def on_bar(self, bar):\n        if self.position:\n            Both.held.append(self.bars_held)\n"
                        "        self.buy(1000, stop=0.002, take=0.002)\n")
     r = tf.test(p, s)

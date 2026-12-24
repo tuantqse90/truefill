@@ -643,7 +643,7 @@ fn ask(h: &Arc<Host>, b: &Job, key: &Key, i0: usize, i1: usize) -> Result<Value,
     let data = h.dataset(key)?.display().to_string();
     let file = super::super::helpers::kept(&h.path(&format!("paper/{}.py", b.id))).display().to_string();
     let limit = Duration::from_secs((30 + (i1 - i0) / 1_000).min(600) as u64);
-    h.workers.call(&json!({ "cmd": "test", "file": file, "data": data, "params": b.params, "i0": i0, "i1": i1, "cap": b.cap, "fee": b.fee, "lev": b.lev, "funding": b.funding, "name": b.name, "hands": b.hands }), limit, None, &mut |_| {})
+    h.workers.call(&json!({ "cmd": "test", "file": file, "data": data, "params": b.params, "i0": i0, "i1": i1, "cap": b.cap, "fee": b.fee, "lev": b.lev, "funding": b.funding, "name": b.name, "hands": b.hands, "live": true }), limit, None, &mut |_| {})
 }
 
 /// Run a bot again on the bars it has taken in, right now: what the person just did by hand shows without waiting

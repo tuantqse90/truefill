@@ -11,6 +11,7 @@ const HOW: [string, string][] = [
   ['backtesting.py', "stats._trades.to_csv('trades.csv')"],
   ['Freqtrade', 'The .json inside the zip in user_data/backtest_results'],
   ['vectorbt', "pf.trades.records_readable.to_csv('trades.csv')"],
+  ['TradingView', 'Strategy Tester, Download data, List of trades as a CSV'],
   ['Any CSV', 'entry_time, entry_price, exit_time, exit_price, size, side'],
 ];
 

@@ -166,7 +166,7 @@ const IX = (() => {
   U('kvo', 'Klinger', 'klinger', [N(34, 'Fast', 5, 100, 1, 'f'), N(55, 'Slow', 10, 200, 1, 's'), N(13, 'Signal', 2, 50, 1, 'q')], (d, p) => { const h = mk(d.n, (i) => d.h[i] + d.l[i] + d.c[i]), s = mk(d.n, (i) => i ? d.v[i] * (h[i] > h[i - 1] ? 1 : -1) : NaN), k = sub(ema(s, p.f), ema(s, p.s)); return [ar(k, 'ud'), ln(ema(k, p.q), 'y', 1.3)]; }, 'Long money flow against short money flow.', { lv: [0], mid: 0 });
   U('vosc', 'Volume oscillator', 'volume_osc', [N(5, 'Fast', 2, 50, 1, 'f'), N(10, 'Slow', 5, 100, 1, 's')], (d, p) => { const s = ema(d.v, p.s); return [ar(m2(ema(d.v, p.f), s, (x, y) => 100 * (x - y) / y), 'ud')]; }, 'Is volume picking up or drying up?', { lv: [0], vt: 0, u: '%' });
   U('delta', 'Volume delta', 'delta', [], (d) => { const y = sub(d.buy, d.sell); return [hs(y, 'ud')]; }, 'Market buys minus market sells in each bar.', { mid: 0, src: 'Binance' });
-  U('cvd', 'Cumulative delta', 'cvd', [], (d) => { const y = sub(d.buy, d.sell), s = beg(y); return [ln(m1(cum(y), (x, i) => i < s ? NaN : x))]; }, 'Delta added up. Price up while it falls is weak.', { vt: (d, e, i, z) => Math.sign(e[0].y[i] - (z.m = z.m || ema(e[0].y, 20))[i]), src: 'Binance' });
+  U('cvd', 'Cumulative delta', 'cvd', [], (d) => { const y = sub(d.buy, d.sell), s = beg(y); return [ln(m1(cum(y), (x, i) => i < s || y[i] !== y[i] ? NaN : x))]; }, 'Delta added up. Price up while it falls is weak.', { vt: (d, e, i, z) => Math.sign(e[0].y[i] - (z.m = z.m || ema(e[0].y, 20))[i]), src: 'Binance' });
 
   // ---- price levels (15)
   const Z = (id, name, py, prm, fn, w, o = {}) => A('lev', id, name, py, prm, fn, w, o), st = { st: 1 }, PR = ['g', 'From each', 'Day', ['Day', 'Week']], pivV = (d, e, i) => Math.sign(d.c[i] - e[0].y[i]);
@@ -193,7 +193,7 @@ const IX = (() => {
   F('fund', 'Funding rate', 'funding', [], (d) => [hs(d.f, 'ud')], 'Over zero, longs pay shorts every hour.', { mid: 0, u: '%', vt: 0 });
   F('fcum', 'Funding paid', 'funding_paid', [N(168, 'Hours', 24, 720, 24)], (d, p) => [ar(sum(d.f, p.n), 'ud')], 'What a long paid in the last week, in percent.', { lv: [0], vt: 0, u: '%' });
   F('fyr', 'Funding, yearly', 'funding_yearly', [N(24, 'Hours', 1, 168)], (d, p) => [ar(m1(sma(d.f, p.n), (x) => x * 8760), 'ud')], 'The same rate held for a year.', { lv: [0], vt: 0, u: '%' });
-  F('fgap', 'Funding gap', 'funding_gap', [N(8, 'Hours', 1, 72)], (d, p) => [ar(m1(sma(sub(d.f, d.f2), p.n), (x) => x * 8760), 'ud')], 'Lighter against Hyperliquid, as a yearly rate.', { lv: [0], vt: 0, u: '%', src: 'Lighter and Hyperliquid' });
+  F('fgap', 'Funding gap', 'funding_gap', [N(8, 'Hours', 1, 72)], (d, p) => [ar(m1(sma(sub(d.f, d.f2), p.n), (x) => x * 8760), 'ud')], 'Against the funding of Hyperliquid, as a yearly rate.', { lv: [0], vt: 0, u: '%', src: 'Hyperliquid' });
   F('oi', 'Open interest', 'open_interest', [], (d) => [ar(d.oi, 'v', { lo: 1 })], 'How many contracts are still open.', { vt: 0, src: 'Binance' });
   F('oic', 'Interest change', 'oi_change', [N(24, 'Hours', 1, 168)], (d, p) => [hs(roc(d.oi, p.n), 'ud')], 'Growing means new money is coming in.', { vt: 0, u: '%', src: 'Binance' });
   F('oip', 'Price and interest', 'oi_price', [N(12, 'Hours', 1, 72)], (d, p) => { const a = chg(d.c, p.n), b = chg(d.oi, p.n); return [cds(d.o, d.h, d.l, d.c, (i) => b[i] !== b[i] ? 'l' : a[i] > 0 ? (b[i] > 0 ? 'u' : 't') : b[i] > 0 ? 'd' : 'v')]; }, 'Colours each bar by who is entering and who is leaving.', { own: 0, vt: 0, val: (d, e, i) => d.c[i], src: 'Binance' });
@@ -201,7 +201,7 @@ const IX = (() => {
   F('top', 'Top traders long', 'top_long', [], (d) => [ln(d.top)], 'The same for the biggest accounts, by size.', { lv: [50], vt: 0, u: '%', src: 'Binance' });
   F('taker', 'Buyers against sellers', 'taker_ratio', [N(6, 'Hours', 1, 72)], (d, p) => [ar(m1(div(sum(d.buy, p.n), sum(d.sell, p.n)), (x) => x), 'ud', { base: 1 })], 'Over 1, market buyers are the bigger side.', { lv: [1], mid: 1, src: 'Binance' });
   F('prem', 'Premium', 'premium', [N(4, 'Hours', 1, 72)], (d, p) => [ar(sma(d.pr, p.n), 'ud')], 'Perp price against the spot index.', { lv: [0], vt: 0, u: '%', src: 'Binance' });
-  F('vgap', 'Gap between venues', 'venue_gap', [], (d) => [hs(m2(d.c, d.c2, (x, y) => (x / y - 1) * 1e4), 'ud')], 'Lighter against Hyperliquid, in hundredths of a percent.', { vt: 0, u: ' bps', src: 'Lighter and Hyperliquid' });
+  F('vgap', 'Gap between venues', 'venue_gap', [], (d) => [hs(m2(d.c, d.c2, (x, y) => (x / y - 1) * 1e4), 'ud')], 'Against the price on Hyperliquid, in hundredths of a percent.', { vt: 0, u: ' bps', src: 'Hyperliquid' });
 
   // ---- MetaTrader 5 set: 38 entries in its own order; the moving average there is one entry with a method
   A('', 'ma', 'Moving average', 'ma', [N(14), ['g', 'Method', 'Simple', ['Simple', 'Exponential', 'Smoothed', 'Weighted']]], (d, p) => [ln(avg[p.g](d.c, p.n))], 'One average, four ways to count it.');

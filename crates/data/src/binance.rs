@@ -25,13 +25,13 @@ use crate::{ceil_to, floor_to, hyperliquid::filed_under, step_ms, Bar, Error, Ma
 
 const BASE: &str = "https://fapi.binance.com";
 /// Candles in one answer.
-const PAGE: usize = 1_500;
+pub(crate) const PAGE: usize = 1_500;
 /// Settlements in one answer.
 const FUNDING_PAGE: usize = 1_000;
 /// Points in one answer of the figures under `/futures/data`.
-const EXTRA_PAGE: i64 = 500;
+pub(crate) const STAT_PAGE: usize = 500;
 /// How far back the figures under `/futures/data` go.
-const EXTRA_REACH: i64 = 30 * DAY;
+pub(crate) const STAT_REACH: i64 = 30 * DAY;
 const TAKER_FEE: f64 = 0.0005;
 /// The gap after a call to an endpoint with its own, tighter limit (funding: 500 calls in 5 minutes).
 const SLOW_GAP_MS: u64 = 1_200;
@@ -59,74 +59,50 @@ impl Binance {
         json_of(&body)
     }
 
-    /// Extra series of one market over `[from, to]`, each as `(key, points)` with points `(time ms, value)`:
-    ///
-    /// * `oi`: open interest in USD (`openInterestHist`, `sumOpenInterestValue`), the figure AT the time;
-    /// * `ls`: accounts that are long, in percent (`globalLongShortAccountRatio`, `longAccount` x 100);
-    /// * `top`: top traders' positions that are long, in percent (`topLongShortPositionRatio`, `longAccount` x 100);
-    /// * `buy`, `sell`: taker volume in coins over the period that STARTS at the time (`takerlongshortRatio`);
-    /// * `pr`: premium of the mark over the index at the close of the period, in percent (`premiumIndexKlines`).
-    ///
-    /// `period` is one of `5m 15m 30m 1h 2h 4h 6h 12h 1d`; with `1m` only `pr` comes back, the others are not
-    /// published that fine. The venue keeps about the last 30 days of the first five and answers 500 points a
-    /// call; `from` is moved up to what it keeps. Same pace and same ban rules as every other call.
-    #[allow(clippy::type_complexity)]
-    pub fn extras(&self, symbol: &str, period: &str, from: i64, to: i64) -> Result<Vec<(String, Vec<(i64, f64)>)>, Error> {
-        let step = period_ms(period).ok_or_else(|| Error::Unknown(format!("Binance has no figures every {period}.")))?;
-        let now = now_ms();
-        let to = to.min(now);
-        let mut out: Vec<(String, Vec<(i64, f64)>)> = Vec::new();
-        let sym = query(symbol);
-
-        // Windows of at most 500 periods, oldest first: whatever end of a longer stretch the venue would cut, a
-        // window this size comes back whole.
-        let windows = |from: i64| -> Vec<(i64, i64)> {
-            let (mut a, b, mut w) = (ceil_to(from, step), floor_to(to, step), Vec::new());
-            while a <= b {
-                let last = (a + (EXTRA_PAGE - 1) * step).min(b);
-                w.push((a, last));
-                a = last + step;
-            }
-            w
+    /// One page of one figure: the bars that open in `[from, to]`, at most [`STAT_PAGE`] of them.
+    /// Under `/futures/data` the venue keeps about 30 days ([`STAT_REACH`]) and counts the calls by themselves.
+    pub(crate) fn stat(&self, what: Stat, symbol: &str, tf: &str, from: i64, to: i64) -> Result<Vec<(i64, f64)>, Error> {
+        let (path, field, scale) = match what {
+            Stat::Interest => ("/futures/data/openInterestHist", "sumOpenInterest", 1.0),
+            Stat::Accounts => ("/futures/data/globalLongShortAccountRatio", "longAccount", 100.0),
+            Stat::Top => ("/futures/data/topLongShortPositionRatio", "longAccount", 100.0),
         };
-
-        if period != "1m" {
-            let kept_from = from.max(now - EXTRA_REACH + step);
-            // The call, and the series read out of its answer as (key, field, scale).
-            type Field = (&'static str, &'static str, f64);
-            let stats: [(&str, &[Field]); 4] = [
-                ("openInterestHist", &[("oi", "sumOpenInterestValue", 1.0)]),
-                ("globalLongShortAccountRatio", &[("ls", "longAccount", 100.0)]),
-                ("topLongShortPositionRatio", &[("top", "longAccount", 100.0)]),
-                ("takerlongshortRatio", &[("buy", "buyVol", 1.0), ("sell", "sellVol", 1.0)]),
-            ];
-            for (name, fields) in stats {
-                let path = format!("/futures/data/{name}");
-                let mut series: Vec<Vec<(i64, f64)>> = vec![Vec::new(); fields.len()];
-                for (a, last) in windows(kept_from) {
-                    let v = self.get(&path, &format!("symbol={sym}&period={period}&limit={EXTRA_PAGE}&startTime={a}&endTime={last}"), SLOW_GAP_MS)?;
-                    for (k, (_, field, scale)) in fields.iter().enumerate() {
-                        series[k].extend(parse_stat(&v, field, *scale)?.into_iter().filter(|p| p.0 >= from && p.0 <= to));
-                    }
-                }
-                for ((key, _, _), mut points) in fields.iter().zip(series) {
-                    points.sort_by_key(|p| p.0);
-                    points.dedup_by_key(|p| p.0);
-                    out.push((key.to_string(), points));
-                }
-            }
-        }
-
-        let mut pr: Vec<(i64, f64)> = Vec::new();
-        for (a, last) in windows(from) {
-            let v = self.get("/fapi/v1/premiumIndexKlines", &format!("symbol={sym}&interval={period}&startTime={a}&endTime={last}&limit={EXTRA_PAGE}"), 0)?;
-            pr.extend(parse_klines(&v)?.into_iter().filter(|b| b.t >= from && b.t <= to).map(|b| (b.t, b.c * 100.0)));
-        }
-        pr.sort_by_key(|p| p.0);
-        pr.dedup_by_key(|p| p.0);
-        out.push(("pr".to_string(), pr));
-        Ok(out)
+        let v = self.get(path, &format!("symbol={}&period={tf}&limit={STAT_PAGE}&startTime={from}&endTime={to}", query(symbol)), SLOW_GAP_MS)?;
+        parse_stat(&v, field, scale)
     }
+
+    /// One page of the premium of the mark over the index at the close of each bar, in percent, back to the listing.
+    pub(crate) fn premium(&self, symbol: &str, tf: &str, from: i64, to: i64) -> Result<Vec<(i64, f64)>, Error> {
+        let v = self.get("/fapi/v1/premiumIndexKlines", &format!("symbol={}&interval={tf}&startTime={from}&endTime={to}&limit={PAGE}", query(symbol)), 0)?;
+        Ok(parse_klines(&v)?.into_iter().map(|b| (b.t, b.c * 100.0)).collect())
+    }
+
+    /// One page of what takers bought and sold in each bar, read out of the candles: they carry it back to the listing,
+    /// where `takerlongshortRatio` keeps 30 days. Both count the same trades.
+    pub(crate) fn takers(&self, symbol: &str, tf: &str, from: i64, to: i64) -> Result<Vec<Taken>, Error> {
+        let v = self.get("/fapi/v1/klines", &format!("symbol={}&interval={tf}&startTime={from}&endTime={to}&limit={PAGE}", query(symbol)), 0)?;
+        parse_takers(&v)
+    }
+}
+
+/// A figure of `/futures/data`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Stat {
+    /// Open interest in contracts, AT the time. Never its value in dollars: that grows with the price when nobody opened anything.
+    Interest,
+    /// Accounts that are long, in percent.
+    Accounts,
+    /// Top traders' positions that are long, in percent.
+    Top,
+}
+
+/// One bar of Binance: its close, and the coins its takers bought and sold.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Taken {
+    pub t: i64,
+    pub close: f64,
+    pub buy: f64,
+    pub sell: f64,
 }
 
 /// Reads an answer: the body of a success; a ban for 418 (banned), 429 (too many) and 403 (the firewall's limit),
@@ -137,23 +113,6 @@ fn judge(reply: Reply, path: &str, now: i64) -> Result<Vec<u8>, Error> {
         418 | 429 | 403 => Err(BINANCE_BAN.refuse(&reply, now, state_dir().as_deref())),
         status => Err(Error::Http { status, url_path: path.to_string() }),
     }
-}
-
-/// Milliseconds of a period of the figures under `/futures/data` (and `1m`, which only the premium serves).
-fn period_ms(period: &str) -> Option<i64> {
-    Some(match period {
-        "1m" => MINUTE,
-        "5m" => 5 * MINUTE,
-        "15m" => 15 * MINUTE,
-        "30m" => 30 * MINUTE,
-        "1h" => 60 * MINUTE,
-        "2h" => 120 * MINUTE,
-        "4h" => 240 * MINUTE,
-        "6h" => 360 * MINUTE,
-        "12h" => 720 * MINUTE,
-        "1d" => DAY,
-        _ => return None,
-    })
 }
 
 /// Decimals of a step written as text: `"0.0100"` has 2, `"1"` has 0, `"0.00001000"` has 5.
@@ -216,6 +175,21 @@ fn parse_klines(v: &Value) -> Result<Vec<Bar>, Error> {
     }
     out.sort_by_key(|b| b.t);
     out.dedup_by_key(|b| b.t);
+    Ok(out)
+}
+
+/// The takers' side of the same rows: field 9 is what they bought, in coins, and the rest of the volume is what they sold.
+fn parse_takers(v: &Value) -> Result<Vec<Taken>, Error> {
+    let rows = v.as_array().ok_or_else(|| Error::Shape(format!("Binance's candles are not a list{}", said(v))))?;
+    let mut out = Vec::with_capacity(rows.len());
+    for r in rows {
+        match (int(&r[0]), num(&r[4]), num(&r[5]), num(&r[9])) {
+            (Some(t), Some(close), Some(all), Some(buy)) => out.push(Taken { t, close, buy, sell: (all - buy).max(0.0) }),
+            _ => return Err(Error::Shape("a Binance candle lacks its time, its close or what takers bought".into())),
+        }
+    }
+    out.sort_by_key(|x| x.t);
+    out.dedup_by_key(|x| x.t);
     Ok(out)
 }
 
@@ -396,7 +370,9 @@ mod tests {
         assert_eq!(b.markets().unwrap_err(), banned);
         assert_eq!(b.candles("SOLUSDT", "1h", now - 10 * DAY, now, &mut |_| true).unwrap_err(), banned);
         assert_eq!(b.funding("SOLUSDT", now - 10 * DAY, now).unwrap_err(), banned);
-        assert_eq!(b.extras("SOLUSDT", "1h", now - 10 * DAY, now).unwrap_err(), banned);
+        assert_eq!(b.stat(Stat::Interest, "SOLUSDT", "1h", now - 10 * DAY, now).unwrap_err(), banned);
+        assert_eq!(b.premium("SOLUSDT", "1h", now - 10 * DAY, now).unwrap_err(), banned);
+        assert_eq!(b.takers("SOLUSDT", "1h", now - 10 * DAY, now).unwrap_err(), banned);
         assert_eq!(crate::venue("binance").unwrap().markets().unwrap_err(), banned, "another client of the venue too");
         assert!(started.elapsed() < std::time::Duration::from_millis(250), "no call was made and nothing waited");
         // A later, shorter refusal does not shorten it.
@@ -411,6 +387,11 @@ mod tests {
         let bars = parse_klines(&v).unwrap();
         assert_eq!(bars[0], Bar { t: 1796954400000, o: 58.37, h: 58.39, l: 57.82, c: 57.91, v: 545133.46 });
         assert_eq!(bars.len(), 2);
+        // The same rows give what takers did: bought is field 9, sold is the rest of the volume.
+        let took = parse_takers(&v).unwrap();
+        assert_eq!((took.len(), took[0].t, took[0].close, took[0].buy), (2, 1796954400000, 57.91, 259419.05));
+        assert!((took[0].sell - (545133.46 - 259419.05)).abs() < 1e-9 && (took[1].buy + took[1].sell - 655256.83).abs() < 1e-9);
+        assert!(parse_takers(&json!([[1796954400000i64, "1", "1", "1", "1", "5"]])).is_err(), "a row without the takers' field is not read as zero");
         assert!(matches!(parse_klines(&json!({ "code": -1121, "msg": "Invalid symbol." })), Err(Error::Shape(s)) if s.contains("Invalid symbol.")));
         assert!(matches!(parse_klines(&json!({ "code": -1003, "msg": "Way too many requests; IP(203.0.113.7) banned until 1796988200000." })), Err(Error::Shape(s)) if !s.contains("203.0.113.7")));
 
@@ -423,11 +404,10 @@ mod tests {
         assert_eq!((filed_under(f[0].0), filed_under(f[1].0)), (1796745600000 - 60_000, 1796774400000 - 60_000));
 
         let v = json!([ { "symbol": "SOLUSDT", "sumOpenInterest": "10308863.52", "sumOpenInterestValue": "585450345.59", "timestamp": 1796979600000i64 } ]);
-        assert_eq!(parse_stat(&v, "sumOpenInterestValue", 1.0).unwrap(), [(1796979600000, 585450345.59)]);
+        assert_eq!(parse_stat(&v, "sumOpenInterest", 1.0).unwrap(), [(1796979600000, 10308863.52)]);
         let v = json!([ { "symbol": "SOLUSDT", "longAccount": "0.7476", "longShortRatio": "2.9620", "shortAccount": "0.2524", "timestamp": 1796979600000i64 } ]);
         let ls = parse_stat(&v, "longAccount", 100.0).unwrap();
         assert!((ls[0].1 - 74.76).abs() < 1e-9);
         assert!(parse_stat(&v, "buyVol", 1.0).is_err());
-        assert_eq!((period_ms("30m"), period_ms("12h"), period_ms("3m")), (Some(1_800_000), Some(43_200_000), None));
     }
 }

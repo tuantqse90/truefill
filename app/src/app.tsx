@@ -7,6 +7,7 @@ import { otherOpen, rpc, useEvents } from './rpc';
 import { setTheme, Theme } from './theme';
 import { Icon, IconName, Mark, Note } from './ui';
 import { Fault } from './ui/Fault';
+import { did, know } from './ui/report';
 import chart, { Overlays } from './screens/chart';
 import ind from './screens/ind';
 import combine from './screens/combine';
@@ -23,6 +24,7 @@ import start from './screens/start';
 import settings from './screens/settings';
 
 const ROUTES: Route[] = [...chart, ...ind, ...combine, ...bots, ...bring, ...test, ...fill, ...paper, ...quote, ...data, ...docs, ...start, ...settings, ...update];
+know(ROUTES);
 
 export type AppState = {
   version: string;
@@ -133,6 +135,8 @@ export function App() {
   const set = useCallback(async (change: Record<string, unknown>) => { const s = await rpc<AppState['settings']>('settings.set', change); setState((p) => (p ? { ...p, settings: s } : p)); setTheme(s.theme); }, []);
   const ctx = useMemo(() => (state ? { state, venues, reload, set, overlay, open } : null), [state, venues, reload, set, overlay]);
   const hit = match(ROUTES, path);
+  const pattern = hit?.route.path;
+  useEffect(() => { if (pattern !== undefined) did.screen(pattern); }, [pattern]);
   useEffect(() => { document.title = hit?.route.title ? `${hit.route.title}, Truefill` : 'Truefill'; }, [hit?.route.title]);
   if (other && !state) return (
     <div style={{ height: '100%', display: 'flex' }} data-tauri-drag-region>

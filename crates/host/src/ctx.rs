@@ -186,15 +186,16 @@ impl Host {
             if std::fs::hard_link(self.set_file(k, sum, d)?, &p).is_ok() { return Ok(Pinned(p)); }
         }
         let p = Pinned(p);
-        std::fs::write(&p.0, dataset::to_bytes(d, &json!({ "venue": k.venue, "symbol": k.symbol, "tf": k.tf })))?;
+        std::fs::write(&p.0, dataset::to_bytes(d, &crate::cmd::figures::meta(self, k, d)))?;
         Ok(p)
     }
     fn set_file(&self, k: &Key, sum: u64, d: &Data) -> Result<PathBuf, Fail> {
         let p = self.path("cache").join(format!("{}.tfd", k.file()));
-        let mark = format!("{}:{}:{}:{sum:x}", d.n, d.t.first().copied().unwrap_or(0), d.t.last().copied().unwrap_or(0));
+        let meta = crate::cmd::figures::meta(self, k, d);
+        let mark = format!("{}:{}:{}:{sum:x}:{meta}", d.n, d.t.first().copied().unwrap_or(0), d.t.last().copied().unwrap_or(0));
         let side = p.with_extension("mark");
         if p.exists() && std::fs::read_to_string(&side).ok().as_deref() == Some(mark.as_str()) { return Ok(p); }
-        write_atomic(&p, &dataset::to_bytes(d, &json!({ "venue": k.venue, "symbol": k.symbol, "tf": k.tf })))?;
+        write_atomic(&p, &dataset::to_bytes(d, &meta))?;
         std::fs::write(&side, mark)?;
         Ok(p)
     }

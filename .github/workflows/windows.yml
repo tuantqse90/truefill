@@ -3,7 +3,7 @@
 # Run it by hand only (Actions, Windows, Run workflow). Every run installs what it built on the runner and runs the
 # app's --self-check (the starter bot with the app's own Python must give the golden figure), walks the installed window
 # as a person would (scripts/windows_walk.ts: Set up, Chart, a test and its Report, Data import, Settings, Docs, a
-# screenshot of each), then keeps the installer and the screenshots as the run's artifacts. A tag puts nothing on a release: a file on a release says it works, and the Windows app has
+# screenshot of each and one of the whole desktop), uninstalls it, then keeps the installer and the screenshots as the run's artifacts. A tag puts nothing on a release: a file on a release says it works, and the Windows app has
 # not been opened on a Windows machine yet. Once it has, a run with `release` set to a tag (v0.1.3) builds that tag and
 # puts the installer on its release, or in a new DRAFT release when there is none (installed apps never read a draft).
 #
@@ -96,6 +96,21 @@ jobs:
 
       - name: Walk the installed window, a screenshot of each screen
         run: bun scripts/windows_walk.ts "${{ steps.check.outputs.exe }}" "${{ runner.temp }}/walk"
+
+      # The uninstaller answers before it is done (it goes on from a copy of itself), so the program is looked for until it is gone.
+      - name: Uninstall it
+        if: always() && steps.check.outcome == 'success'
+        run: |
+          $exe = '${{ steps.check.outputs.exe }}'
+          $un = Join-Path (Split-Path $exe) 'uninstall.exe'
+          if (-not (Test-Path $un)) { throw 'the installed app has no uninstaller' }
+          Start-Process -FilePath $un -ArgumentList '/S' -Wait
+          foreach ($i in 1..60) { if (-not (Test-Path $exe)) { break }; Start-Sleep -Seconds 1 }
+          if (Test-Path $exe) { throw 'the program is still there a minute after the uninstall' }
+          $left = Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall', 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall' -ErrorAction SilentlyContinue |
+            Where-Object { $_.PSChildName -eq 'Truefill' }
+          if ($left) { throw 'Windows still lists Truefill among the installed apps' }
+          'uninstalled: the program is gone and Windows no longer lists it'
 
       - uses: actions/upload-artifact@v7
         if: always() && steps.check.outcome == 'success'

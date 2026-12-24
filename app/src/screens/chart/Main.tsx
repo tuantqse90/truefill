@@ -13,7 +13,7 @@ import { Btn, Coin, Grow, Icon, Note, Panel, Seg, tidy } from '../../ui';
 import { Depth } from './Depth';
 import { Navigator } from './Navigator';
 import { IndicatorsPanel } from '../ind/Panel';
-import { START } from '../ind/shared';
+import { START, useFigures } from '../ind/shared';
 import { closeTab, openMarket, tabsOf } from './open';
 import { BotRun, Terminal } from './Terminal';
 
@@ -22,7 +22,7 @@ type List = { venue: string; markets: Row[]; why: string | null };
 type BarsAnswer = { n: number; total: number; step: number; t: number[]; o: number[]; h: number[]; l: number[]; c: number[]; v: number[] };
 type IndAnswer = { id: string; label: string; own: boolean; range: [number, number] | null; levels: number[]; unit: string; plots: any[]; value: (number | null)[]; error?: { message: string } };
 type Spec = { id: string; p?: Record<string, number | string>; hide?: boolean };
-type TestAnswer = { bot?: { file: string; name: string }; all?: { net: number; trades: Trade[] }; error?: { type: string; message: string; line: number | null } };
+type TestAnswer = { bot?: { file: string; name: string }; all?: { net: number; trades: Trade[]; note?: string | null }; error?: { type: string; message: string; line: number | null } };
 
 const TFS = ['1m', '5m', '15m', '1h', '4h', '1d'];
 /** When each market's candles were last asked to catch up, so a venue that does not answer is not asked in a loop. */
@@ -81,12 +81,13 @@ export default function Main({ query }: { params: Params; query: URLSearchParams
     return () => clearInterval(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bars.data, m.venue, m.symbol, m.tf]);
-  useEvents((e) => { const k = e.kind === 'data' ? e.body?.market : null; if (k && k.venue === m.venue && k.symbol === m.symbol && k.tf === m.tf && e.body.state !== 'removed') bars.reload(); });
+  useEvents((e) => { const k = e.kind === 'data' ? e.body?.market : null; if (k && k.venue === m.venue && k.symbol === m.symbol && k.tf === m.tf && e.body.state !== 'removed' && e.body.state !== 'figures') bars.reload(); });
+  useFigures(m, inds.reload);
 
   const d: Bars | null = useMemo(() => (bars.data ? { n: bars.data.n, t: bars.data.t, o: nums(bars.data.o), h: nums(bars.data.h), l: nums(bars.data.l), c: nums(bars.data.c), v: nums(bars.data.v) } : null), [bars.data]);
   const items: (Item & IndAnswer)[] = useMemo(() => (inds.data || []).filter((x) => !x.error).map((x) => ({ ...x, own: x.own, rg: x.range, lv: x.levels, e: fixPlots(x.plots) })), [inds.data]);
   const trades = useMemo(() => (test.data?.all?.trades || []), [test.data]);
-  const run: BotRun = { loading: test.loading, file: bot, name: test.data?.bot?.name || (bot ? bot.replace(/\.py$/, '') : null), trades, error: test.data?.error || (test.error ? { type: 'Error', message: test.error.message, line: null } : null), net: test.data?.all?.net ?? null };
+  const run: BotRun = { loading: test.loading, file: bot, name: test.data?.bot?.name || (bot ? bot.replace(/\.py$/, '') : null), trades, error: test.data?.error || (test.error ? { type: 'Error', message: test.error.message, line: null } : null), net: test.data?.all?.net ?? null, note: test.data?.all?.note };
   const legend = useRef<HTMLDivElement>(null);
   const row = (venue === m.venue ? list.data : mine.data)?.markets.find((r) => r.symbol === m.symbol);
   // the last stored close stands in only when the venue's list has answered, or can not: it may be hours old

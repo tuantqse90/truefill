@@ -37,7 +37,7 @@ fn orders_of_a_dollar_are_counted_and_shares_are_not() {
     let _ = std::fs::remove_dir_all(&root);
     let h = Host::open(Config { root: root.clone(), python: python(), pythonpath: None }).expect("the data folder can be made");
     std::fs::create_dir_all(root.join("bots")).unwrap();
-    let mut run = |file: &str, size: &str| {
+    let run = |file: &str, size: &str| {
         std::fs::write(root.join("bots").join(file), cross(size)).unwrap();
         let a = dispatch(&h, "test.run", json!({ "file": file }));
         assert!(a["ok"] == true, "{a}");

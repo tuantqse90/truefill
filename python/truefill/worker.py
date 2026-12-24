@@ -1,6 +1,6 @@
 """One bot's process. The app writes one JSON command per line on stdin and reads one JSON answer per line on stdout.
 
-Commands: describe {file}, test {file, data, params, i0, i1, cap, fee, name, lev, funding}, optimise {…, grid, fixed},
+Commands: describe {file}, test {file, data, params, i0, i1, cap, fee, name, lev, funding, hands, live}, optimise {…, grid, fixed},
 draw {file, data, params, name}, api (what the library offers, and the same as one Markdown page), ping, quit. While a test or an optimise run works it also writes lines with an
 `event` key (how far it is); the line with `ok` is the answer. Whatever the bot prints comes back in `printed`,
 never on the wire.
@@ -81,7 +81,7 @@ def main() -> int:
             elif cmd == "test":
                 out = _run.test(q["file"], q["data"], q.get("params"), q.get("i0", 300), q.get("i1"), q.get("cap", 10_000.0), q.get("fee", 0.00028), q.get("name"),
                                 lambda done, equity, trades, t: answer({"event": "progress", "id": rid, "done": done, "equity": equity, "trades": trades, "t": t}),
-                                q.get("lev", 1.0), q.get("funding", True), q.get("hands"))
+                                q.get("lev", 1.0), q.get("funding", True), q.get("hands"), q.get("live", False))
             elif cmd == "optimise":
                 out = {"rows": _run.optimise(q["file"], q["data"], q["grid"], q.get("i0", 300), q.get("i1"), q.get("cap", 10_000.0), q.get("fee", 0.00028), q.get("name"), q.get("fixed"),
                                              lambda pc: answer({"event": "progress", "id": rid, "done": pc}), q.get("lev", 1.0), q.get("funding", True))}

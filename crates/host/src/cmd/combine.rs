@@ -233,15 +233,18 @@ fn start() -> Value {
 #[derive(Default)]
 struct Writing(Mutex<()>);
 
+/// Whether an indicator can be a rule: what "Add a rule" offers, a filter, or another that points somewhere.
+pub(super) fn fits(x: &Ind) -> bool {
+    FILTERS.contains(&x.id) || rules::ways(x)[0].gate() || (!x.cat.is_empty() && x.cat != "book" && votes(x) && !NOT_RULES.contains(&x.id))
+}
+
 fn saved(h: &Host, a: &Value) -> Res {
     let one = h.state::<Writing>();
     let _held = one.0.lock().unwrap();
     let mut s = h.read::<Value>(FILE).filter(|v| v["rules"].as_array().map(|l| l.iter().all(|r| rule_of(r).is_ok())).unwrap_or(false)).unwrap_or_else(start);
     if let Some(id) = a["add"].as_str() {
         let x = find(id)?;
-        // only what "Add a rule" offers, a filter, or another indicator that points somewhere
-        let fits = FILTERS.contains(&x.id) || rules::ways(x)[0].gate() || (!x.cat.is_empty() && x.cat != "book" && votes(x) && !NOT_RULES.contains(&x.id));
-        if !fits { return Err(bad(format!("{} has no direction to trade on, so it can not be a rule.", x.name))); }
+        if !fits(x) { return Err(bad(format!("{} has no direction to trade on, so it can not be a rule.", x.name))); }
         let r = Rule::new(x.id, None, None, None).ok_or_else(|| missing(format!("there is no indicator {id}")))?;
         if let Some(l) = s["rules"].as_array_mut() { if l.len() >= 12 { return Err(bad("twelve rules is the most")); } l.push(spec(&r, true)); }
         h.write(FILE, &s)?;

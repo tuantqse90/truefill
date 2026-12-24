@@ -26,6 +26,9 @@ pub struct Read {
     pub rows: usize,
     pub skipped: usize,
     pub first_bad: Option<(usize, String)>,
+    /// Lines whose time another line had too (the later one was kept), and how many of them had other prices.
+    pub repeated: usize,
+    pub changed: usize,
 }
 
 /// Days since 1970 of a date (Howard Hinnant's days-from-civil).
@@ -133,7 +136,16 @@ pub fn parse(text: &str) -> Result<Read, String> {
     if bars.len() < 2 { return Err(format!("Fewer than two lines could be read as candles.{}", bad_line(&first_bad))); }
     if skipped > bars.len() { return Err(format!("{skipped} of {rows} lines could not be read.{}", bad_line(&first_bad))); }
     bars.sort_by_key(|b| b.t);
-    bars.dedup_by(|b, a| { if a.t == b.t { *a = *b; true } else { false } });
+    // two lines of one time: the later one counts, and how many there were is said. With other prices they are often two
+    // markets in one file (#899)
+    let (mut repeated, mut changed) = (0usize, 0usize);
+    bars.dedup_by(|b, a| {
+        if a.t != b.t { return false; }
+        repeated += 1;
+        if (a.o, a.h, a.l, a.c) != (b.o, b.h, b.l, b.c) { changed += 1; }
+        *a = *b;
+        true
+    });
     // the timeframe: the gap most bars have to the one before
     let mut counts: Vec<(i64, usize)> = Vec::new();
     for w in bars.windows(2) { let d = w[1].t - w[0].t; match counts.iter_mut().find(|x| x.0 == d) { Some(x) => x.1 += 1, None => counts.push((d, 1)) } }
@@ -150,7 +162,7 @@ pub fn parse(text: &str) -> Result<Read, String> {
         if first_bad.is_none() { first_bad = Some((0, format!("{} bars do not open on a {} boundary (UTC)", before - bars.len(), STEPS.iter().find(|s| s.1 == step).map(|s| s.2).unwrap_or("")))); }
     }
     if bars.len() < 2 { return Err(format!("The bars do not open on {} boundaries of UTC.", STEPS.iter().find(|s| s.1 == step).map(|s| s.2).unwrap_or(""))); }
-    later(bars, tf, rows, skipped, first_bad, crate::ctx::now_ms())
+    Ok(Read { repeated, changed, ..later(bars, tf, rows, skipped, first_bad, crate::ctx::now_ms())? })
 }
 
 /// #712 line 37: a candle that opens after `now` has not happened. Left out and said: kept, it set the time the prices
@@ -164,7 +176,7 @@ fn later(mut bars: Vec<Bar>, tf: &'static str, rows: usize, mut skipped: usize, 
         first_bad = Some((0, format!("{n} {} after now", if n == 1 { "candle opens" } else { "candles open" })));
     }
     if bars.len() < 2 { return Err("Fewer than two candles open before now: the file's times are in the future.".into()); }
-    Ok(Read { bars, tf, rows, skipped, first_bad })
+    Ok(Read { bars, tf, rows, skipped, first_bad, repeated: 0, changed: 0 })
 }
 
 fn apart(ms: i64) -> String {
@@ -182,7 +194,8 @@ fn symbol(name: &str) -> String {
 }
 
 /// `market.import {name, text}`: the candles of a CSV become (or are added to) the imported market called after the
-/// file. Answers with what was read: `{market, tf, bars, read, added, skipped, first_bad, first, last, gaps}`.
+/// file. Answers with what was read: `{market, tf, bars, read, added, skipped, first_bad, repeated, changed, first, last,
+/// gaps}`: `repeated` lines had the time of another line, `changed` of them with other prices.
 pub fn import(h: &Arc<Host>, a: &Value) -> Res {
     let text = str_of(a, "text")?;
     if text.len() > MOST_BYTES { return Err(bad("That file is larger than 160 MB. Cut it into parts and import them one after the other under the same name.")); }
@@ -193,7 +206,7 @@ pub fn import(h: &Arc<Host>, a: &Value) -> Res {
     let x = h.store.info(VENUE, &sym, r.tf).ok_or_else(|| bad("The candles could not be stored."))?;
     let key = json!({ "venue": VENUE, "symbol": sym, "tf": r.tf });
     h.emit("data", json!({ "market": key, "state": "done" }));
-    Ok(json!({ "market": key, "tf": r.tf, "bars": x.bars, "read": r.bars.len(), "added": x.bars.saturating_sub(before), "skipped": r.skipped,
+    Ok(json!({ "market": key, "tf": r.tf, "bars": x.bars, "read": r.bars.len(), "added": x.bars.saturating_sub(before), "skipped": r.skipped, "repeated": r.repeated, "changed": r.changed,
         "first_bad": r.first_bad.map(|(n, why)| json!({ "line": if n > 0 { Some(n) } else { None }, "why": why })),
         "first": x.first, "last": x.last, "gaps": x.gaps.len(), "missing": x.gaps.iter().map(|g| g.bars).sum::<usize>() }))
 }
@@ -256,6 +269,17 @@ mod tests {
         // seconds since 1970 and semicolons, newest first, one bar twice: sorted, the later line wins
         let r = parse("1772330400;3;4;2;3.5;9\n1772326800;2;3;1;2.5;8\n1772323200;1;2;0.5;1.5;7\n1772326800;2;3;1;2.6;8\n").unwrap();
         assert_eq!((r.tf, r.bars.iter().map(|b| b.c).collect::<Vec<_>>()), ("1h", vec![1.5, 2.6, 3.5]));
+        assert_eq!((r.repeated, r.changed), (1, 1));
+    }
+
+    #[test]
+    fn lines_of_one_time_are_counted() {
+        let one = "2026-03-01 00:00,1,2,1,2\n2026-03-01 01:00,1,2,1,2\n2026-03-01 02:00,1,2,1,2\n";
+        // the same lines twice (two exports put together), then another market's prices at the same times
+        for (more, want) in [("", (0, 0)), (one, (3, 0)), ("2026-03-01 00:00,7,8,7,8\n2026-03-01 01:00,1,2,1,2\n", (2, 1))] {
+            let r = parse(&format!("time,open,high,low,close\n{one}{more}")).unwrap();
+            assert_eq!((r.bars.len(), r.skipped, (r.repeated, r.changed)), (3, 0, want), "{more}");
+        }
     }
 
     #[test]

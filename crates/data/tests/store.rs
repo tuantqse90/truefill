@@ -206,9 +206,9 @@ fn extra_series_round_trip_and_both_alignment_rules() {
     // Rule "last": a bar takes the LAST point in [open, open + step), NaN when it has none.
     assert!(same(&d.x["oi"], &[nan, 4.5, 6.0, nan, 8.0, nan]), "{:?}", d.x["oi"]);
     assert!(same(&d.x["c2"], &[57.0, nan, nan, nan, nan, 58.0]), "{:?}", d.x["c2"]);
-    // Rule "sum" (f2, buy, sell): a bar takes the SUM of its points, 0 inside the stretch the series covers,
-    // NaN before its first point and after its last.
-    assert!(same(&d.x["buy"], &[nan, 13.0, 0.0, 7.0, nan, nan]), "{:?}", d.x["buy"]);
+    // Rule "sum" (buy, sell): a bar takes the SUM of its points, NaN when it has none: a missing hour is not a zero.
+    assert!(same(&d.x["buy"], &[nan, 13.0, nan, 7.0, nan, nan]), "{:?}", d.x["buy"]);
+    // f2 comes a few times a day: 0 between two payments, NaN before the first and after the last.
     assert!(same(&d.x["f2"], &[nan, nan, 0.001, 0.0, -0.002, nan]), "{:?}", d.x["f2"]);
     assert!(!d.x.contains_key("f") && !d.x.contains_key("ls"));
     assert_eq!(d.ext("ls").len(), 6);
@@ -217,6 +217,58 @@ fn extra_series_round_trip_and_both_alignment_rules() {
     let d4 = store.data("binance", "SOLUSDT", "4h").unwrap();
     assert_eq!(d4.t, [T0, T0 + 4 * H]);
     assert!(same(&d4.x["buy"], &[20.0, nan]) && same(&d4.x["f2"], &[0.001, -0.002]) && same(&d4.x["oi"], &[6.0, 8.0]) && same(&d4.x["c2"], &[57.0, 59.0]));
+    done(&store);
+}
+
+#[test]
+fn figures_belong_to_the_timeframe_they_were_asked_for() {
+    let store = Store::open(temp("figures"));
+    let nan = f64::NAN;
+    let same = |got: &[f64], want: &[f64]| got.len() == want.len() && got.iter().zip(want).all(|(a, b)| (a.is_nan() && b.is_nan()) || a == b);
+    store.merge("okx", "SOL-USDT-SWAP", "1h", &(0..4).map(|k| bar(T0 + k * H)).collect::<Vec<_>>()).unwrap();
+    store.merge_series("okx", "SOL-USDT-SWAP", "oi1h", &[(T0, 1.0), (T0 + H, 2.0), (T0 + 3 * H, 4.0)]).unwrap();
+    store.merge_series("okx", "SOL-USDT-SWAP", "buy1h", &[(T0, 10.0), (T0 + H, 20.0)]).unwrap();
+    let before = store.data("okx", "SOL-USDT-SWAP", "1h").unwrap();
+    assert!(same(&before.x["oi"], &[1.0, 2.0, nan, 4.0]) && same(&before.x["buy"], &[10.0, 20.0, nan, nan]));
+
+    // The 5 minute bars of the market and their figures arrive: the hours read what they read before.
+    store.merge("okx", "SOL-USDT-SWAP", "5m", &(0..24).map(|k| bar(T0 + k * 5 * M)).collect::<Vec<_>>()).unwrap();
+    store.merge_series("okx", "SOL-USDT-SWAP", "oi5m", &(0..24).map(|k| (T0 + k * 5 * M, 100.0 + k as f64)).collect::<Vec<_>>()).unwrap();
+    store.merge_series("okx", "SOL-USDT-SWAP", "buy5m", &(0..24).map(|k| (T0 + k * 5 * M, 0.5)).collect::<Vec<_>>()).unwrap();
+    let after = store.data("okx", "SOL-USDT-SWAP", "1h").unwrap();
+    assert!(same(&after.x["oi"], &before.x["oi"]) && same(&after.x["buy"], &before.x["buy"]));
+    // Four hours are built from the hours, fifteen minutes from the five: each with the figures of the bars it is made of.
+    let (d4, d15) = (store.data("okx", "SOL-USDT-SWAP", "4h").unwrap(), store.data("okx", "SOL-USDT-SWAP", "15m").unwrap());
+    assert!(same(&d4.x["buy"], &[30.0]) && same(&d4.x["oi"], &[4.0]));
+    assert!(d15.n == 8 && d15.x["buy"].iter().all(|x| *x == 1.5) && d15.x["oi"][0] == 102.0);
+    // By name each is there once, and `c2` ends in a number of its own.
+    store.merge_series("okx", "SOL-USDT-SWAP", "c21h", &[(T0, 57.0)]).unwrap();
+    store.merge_series("okx", "SOL-USDT-SWAP", "f2", &[(T0 + 59 * M, 0.001)]).unwrap();
+    assert_eq!(store.series_names("okx", "SOL-USDT-SWAP"), ["buy", "c2", "f2", "oi"]);
+    assert_eq!(store.info("okx", "SOL-USDT-SWAP", "5m").unwrap().series, ["buy", "c2", "f2", "oi"]);
+
+    // What an older version kept for every timeframe stands until the first figure of this one.
+    store.merge_series("okx", "SOL-USDT-SWAP", "top", &[(T0, 60.0), (T0 + H, 61.0), (T0 + 2 * H, 62.0)]).unwrap();
+    store.merge_series("okx", "SOL-USDT-SWAP", "top1h", &[(T0 + H, 71.0)]).unwrap();
+    assert!(same(&store.data("okx", "SOL-USDT-SWAP", "1h").unwrap().x["top"], &[60.0, 71.0, nan, nan]));
+
+    // A timeframe takes its figures with it.
+    store.remove("okx", "SOL-USDT-SWAP", Some("5m")).unwrap();
+    assert_eq!(store.series_keys("okx", "SOL-USDT-SWAP"), ["buy1h", "c21h", "f2", "oi1h", "top", "top1h"]);
+    assert!(same(&store.data("okx", "SOL-USDT-SWAP", "1h").unwrap().x["oi"], &before.x["oi"]));
+    done(&store);
+}
+
+#[test]
+fn payments_of_the_second_venue_leave_no_zero_in_a_hole() {
+    let store = Store::open(temp("quiet"));
+    store.merge("okx", "SOL-USDT-SWAP", "1h", &(0..40).map(|k| bar(T0 + k * H)).collect::<Vec<_>>()).unwrap();
+    // every 8 hours, then a day nobody asked for
+    let paid: Vec<(i64, f64)> = [0, 8, 16, 38].iter().map(|k| (T0 + k * H + 59 * M, 0.001)).collect();
+    store.merge_series("okx", "SOL-USDT-SWAP", "f2", &paid).unwrap();
+    let f2 = &store.data("okx", "SOL-USDT-SWAP", "1h").unwrap().x["f2"];
+    assert!(f2[0] == 0.001 && f2[1..8].iter().all(|x| *x == 0.0) && f2[16] == 0.001, "nothing is paid between two settlements");
+    assert!(f2[17..38].iter().all(|x| x.is_nan()) && f2[38] == 0.001 && f2[39].is_nan(), "{f2:?}");
     done(&store);
 }
 

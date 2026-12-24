@@ -12,6 +12,7 @@ pub mod bring;
 pub mod bring_price;
 pub mod brought;
 pub mod combine;
+pub mod figures;
 pub mod files;
 pub mod fill;
 pub mod helpers;
@@ -22,6 +23,7 @@ pub mod market;
 pub mod paper;
 pub mod publish;
 pub mod quote;
+pub mod report;
 pub mod secrets;
 pub mod tell;
 pub mod test;
@@ -52,6 +54,7 @@ pub fn route(h: &Arc<Host>, cmd: &str, a: &Value) -> Res {
         "live" => live::call(h, verb, a),
         "quote" => quote::call(h, verb, a),
         "files" => files::call(h, verb, a),
+        "report" => report::call(h, verb, a),
         "bring" if !bring_on() => Err(bad(BRING_OFF)),
         "bring" => brought::call(h, verb, a),
         "update" => update::call(h, verb, a),

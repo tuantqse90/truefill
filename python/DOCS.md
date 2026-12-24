@@ -1,4 +1,4 @@
-# Truefill bot library 0.1.5
+# Truefill bot library 0.1.6
 
 Truefill tests a trading bot on past candles of a perpetual futures market, then on paper. A bot is one Python file.
 A maker bot (section "A maker bot") quotes on a recorded order book instead, and on the live book on paper.
@@ -78,15 +78,17 @@ Until an indicator has enough bars its value is not a number, and a comparison w
 ```python
 self.buy()                                   # all of the balance
 self.buy("50%")                              # half of it
+self.buy(self.part)                          # the same, with part = Param("50%") on the class
 self.buy(2000)                               # 2,000 USD
 self.buy(self.cash, stop="2%", take="4%")    # closed 2 % against the entry, or 4 % for it
-self.sell("50%")                             # the same, short
+self.sell("50%")                             # the same, short. While long it closes ALL of the long and opens a short
 self.close()                                 # close what is open
 self.position                                # 1 long, -1 short, 0 flat
 ```
 
 - Every order is a market order at the next open. There are no limit orders. An order with no `stop` has no stop, and one with no `take` has no take profit.
 - A plain number as the size is USD: `self.buy(0.5)` buys half a dollar. A share is `"50%"` or a part of the cash, and a share kept in a `Param("50%")` reads as 0.5, so size with it as `self.buy(self.cash * self.share)`.
+- `self.sell()` is not the way out of a long, `self.close()` is: `self.sell()` closes the long and opens a short. No order sells a part of a position.
 - Several orders placed on one bar all fill at the next open, in the order they were called: `self.close("Out")` then `self.buy()` while long closes the long and opens a new one; `self.buy()` then `self.sell()` opens a long and turns it short at the same price, for two fees.
 - `stop` and `take` are distances from the entry price, as a share: `"2%"`, `"1.5%"` or 0.02. The test closes the position when price reaches one. A bar that reaches both is closed at the stop. A bar that opens beyond the stop closes it at that open, which is worse; one that opens beyond the take still closes it at the take's own price, never better.
 - An order placed at one bar is filled before `on_bar` runs for the next, so `self.position` already shows it there. Closing a position ends its stop and take.
@@ -247,7 +249,7 @@ class SmaCross(Bot):
 
 - It can not read a bar that has not closed. These indicators redraw old bars or read ahead, so a bot is refused them: `reg_channel`, `vwap_from`, `volume_profile`, `fractals`, `zigzag`, `fibonacci`, `support_resistance`.
 - These are drawings for the chart and give a bot neither a figure nor a direction: `sessions`, `fair_value_gaps`, `candle_patterns`, `round_numbers`.
-- It can not add to a position: an order on the side already held is ignored.
+- It can not add to a position: an order on the side already held is ignored, so a grid or buying more on the way down can not be tested. The report counts such orders (`orders`) and says so where there was money for them (`note`).
 - A `Param` can not take the name of something a bot does or reads: `cash`, `equity`, `position`, `entry`, `bars_held`, `bar_minutes`, `funding`, `buy`, `sell`, `close`, `log`, `signal`, `on_bar`; in a maker bot, `on_book`, `bid`, `ask`, `held`, `cash`, `pnl`, `fills`, `quotes`. The class is refused with a sentence that says so. `stop` and `take` may be Params.
 - Only Python's standard library and `truefill` are there to import.
 
@@ -267,7 +269,7 @@ Your bot is a class that extends it. Inside the class, `self` is the bot.
 
 - `on_bar(bar)`: Write this: it is called once for every bar, just after it closed. Orders placed here fill at the next open.
 - `signal()` -> int: Write this instead of `on_bar` for a bot made of rules: return 1 to be long, -1 short, 0 neither. It is handed no bar: `price("close").last` is the close of the bar that has just closed.
-- `buy(size=None, stop=None, take=None)`: Go long at the next open. `size` is USD, `"50%"` of the balance, or `self.cash` for all of it (the default). `stop` and `take` are distances from the entry: `"2%"` or 0.02. A short is closed first.
+- `buy(size=None, stop=None, take=None)`: Go long at the next open. `size` is USD, `"50%"` of the balance (or a `Param("50%")`), or `self.cash` for all of it (the default). `stop` and `take` are distances from the entry: `"2%"` or 0.02. A short is closed first.
 - `sell(size=None, stop=None, take=None)`: Go short at the next open. `size`, `stop` and `take` as for `buy`. A long is closed first.
 - `close(why=None)`: Close the position at the next open, if there is one; its stop and take end with it. `why` is the reason the report shows.
 - `position` -> int: 1 long, -1 short, 0 flat.
@@ -524,8 +526,8 @@ Each is a function. It gives a series unless lines are named; after each value c
 - `pvi(average=100)`: Positive volume. Only counts busy bars, where the crowd trades. Values: average 10 to 255. Lines: .line, .signal. Used whole it stands for `.line`. Direction: up while it is above its own average.
 - `klinger(fast=34, slow=55, signal=13)`: Klinger. Long money flow against short money flow. Values: fast 5 to 100, slow 10 to 200, signal 2 to 50. Lines: .line, .signal. Used whole it stands for `.line`. Direction: up while it is above 0. Rules without a level start `above()` from 0, `below()` from 0.
 - `volume_osc(fast=5, slow=10)`: Volume oscillator. Is volume picking up or drying up? Values: fast 2 to 50, slow 5 to 100. No direction.
-- `delta()`: Volume delta. Market buys minus market sells in each bar. Direction: up while it is above 0. Rules without a level start `above()` from 0, `below()` from 0.
-- `cvd()`: Cumulative delta. Delta added up. Price up while it falls is weak. Direction: up while it is above its own 20 bar exponential average.
+- `delta()`: Volume delta. Market buys minus market sells in each bar. Figures of Binance: a test stops where the market has none, and a paper bot can not use it. Direction: up while it is above 0. Rules without a level start `above()` from 0, `below()` from 0.
+- `cvd()`: Cumulative delta. Delta added up. Price up while it falls is weak. Figures of Binance: a test stops where the market has none, and a paper bot can not use it. Direction: up while it is above its own 20 bar exponential average.
 
 #### Levels
 
@@ -550,15 +552,15 @@ Each is a function. It gives a series unless lines are named; after each value c
 - `funding()`: Funding rate. Over zero, longs pay shorts every hour. No direction. Rules without a level start `above()` from 0, `below()` from 0.
 - `funding_paid(hours=168)`: Funding paid. What a long paid in the last week, in percent. Values: hours 24 to 720. No direction.
 - `funding_yearly(hours=24)`: Funding, yearly. The same rate held for a year. Values: hours 1 to 168. No direction. Rules without a level start `above()` from -5, `below()` from -5.
-- `funding_gap(hours=8)`: Funding gap. Lighter against Hyperliquid, as a yearly rate. Values: hours 1 to 72. No direction.
-- `open_interest()`: Open interest. How many contracts are still open. No direction.
-- `oi_change(hours=24)`: Interest change. Growing means new money is coming in. Values: hours 1 to 168. No direction.
-- `oi_price(hours=12)`: Price and interest. Colours each bar by who is entering and who is leaving. Values: hours 1 to 72. No direction.
-- `accounts_long()`: Accounts long. Percent of accounts that are long. No direction.
-- `top_long()`: Top traders long. The same for the biggest accounts, by size. No direction.
-- `taker_ratio(hours=6)`: Buyers against sellers. Over 1, market buyers are the bigger side. Values: hours 1 to 72. Direction: up while it is above 1. Rules without a level start `above()` from 1, `below()` from 1.
-- `premium(hours=4)`: Premium. Perp price against the spot index. Values: hours 1 to 72. No direction.
-- `venue_gap()`: Gap between venues. Lighter against Hyperliquid, in hundredths of a percent. No direction.
+- `funding_gap(hours=8)`: Funding gap. Against the funding of Hyperliquid, as a yearly rate. Values: hours 1 to 72. Figures of Hyperliquid: a test stops where the market has none, and a paper bot can not use it. No direction.
+- `open_interest()`: Open interest. How many contracts are still open. Figures of Binance, the last 30 days: a test stops where the market has none, and a paper bot can not use it. No direction.
+- `oi_change(hours=24)`: Interest change. Growing means new money is coming in. Values: hours 1 to 168. Figures of Binance, the last 30 days: a test stops where the market has none, and a paper bot can not use it. No direction.
+- `oi_price(hours=12)`: Price and interest. Colours each bar by who is entering and who is leaving. Values: hours 1 to 72. Figures of Binance, the last 30 days: a test stops where the market has none, and a paper bot can not use it. No direction.
+- `accounts_long()`: Accounts long. Percent of accounts that are long. Figures of Binance, the last 30 days: a test stops where the market has none, and a paper bot can not use it. No direction.
+- `top_long()`: Top traders long. The same for the biggest accounts, by size. Figures of Binance, the last 30 days: a test stops where the market has none, and a paper bot can not use it. No direction.
+- `taker_ratio(hours=6)`: Buyers against sellers. Over 1, market buyers are the bigger side. Values: hours 1 to 72. Figures of Binance: a test stops where the market has none, and a paper bot can not use it. Direction: up while it is above 1. Rules without a level start `above()` from 1, `below()` from 1.
+- `premium(hours=4)`: Premium. Perp price against the spot index. Values: hours 1 to 72. Figures of Binance: a test stops where the market has none, and a paper bot can not use it. No direction.
+- `venue_gap()`: Gap between venues. Against the price on Hyperliquid, in hundredths of a percent. Figures of Hyperliquid: a test stops where the market has none, and a paper bot can not use it. No direction.
 
 #### MT5
 

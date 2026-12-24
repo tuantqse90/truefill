@@ -83,6 +83,9 @@ fn problem(h: &Host, about: &Value, bot: Option<&Value>, key: &Key) -> Option<Va
         let line = about["error"]["line"].as_u64().map(|l| format!(" on line {l}")).unwrap_or_default();
         return Some(json!({ "code": "code", "message": format!("The code stops{line}: {}", about["error"]["message"].as_str().unwrap_or("it has an error")) }));
     }
+    if let Some(call) = bot.and_then(|b| b["figures"][0].as_str()) {
+        return Some(json!({ "code": "code", "message": format!("{call}() {}, so a paper bot can not use it.", truefill_core::ind::NOT_LIVE) }));
+    }
     if bot.is_none() {
         // a file of maker bots: they quote on the live book on paper, from Market making
         if let Some(name) = about["makers"][0]["name"].as_str() {

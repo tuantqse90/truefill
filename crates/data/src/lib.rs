@@ -14,6 +14,7 @@ mod archive;
 mod binance;
 mod error;
 mod fetch;
+pub mod figures;
 mod hyperliquid;
 mod kuru;
 mod lighter;
@@ -33,7 +34,7 @@ pub use kuru::{Fees as KuruFees, Kuru, Replay, Taker as KuruTaker};
 pub use lighter::Lighter;
 pub use net::banned_until;
 pub use okx::{BookDay, BookGot, BookProgress, Okx};
-pub use store::{Damaged, Gap, Held, Store};
+pub use store::{by_tf, Asked, Damaged, Gap, Held, NoFigures, Store};
 
 /// Every timeframe the app knows, shortest first.
 pub const TIMEFRAMES: [&str; 6] = ["1m", "5m", "15m", "1h", "4h", "1d"];

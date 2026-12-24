@@ -12,6 +12,7 @@ import { FONT, P } from '../../theme';
 import { B2, Card, Confirm, Grow, Icon, Note } from '../../ui';
 import { CodeEditor, Num } from '../../ui/CodeEditor';
 import { useLibrary } from '../../ui/library';
+import { usePasted } from '../../ui/theirs';
 import { After, IndBar, marketName, useBars, useChartList, useIndList } from './shared';
 
 /** Bars asked for: the picture shows the newest 190, the rest is there to drag back into. */
@@ -76,12 +77,18 @@ export default function Own({ query }: { params: Params; query: URLSearchParams 
     rpc<{ file: string; code: string }>('ind.own_read', { file }).then((r) => { if (!live) return; setCode(r.code); setOf(file); run(file, null); }, (e) => { if (live) setErr(e); });
     return () => { live = false; };
   }, [file, run]);
+  // code was pasted: nothing is saved or run until the person says so
+  const [said, setSaid] = useState(0);
+  const { held, ask, box: pasteBox } = usePasted('indicators/' + file, useCallback(() => (of === file ? shown.current : null), [of, file]), (before, yes) => {
+    if (!yes) setCode(before);
+    setSaid((n) => n + 1);
+  });
   // typing: save and draw again, a moment after the last key
   useEffect(() => {
-    if (!typed.current || code === null || !of || of !== file) return;
+    if (!typed.current || code === null || !of || of !== file || held.current !== null) return;
     const t = setTimeout(() => run(of, code), 150);
     return () => clearTimeout(t);
-  }, [code, of, file, run]);
+  }, [code, of, file, run, said, held]);
 
   const pick = (f: string) => { setMenu(false); go('ind/own?file=' + seg(f), true); };
   const fresh = async (example: boolean) => {
@@ -127,6 +134,7 @@ export default function Own({ query }: { params: Params; query: URLSearchParams 
   return (
     <main style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', padding: '0 8px 8px' }}>
       <IndBar on="own" list={all.data} />
+      {ask}
       {files.error ? <Note title="Your indicators could not be read" tone="dn">{files.error.message}</Note>
         : !files.data ? <div style={{ flex: 1 }} />
         : !file ? <Note title="No indicator of your own yet" action={<><B2 kind="main" onClick={() => void fresh(false)}>New indicator</B2><B2 onClick={() => void fresh(true)}>Start from the example</B2></>}>{note}</Note>
@@ -156,7 +164,7 @@ export default function Own({ query }: { params: Params; query: URLSearchParams 
                   <button type="button" role="menuitem" className="row-hover" onClick={() => { setMenu(false); setDel(true); }} style={{ display: 'flex', alignItems: 'center', gap: 8, width: '100%', height: 30, padding: '0 8px', border: 0, borderRadius: 6, background: 'transparent', color: 'var(--dn)', fontSize: 13, textAlign: 'left' }}><Icon n="trash" s={14} />Delete {file}</button>
                 </div>
               ) : null}
-              <div style={{ flex: 1, minHeight: 0, overflow: 'hidden', background: 'var(--well)' }}>
+              <div {...pasteBox} style={{ flex: 1, minHeight: 0, overflow: 'hidden', background: 'var(--well)' }}>
                 {code !== null && of === file ? <CodeEditor key={file} value={code} onChange={(t) => { typed.current = true; setNote(null); setCode(t); }} nums={nums} problem={bad ? { line: bad.line, message: bad.message } : null} label={`The code of ${file}`} library={library} onHelp={(w) => go(w ? 'docs?q=' + encodeURIComponent(w) : 'docs')} /> : null}
               </div>
               <div role="status" style={{ minHeight: 40, flex: 'none', display: 'flex', alignItems: 'center', gap: 10, padding: '0 16px', borderTop: '1px solid var(--ln)', fontSize: 13, boxSizing: 'border-box' }}>

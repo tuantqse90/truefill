@@ -116,6 +116,22 @@ pub struct Report {
     pub eq: Vec<f64>,
     /// Drop from the peak at every bar, as a negative share.
     pub dn: Vec<f64>,
+    pub orders: Orders,
+}
+
+/// What became of the orders a bot asked for (`Act::Open`). Each one that filled is a trade: `asked` = trades + `held` +
+/// `unpaid` once the run has ended.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+pub struct Orders {
+    pub asked: usize,
+    /// Did nothing: the bot already held that side.
+    pub held: usize,
+    /// Of `held`, those the balance had money for beside the position (1% of it to spare: half and half is both, after the
+    /// first fee too). Such an order may have been meant to add to the position, which this engine never does. A bot that says
+    /// "be long" with the whole balance on every bar has none.
+    pub room: usize,
+    /// Did nothing: the balance was gone, or could not pay the fees of getting in and out.
+    pub unpaid: usize,
 }
 
 pub struct Sim<'a> {
@@ -138,12 +154,13 @@ pub struct Sim<'a> {
     dd: f64,
     queue: Vec<Act>,
     last: Option<usize>,
+    orders: Orders,
 }
 
 impl<'a> Sim<'a> {
     pub fn new(m: Market<'a>, cfg: Cfg, i0: usize) -> Self {
         Sim { m, cfg, i0, cash: cfg.cap, pos: 0, ent: 0.0, qty: 0.0, stop: None, take: None, open: None, trades: Vec::new(), eq: Vec::new(), dn: Vec::new(),
-            fees: 0.0, fund: 0.0, pk: cfg.cap, dd: 0.0, queue: Vec::new(), last: None }
+            fees: 0.0, fund: 0.0, pk: cfg.cap, dd: 0.0, queue: Vec::new(), last: None, orders: Orders::default() }
     }
     /// 1 long, -1 short, 0 flat.
     pub fn position(&self) -> i8 { self.pos }
@@ -204,14 +221,21 @@ impl<'a> Sim<'a> {
             match a {
                 Act::Close { why } => { if self.pos != 0 { self.close(o, i, &why); } }
                 Act::Open { side, size, stop, take } => {
-                    if side == 0 || side == self.pos { continue; }
+                    if side == 0 { continue; }
+                    self.orders.asked += 1;
+                    if side == self.pos {
+                        self.orders.held += 1;
+                        let more = match size { Size::Usd(x) => x, Size::Share(s) => s * self.cash } * self.cfg.lev;
+                        if more + self.qty * self.ent <= self.cash * self.cfg.lev * 1.01 { self.orders.room += 1; }
+                        continue;
+                    }
                     if self.pos != 0 { self.close(o, i, "Turn"); }
                     // a balance that is gone opens nothing
-                    if !(self.cash > 0.0) { continue; }
+                    if !(self.cash > 0.0) { self.orders.unpaid += 1; continue; }
                     let notional = match size { Size::Usd(x) => x, Size::Share(s) => s * self.cash } * self.cfg.lev;
-                    if !(notional > 0.0) || !(o > 0.0) { continue; }
+                    if !(notional > 0.0) || !(o > 0.0) { self.orders.unpaid += 1; continue; }
                     // nor does one that can not pay for getting in and out ($30,000 at 5x on a balance of $45)
-                    if notional * self.cfg.fee * 2.0 >= self.cash { continue; }
+                    if notional * self.cfg.fee * 2.0 >= self.cash { self.orders.unpaid += 1; continue; }
                     self.pos = side;
                     self.ent = o;
                     self.qty = notional / o;
@@ -277,7 +301,7 @@ impl<'a> Sim<'a> {
         let i1 = self.last.map(|i| i + 1).unwrap_or(self.i0);
         if i1 > 0 { self.close_now(i1 - 1, "End"); } // the account ends at its balance, closing fee paid: start + net
         let sharpe = sharpe(&self.eq, self.m.t.get(self.i0..).unwrap_or(&[]));
-        stats(self.cash, &self.cfg, sharpe, self.trades, self.eq, self.dn, self.dd, self.fees, self.fund, self.i0, i1)
+        stats(self.cash, &self.cfg, sharpe, self.trades, self.eq, self.dn, self.dd, self.fees, self.fund, self.i0, i1, self.orders)
     }
 }
 
@@ -309,11 +333,11 @@ pub fn sharpe(eq: &[f64], t: &[i64]) -> f64 {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn stats(cash: f64, cfg: &Cfg, sharpe: f64, trades: Vec<Trade>, eq: Vec<f64>, dn: Vec<f64>, dd: f64, fees: f64, fund: f64, i0: usize, i1: usize) -> Report {
+fn stats(cash: f64, cfg: &Cfg, sharpe: f64, trades: Vec<Trade>, eq: Vec<f64>, dn: Vec<f64>, dd: f64, fees: f64, fund: f64, i0: usize, i1: usize, orders: Orders) -> Report {
     let won: f64 = trades.iter().filter(|t| t.net > 0.0).map(|t| t.net).sum();
     let lost: f64 = trades.iter().filter(|t| !(t.net > 0.0)).map(|t| t.net).sum();
     let wins = trades.iter().filter(|t| t.net > 0.0).count();
-    Report { net: cash - cfg.cap, dd, sharpe, pf: won / (-lost).max(1e-9), win: wins as f64 / trades.len().max(1) as f64, fees, fund, n: trades.len(), i0, i1, cap: cfg.cap, trades, eq, dn }
+    Report { net: cash - cfg.cap, dd, sharpe, pf: won / (-lost).max(1e-9), win: wins as f64 / trades.len().max(1) as f64, fees, fund, n: trades.len(), i0, i1, cap: cfg.cap, trades, eq, dn, orders }
 }
 
 /// Run a strategy given as a closure: `decide(i, sim)` is called before bar `i` opens and sees bars up to `i - 1`.
@@ -358,6 +382,31 @@ mod tests {
         // a size in USD is multiplied the same way
         let r = go(&[FLAT, FLAT, FLAT], 0.0, cfg, &[(1, Act::Open { side: -1, size: Size::Usd(2_000.0), stop: None, take: None })]);
         assert_eq!(r.trades[0].q, 60.0);
+    }
+
+    #[test]
+    fn every_order_is_a_trade_or_is_counted_as_one_that_did_nothing() {
+        let part = |side: i8, s: f64| Act::Open { side, size: Size::Share(s), stop: None, take: None };
+        let all = Cfg { fee: 0.001, ..Cfg::default() };
+        let b = [FLAT; 8];
+        // "be long" with all of the balance on every bar: one trade, and nothing was left for another
+        let every: Vec<(usize, Act)> = (1..8).map(|i| (i, open(1, None, None))).collect();
+        let r = go(&b, 0.0, all, &every);
+        assert_eq!((r.n, r.orders), (1, Orders { asked: 7, held: 6, room: 0, unpaid: 0 }));
+        // a tenth at each step down: the same count, and there was money for each of them
+        let steps: Vec<(usize, Act)> = (1..8).map(|i| (i, part(1, 0.1))).collect();
+        assert_eq!(go(&b, 0.0, all, &steps).orders, Orders { asked: 7, held: 6, room: 6, unpaid: 0 });
+        // half and half is both, after the fee of the first too; at 3x as at 1x
+        for lev in [1.0, 3.0] { assert_eq!(go(&b, 0.0, Cfg { lev, ..all }, &[(1, part(1, 0.5)), (2, part(1, 0.5)), (3, part(1, 0.6))]).orders, Orders { asked: 3, held: 2, room: 1, unpaid: 0 }); }
+        // closed and bought again on one bar, and a turn, are orders that filled
+        let r = go(&b, 0.0, all, &[(1, open(1, None, None)), (3, Act::Close { why: "Out".into() }), (3, open(1, None, None)), (5, open(-1, None, None))]);
+        assert_eq!((r.n, r.orders), (3, Orders { asked: 3, held: 0, room: 0, unpaid: 0 }));
+        // $30,000 on a balance that can not pay its fees
+        let r = go(&b, 0.0, Cfg { cap: 45.0, ..all }, &[(1, Act::Open { side: 1, size: Size::Usd(30_000.0), stop: None, take: None })]);
+        assert_eq!((r.n, r.orders), (0, Orders { asked: 1, held: 0, room: 0, unpaid: 1 }));
+        // and what is asked after the balance is gone
+        let r = go(&[FLAT, FLAT, (100.0, 100.0, 70.0, 75.0), FLAT, FLAT], 0.0, Cfg { fee: 0.0, lev: 5.0, ..Cfg::default() }, &[(1, open(1, None, None)), (3, open(1, None, None)), (4, open(-1, None, None))]);
+        assert_eq!((r.n, r.orders), (1, Orders { asked: 3, held: 0, room: 0, unpaid: 2 }));
     }
 
     #[test]

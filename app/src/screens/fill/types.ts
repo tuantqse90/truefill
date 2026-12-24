@@ -4,12 +4,16 @@ import { Market } from '../../bot';
 /** One file of a recording: made here as it happened (`live`), or a day read from the venue's own files (`venue`). */
 export type Part = { from: number; to: number; events: number; bytes: number; kind: 'live' | 'venue'; file: string };
 export type Rec = { venue: string; symbol: string; on: boolean; state: string | null; from: number | null; to: number | null; events: number; bytes: number; parts: Part[] };
-export type Row = { i: number; t_in: number; t_out: number; side: number; why: string; candles: number; true_net: number; delay: number; stop: number; book: number; entry: number; exit: number; t_entry: number; t_exit: number; q: number };
+export type Row = { i: number; t_in: number; t_out: number; side: number; why: string; candles: number; true_net: number; delay: number; stop: number; book: number; entry: number; exit: number; t_entry: number; t_exit: number; q: number; /** how far a fill was from the candle test's price, when 5 % or more */ far?: number };
 export type Day = { t: number; trades: number; net: number | null; done: boolean };
-export type Skip = { i: number; t_in: number; at: string; why: string; message: string };
+/** `filled`: the share of a take that was filled, when `why` is `part`. `net`: what the test booked on the trade. */
+export type Skip = { i: number; t_in: number; at: string; why: string; message: string; filled?: number; net?: number };
+/** The priced trades without the `n` whose fill was `share` or more away from the candle test's price. */
+export type Far = { n: number; share: number; candles: number; true_net: number; kept: number | null };
+/** `limit_bps`: the price limit every order had, null or missing without one. `far`: null when no trade was, missing before 0.1.6. */
 export type Check = {
   t: number; file: string; market: Market; delay_ms: number; from: number; to: number; trades: number; inside: number; covered: number; skipped: number;
-  candles: number; true_net: number; kept: number | null; delay: number; stop: number; book: number; rows: Row[]; skips: Skip[]; days: Day[];
+  candles: number; true_net: number; kept: number | null; delay: number; stop: number; book: number; rows: Row[]; skips: Skip[]; days: Day[]; limit_bps?: number | null; far?: Far | null;
   error?: { type: string; message: string; line: number | null } | null;
 };
 export type Win = { t0: number; t1: number };
