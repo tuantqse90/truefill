@@ -8,13 +8,15 @@ import { HERE } from './os';
 
 const NEVER = ['Your code and your bots\' names', 'Your trades, results and balances', 'Keys and wallet addresses', 'Your name and your folders'];
 
-export default function ErrorReport({ error, whole, at, onClose, onDelete }: { error: Error; whole: boolean; at: number; onClose: () => void; onDelete: () => void }) {
-  const [text, setText] = useState<string | null>(null), [note, setNote] = useState<{ bad: boolean; text: string } | null>(null), [saved, setSaved] = useState<string | null>(null);
+export default function ErrorReport({ error, whole, at, text, onText, onClose, onDelete }: { error: Error; whole: boolean; at: number; /** null = not written yet */ text: string | null; onText: (t: string) => void; onClose: () => void; onDelete: () => void }) {
+  const [note, setNote] = useState<{ bad: boolean; text: string } | null>(null), [saved, setSaved] = useState<string | null>(null);
   useEffect(() => {
+    // opened again: the text as the person left it
+    if (text !== null) return;
     let live = true;
     // a host that does not answer must not keep the report away
     const late = new Promise<null>((r) => setTimeout(() => r(null), 3000));
-    void Promise.race([rpc<Facts>('report.facts').catch(() => null), late]).then((f) => { if (live) setText(write(error, whole, at, f)); });
+    void Promise.race([rpc<Facts>('report.facts').catch(() => null), late]).then((f) => { if (live) onText(write(error, whole, at, f)); });
     return () => { live = false; };
   }, [error, whole, at]);
   useEffect(() => { const f = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); }; window.addEventListener('keydown', f); return () => window.removeEventListener('keydown', f); }, [onClose]);
@@ -35,7 +37,7 @@ export default function ErrorReport({ error, whole, at, onClose, onDelete }: { e
           <div style={{ minHeight: 0, display: 'flex', flexDirection: 'column' }}>
             <h2 style={{ margin: 0, fontSize: 20, fontWeight: 650, letterSpacing: '-.02em' }}>Error report</h2>
             <p style={{ margin: '5px 0 14px', fontSize: 14, color: 'var(--mid)' }}>All of it is here. You can change or remove any line.</p>
-            <textarea aria-label="The text of the report" value={text ?? ''} onChange={(e) => { setText(e.target.value); setSaved(null); setNote(null); }} spellCheck={false}
+            <textarea aria-label="The text of the report" value={text ?? ''} onChange={(e) => { onText(e.target.value); setSaved(null); setNote(null); }} spellCheck={false}
               style={{ flex: 1, minHeight: 0, resize: 'none', border: 0, borderRadius: 10, background: 'var(--well)', color: 'var(--ink)', padding: '14px 16px', font: '500 12.5px/1.55 var(--mono)', outline: 'none' }} />
           </div>
           <div style={{ paddingTop: 34, fontSize: 14 }}>

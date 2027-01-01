@@ -69,7 +69,7 @@ pub fn book_stream() -> Vec<Event> {
             let deep = 1 + if rnd(8) == 0 { 1 + rnd(4) as usize } else { 0 };
             for (j, p) in prices.iter().take(deep).enumerate() {
                 let size = if j + 1 == deep.min(prices.len()) { 1.0 + rnd(6) as f64 } else { book[&(-side, *p)] };
-                ev.push(Event::Trade { t, price: *p as f64 / 100.0, size, side });
+                ev.push(Event::Trade { t, price: *p as f64 / 100.0, size, side, hidden: false });
             }
         }
         if n % 600 == 0 {

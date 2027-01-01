@@ -57,6 +57,17 @@ fn python(resources: Option<PathBuf>) -> PathBuf {
     PathBuf::from(if cfg!(windows) { "python" } else { "python3" })
 }
 
+/// The command line (`truefill_cli`), when this program was started as it: its exit code. Nothing of the window is touched, so it
+/// works in a terminal without a screen too.
+#[cfg(not(windows))]
+pub fn command() -> Option<i32> {
+    let argv: Vec<String> = std::env::args_os().map(|a| a.to_string_lossy().into_owned()).collect();
+    if !truefill_cli::asked(&argv) { return None; }
+    // an AppImage starts its program in a folder of its own and says where the person was: their files are named from there
+    if let (Some(_), Some(d)) = (std::env::var_os("APPIMAGE"), std::env::var_os("OWD")) { let _ = std::env::set_current_dir(d); }
+    Some(truefill_cli::program(&argv[1..]))
+}
+
 fn show(app: &tauri::AppHandle, route: Option<&str>) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.show();
@@ -138,6 +149,7 @@ fn begin(app: &tauri::AppHandle, config: Config) -> Result<(), Box<dyn std::erro
     truefill_host::cmd::paper::resume(&host);
     // a newer Truefill, looked for once a day while Settings allows it (said in the bell, nothing installs itself)
     truefill_host::cmd::update::watch(&host);
+    truefill_host::cmd::market::watch(&host);
 
     // the menu bar item: the paper total at a glance, and the way back into the window
     let open = MenuItem::with_id(app, "open", "Open Truefill", true, None::<&str>)?;

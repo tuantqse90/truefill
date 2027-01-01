@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
-use truefill_data::{download, fill_gaps, step_ms, Bar, Error, Gap, Market, Progress, Store, Venue};
+use truefill_data::{download, fill_gaps, funding_is_old, mend_funding, step_ms, Bar, Error, Gap, Market, Progress, Store, Venue};
 
 const M: i64 = 60_000;
 const H: i64 = 3_600_000;
@@ -277,7 +277,7 @@ fn market_list_symbols_and_remove() {
     let store = Store::open(temp("list"));
     assert!(store.markets("hyperliquid").is_none());
     let m = Market { venue: "hyperliquid".into(), symbol: "kPEPE".into(), name: "kPEPE".into(), price: 0.003591, change_24h: -0.008, volume_24h: 4.5e6,
-        funding: -0.0007, open_interest: f64::NAN, taker_fee: 0.00045, price_decimals: 6, size_decimals: 0 };
+        funding: -0.0007, open_interest: f64::NAN, taker_fee: 0.00045, price_decimals: 6, size_decimals: 0, stock: None };
     store.save_markets("hyperliquid", std::slice::from_ref(&m));
     let (t, list) = store.markets("hyperliquid").unwrap();
     assert!(t > 1_700_000_000_000);
@@ -384,11 +384,18 @@ struct Mock {
     pages: Mutex<usize>,
     candle_calls: Mutex<Vec<(i64, i64)>>,
     funding_calls: Mutex<Vec<(i64, i64)>>,
+    /// `Venue::funding_way`.
+    way: Mutex<(u32, i64)>,
+    /// The funding call, counted from now, that finds no network.
+    fail_funding: Mutex<Option<usize>>,
+    /// A payment is filed this long before its hour, and none is listed after `until`.
+    early: Mutex<i64>,
+    until: Mutex<i64>,
 }
 
 impl Mock {
     fn new(page: usize) -> Mock {
-        Mock { page, holes: Vec::new(), fail_page: Mutex::new(None), fail_as: Mutex::new(None), pages: Mutex::new(0), candle_calls: Mutex::new(Vec::new()), funding_calls: Mutex::new(Vec::new()) }
+        Mock { page, holes: Vec::new(), fail_page: Mutex::new(None), fail_as: Mutex::new(None), pages: Mutex::new(0), candle_calls: Mutex::new(Vec::new()), funding_calls: Mutex::new(Vec::new()), way: Mutex::new((1, i64::MAX)), fail_funding: Mutex::new(None), early: Mutex::new(0), until: Mutex::new(i64::MAX) }
     }
     fn candle_calls(&self) -> Vec<(i64, i64)> {
         std::mem::take(&mut *self.candle_calls.lock().unwrap())
@@ -433,7 +440,16 @@ impl Venue for Mock {
     }
     fn funding(&self, _symbol: &str, from: i64, to: i64) -> Result<Vec<(i64, f64)>, Error> {
         self.funding_calls.lock().unwrap().push((from, to));
-        Ok((0..).map(|k| (from + H - 1) / H * H + k * H).take_while(|t| *t <= to).map(|t| (t, rate(t))).collect())
+        let mut left = self.fail_funding.lock().unwrap();
+        if let Some(n) = left.as_mut() {
+            *n -= 1;
+            if *n == 0 {
+                *left = None;
+                return Err(Error::Offline("the connection to the venue failed".into()));
+            }
+        }
+        let (early, until) = (*self.early.lock().unwrap(), *self.until.lock().unwrap());
+        Ok((0..).map(|k| (from + early + H - 1) / H * H + k * H).take_while(|t| *t - early <= to.min(until)).map(|t| (t - early, rate(t))).collect())
     }
     fn reach(&self, _tf: &str) -> Option<i64> {
         None
@@ -441,10 +457,74 @@ impl Venue for Mock {
     fn funding_span(&self) -> i64 {
         400 * H
     }
+    fn funding_way(&self) -> (u32, i64) {
+        *self.way.lock().unwrap()
+    }
 }
 
 fn no_progress() -> impl FnMut(Progress) {
     |_| {}
+}
+
+/// Until 0.1.7 the funding of candles whose download was stopped, or lost its network, was never asked for: the next one asks from the
+/// last bar on, and a test charged nothing for all the bars before it.
+#[test]
+fn funding_that_did_not_come_is_asked_for_by_the_next_download() {
+    let v = Mock::new(300);
+    let never = AtomicBool::new(false);
+    let (from, to) = (T0, T0 + 999 * H);
+    let paid = |store: &Store| { let d = store.data("mock", "SOL", "1h").unwrap(); (d.n, (0..d.n).filter(|&i| d.x.get("f").is_some_and(|f| f[i] == rate(d.t[i]))).count()) };
+    // stopped after the first page, then brought up to date from the last bar on
+    let store = Store::open(temp("funding-stopped"));
+    let stop = AtomicBool::new(false);
+    let s = download(&store, &v, "SOL", "1h", from, to, &mut |p| if p.done >= 300 { stop.store(true, std::sync::atomic::Ordering::Relaxed) }, &stop).unwrap();
+    assert!(s.cancelled && s.bars == 300 && v.funding_calls().is_empty());
+    let last = store.info("mock", "SOL", "1h").unwrap().last;
+    download(&store, &v, "SOL", "1h", last, to, &mut no_progress(), &never).unwrap();
+    assert_eq!(paid(&store), (1000, 1000), "every bar carries the funding of its hour");
+    // and once it is there nothing is asked again
+    v.funding_calls();
+    download(&store, &v, "SOL", "1h", to, to, &mut no_progress(), &never).unwrap();
+    assert!(v.funding_calls().is_empty());
+    done(&store);
+    // a hole in the middle: the candles of an update came, its funding did not
+    let store = Store::open(temp("funding-hole"));
+    download(&store, &v, "SOL", "1h", from, from + 299 * H, &mut no_progress(), &never).unwrap();
+    *v.fail_funding.lock().unwrap() = Some(1);
+    assert!(download(&store, &v, "SOL", "1h", from + 299 * H, from + 799 * H, &mut no_progress(), &never).is_err());
+    download(&store, &v, "SOL", "1h", from + 799 * H, to, &mut no_progress(), &never).unwrap();
+    assert_eq!(paid(&store), (1000, 1000));
+    done(&store);
+    // a bar saved while it was forming is asked for again by a download of older days too: the file is newer than the bar's end then
+    let store = Store::open(temp("half-bar"));
+    download(&store, &v, "SOL", "1h", from + 100 * H, from + 199 * H, &mut no_progress(), &never).unwrap();
+    let half = Bar { c: 0.5, ..bar(from + 199 * H) };
+    store.merge("mock", "SOL", "1h", &[half]).unwrap();
+    let file = std::fs::File::options().write(true).open(store.root().join("markets/mock/SOL/1h.bars")).unwrap();
+    file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_millis((from + 199 * H + H / 2) as u64)).unwrap();
+    assert_eq!(store.whole_to("mock", "SOL", "1h"), Some(from + 199 * H + H / 2));
+    download(&store, &v, "SOL", "1h", from, from + 99 * H, &mut no_progress(), &never).unwrap();
+    assert_eq!(store.bars("mock", "SOL", "1h").unwrap().last().copied(), Some(bar(from + 199 * H)));
+    done(&store);
+    // and first of all, so that a download of older days stopped after its first page has brought it already
+    let store = Store::open(temp("half-bar-stopped"));
+    download(&store, &v, "SOL", "1h", from + 900 * H, to, &mut no_progress(), &never).unwrap();
+    store.merge("mock", "SOL", "1h", &[Bar { c: 0.5, ..bar(to) }]).unwrap();
+    let file = std::fs::File::options().write(true).open(store.root().join("markets/mock/SOL/1h.bars")).unwrap();
+    file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_millis((to + H / 2) as u64)).unwrap();
+    let stop = AtomicBool::new(false);
+    let s = download(&store, &v, "SOL", "1h", from, from + 899 * H, &mut |p| if p.done >= 300 { stop.store(true, std::sync::atomic::Ordering::Relaxed) }, &stop).unwrap();
+    assert!(s.cancelled && s.bars < 1000);
+    assert_eq!(store.bars("mock", "SOL", "1h").unwrap().last().copied(), Some(bar(to)));
+    done(&store);
+    // a venue that has no funding for the first bars is asked once, not with every download
+    let store = Store::open(temp("funding-none"));
+    *v.until.lock().unwrap() = from - 1;
+    download(&store, &v, "SOL", "1h", from, from + 99 * H, &mut no_progress(), &never).unwrap();
+    v.funding_calls();
+    download(&store, &v, "SOL", "1h", from + 99 * H, from + 100 * H, &mut no_progress(), &never).unwrap();
+    assert!(v.funding_calls().iter().all(|c| c.0 >= from + 98 * H), "only for the new bars");
+    done(&store);
 }
 
 #[test]
@@ -498,6 +578,99 @@ fn download_fetches_only_what_is_missing() {
 
     assert!(matches!(download(&store, &v, "SOL", "4h", from, to, &mut no_progress(), &never), Err(Error::Unknown(m)) if m == "Mock does not serve 4h candles."));
     assert!(matches!(fill_gaps(&store, &v, "BTC", "1h", &mut no_progress(), &never), Err(Error::Unknown(_))));
+    done(&store);
+}
+
+#[test]
+fn funding_an_older_version_read_in_another_way_is_asked_once_more() {
+    let store = Store::open(temp("way"));
+    let v = Mock::new(300);
+    let never = AtomicBool::new(false);
+    let (from, to) = (T0, T0 + 999 * H);
+    download(&store, &v, "SOL", "1h", from, to, &mut no_progress(), &never).unwrap();
+    v.funding_calls();
+    // an older version left one of the payments wrong
+    store.merge_funding("mock", "SOL", &[(from + 600 * H, 9.0)]).unwrap();
+
+    // all of it is asked again, and no candle
+    *v.way.lock().unwrap() = (2, from);
+    let cancel = AtomicBool::new(false);
+    download(&store, &v, "SOL", "1h", from, to, &mut |p| if p.done == 1 { cancel.store(true, Ordering::Relaxed) }, &cancel).unwrap();
+    v.candle_calls();
+    assert_eq!(v.funding_calls(), [(from, from + 400 * H - 1)], "stopped after the first piece");
+    let s = download(&store, &v, "SOL", "1h", from, to, &mut no_progress(), &never).unwrap();
+    assert_eq!((s.bars_new, s.funding_new, v.candle_calls().len()), (0, 0, 0));
+    assert_eq!(v.funding_calls(), [(from, from + 400 * H - 1), (from + 400 * H, from + 800 * H - 1), (from + 800 * H, to)], "a stopped one starts again");
+    assert_eq!(store.funding("mock", "SOL").unwrap()[600], (from + 600 * H, rate(from + 600 * H)));
+    // once is enough, and a market that is new here needs it not at all
+    download(&store, &v, "SOL", "1h", from, to, &mut no_progress(), &never).unwrap();
+    assert!(v.funding_calls().is_empty());
+    download(&store, &v, "ETH", "1h", from, to, &mut no_progress(), &never).unwrap();
+    assert_eq!(v.funding_calls().len(), 3);
+    download(&store, &v, "ETH", "1h", from, to, &mut no_progress(), &never).unwrap();
+    assert!(v.funding_calls().is_empty());
+    // a market deleted and loaded again is new
+    store.remove("mock", "ETH", None).unwrap();
+    download(&store, &v, "ETH", "1h", from, to, &mut no_progress(), &never).unwrap();
+    assert_eq!(v.funding_calls().len(), 3);
+    done(&store);
+}
+
+/// The same without an update of the market: what the app does by itself after it starts.
+#[test]
+fn funding_read_in_another_way_is_put_right_without_a_download() {
+    let store = Store::open(temp("mend-funding"));
+    let v = Mock::new(300);
+    let never = AtomicBool::new(false);
+    let (from, to) = (T0, T0 + 999 * H);
+    download(&store, &v, "SOL", "1h", from, to, &mut no_progress(), &never).unwrap();
+    assert!(mend_funding(&store, &v, "SOL", &never).unwrap() && !funding_is_old(&store, &v, "SOL").unwrap(), "read in today's way");
+    v.funding_calls();
+    v.candle_calls();
+    store.merge_funding("mock", "SOL", &[(from + 600 * H, 9.0)]).unwrap();
+    *v.way.lock().unwrap() = (2, from);
+    // the network drops on the second of three calls: not done, so the next round starts again
+    *v.fail_funding.lock().unwrap() = Some(2);
+    assert!(mend_funding(&store, &v, "SOL", &never).is_err() && funding_is_old(&store, &v, "SOL").unwrap());
+    assert_eq!((v.funding_calls().len(), store.funding("mock", "SOL").unwrap()[600].1), (2, 9.0));
+    // the venue has nothing for a stretch it once charged in: what is on disk stays, and it is not taken for done
+    *v.until.lock().unwrap() = from + 700 * H;
+    assert!(!mend_funding(&store, &v, "SOL", &never).unwrap() && funding_is_old(&store, &v, "SOL").unwrap());
+    assert_eq!((v.funding_calls().len(), store.funding("mock", "SOL").unwrap().len()), (3, 1000));
+    *v.until.lock().unwrap() = i64::MAX;
+    assert!(mend_funding(&store, &v, "SOL", &never).unwrap());
+    assert_eq!((v.funding_calls().len(), v.candle_calls().len(), store.funding("mock", "SOL").unwrap()[600].1), (3, 0, rate(from + 600 * H)));
+    assert!(mend_funding(&store, &v, "SOL", &never).unwrap() && v.funding_calls().is_empty(), "once is enough");
+    // a market older than the first the two ways can differ on costs no call; one that is not here is not made
+    *v.way.lock().unwrap() = (3, from + H);
+    assert!(funding_is_old(&store, &v, "SOL").unwrap() && mend_funding(&store, &v, "SOL", &never).unwrap() && !funding_is_old(&store, &v, "SOL").unwrap());
+    assert!(!funding_is_old(&store, &v, "NONE").unwrap() && mend_funding(&store, &v, "NONE", &never).unwrap());
+    assert!(v.funding_calls().is_empty() && store.funding("mock", "NONE").unwrap().is_empty());
+    done(&store);
+}
+
+/// Two payments of one minute, asked for between them: the venue had listed only the first.
+#[test]
+fn the_newest_payment_is_asked_for_again() {
+    let store = Store::open(temp("between"));
+    let v = Mock::new(300);
+    let never = AtomicBool::new(false);
+    let from = T0;
+    // charged on the hour and filed a minute before it. At 100:00 the bar of that hour has begun, and the newest payment is the one that
+    // closed the bar before: only its first half is listed
+    *v.early.lock().unwrap() = M;
+    *v.until.lock().unwrap() = from + 100 * H;
+    download(&store, &v, "SPY", "1h", from, from + 100 * H, &mut no_progress(), &never).unwrap();
+    let newest = from + 100 * H - M;
+    assert_eq!(store.funding("mock", "SPY").unwrap().last().unwrap().0, newest);
+    store.merge_funding("mock", "SPY", &[(newest, 9.0)]).unwrap();
+    v.funding_calls();
+    *v.until.lock().unwrap() = i64::MAX;
+    download(&store, &v, "SPY", "1h", from, from + 105 * H, &mut no_progress(), &never).unwrap();
+    assert_eq!(v.funding_calls(), [(newest, from + 106 * H - 1)], "one call, and it starts at the newest payment");
+    let now = store.funding("mock", "SPY").unwrap();
+    // the hours 1 to 106
+    assert_eq!((now.len(), now[now.partition_point(|e| e.0 < newest)]), (106, (newest, rate(from + 100 * H))));
     done(&store);
 }
 

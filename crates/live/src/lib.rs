@@ -100,7 +100,21 @@ struct Inner {
     why: Option<String>,
     events: u64,
     writer: Option<Writer>,
+    /// When a recording ended because it could not be written, and why. Gone once one is written again.
+    lost: Option<(i64, String)>,
     taps: Vec<Weak<Tap>>,
+}
+
+impl Inner {
+    /// A write that failed ends the recording: part of a block may be in the file, and nothing can follow that.
+    fn wrote(&mut self, r: io::Result<()>) {
+        if let Err(e) = r { self.writer = None; self.lost = Some((now(), unwritten(&e))); }
+    }
+}
+
+/// Why a recording could not be written, as a sentence.
+pub fn unwritten(e: &io::Error) -> String {
+    if e.kind() == io::ErrorKind::StorageFull { "The disk is full.".into() } else { format!("The recording could not be written: {e}.") }
 }
 
 /// The most events a [`Tap`] holds for its reader; past this they are dropped and the reader is told.
@@ -162,6 +176,13 @@ fn tls() -> Arc<rustls::ClientConfig> {
 
 type Sock = WebSocket<MaybeTlsStream<TcpStream>>;
 
+/// Lighter closes a line it has heard nothing on for two minutes, and it sends no ping of its own (seen 31 Dec 2026: closed after 119.8 s;
+/// up to 0.1.7 every recording lost a second every two minutes that way). A frame of this kind is not counted as a message.
+const LIGHTER_PING_MS: i64 = 15_000;
+/// A line on which nothing came for this long is given up. The answer to a ping counts, so a ping has to go out well before.
+const QUIET_MS: i64 = 30_000;
+const _: () = assert!(LIGHTER_PING_MS * 2 <= QUIET_MS);
+
 impl Sub {
     fn host(&self) -> &'static str {
         match self { Sub::Kuru { .. } => "rpc.monad.xyz", Sub::Lighter { .. } => "mainnet.zklighter.elliot.ai", Sub::Hyperliquid { .. } => "api.hyperliquid.xyz", Sub::Binance { .. } => "fstream.binance.com", Sub::Okx { .. } => "ws.okx.com" }
@@ -180,7 +201,7 @@ impl Sub {
     fn hello(&self) -> Vec<String> {
         match self {
             Sub::Lighter { market_id } => vec![json!({ "type": "subscribe", "channel": format!("order_book/{market_id}") }).to_string(), json!({ "type": "subscribe", "channel": format!("trade/{market_id}") }).to_string()],
-            // The plain book is 20 levels a side about every 5 s; the `fast` one is 5 levels about every 0.5 s
+            // The plain book is 20 levels a side about every 18 s; the `fast` one is 5 levels about every 0.5 s
             // (measured Dec 2026). Both are taken: the deep one as the whole book, the fast one laid over its top
             // ([`over_top`]), so the touch is fresh and the depth is still there.
             Sub::Hyperliquid { coin } => vec![
@@ -272,9 +293,10 @@ pub fn binance(msg: &Value, symbol: &str) -> Vec<Event> {
             asks.sort_by(|a, b| a.0.total_cmp(&b.0));
             vec![Event::Book { t, bids, asks }]
         }
-        // `X` says what kind of trade it was; only ordinary ones (`MARKET`) are public fills against the book
-        Some("trade") | Some("aggTrade") if d["X"].as_str().is_none_or(|x| x == "MARKET") => match (num(&d["p"]), num(&d["q"])) {
-            (Some(price), Some(size)) if price > 0.0 && size > 0.0 => vec![Event::Trade { t, price, size, side: if d["m"].as_bool() == Some(true) { -1 } else { 1 } }],
+        // `X` says what kind of trade it was: `MARKET` is an ordinary fill against the book, `RPI` one with an order the book
+        // does not show; the rest (the insurance fund, forced closings) are no trades of the public's
+        Some("trade") | Some("aggTrade") if d["X"].as_str().is_none_or(|x| x == "MARKET" || x == "RPI") => match (num(&d["p"]), num(&d["q"])) {
+            (Some(price), Some(size)) if price > 0.0 && size > 0.0 => vec![Event::Trade { t, price, size, side: if d["m"].as_bool() == Some(true) { -1 } else { 1 }, hidden: d["X"] == "RPI" }],
             _ => Vec::new(),
         },
         _ => Vec::new(),
@@ -319,7 +341,7 @@ pub fn okx(msg: &Value, inst: &str, contract: f64, seq: &mut Option<u64>) -> Res
         },
         Some("trades") => for d in rows {
             if let (Some(price), Some(size), Some(side)) = (num(&d["px"]), num(&d["sz"]), d["side"].as_str()) {
-                if price > 0.0 && size > 0.0 { out.push(Event::Trade { t: time(d), price, size: size * contract, side: if side == "sell" { -1 } else { 1 } }); }
+                if price > 0.0 && size > 0.0 { out.push(Event::Trade { t: time(d), price, size: size * contract, side: if side == "sell" { -1 } else { 1 }, hidden: d["source"] == "1" }); }
             }
         },
         _ => {}
@@ -330,7 +352,7 @@ pub fn okx(msg: &Value, inst: &str, contract: f64, seq: &mut Option<u64>) -> Res
 impl Feed {
     fn new(sub: Sub) -> Arc<Feed> {
         Arc::new(Feed {
-            sub, inner: Mutex::new(Inner { book: Book::default(), whole: false, trades: VecDeque::new(), state: State::Connecting, why: None, events: 0, writer: None, taps: Vec::new() }),
+            sub, inner: Mutex::new(Inner { book: Book::default(), whole: false, trades: VecDeque::new(), state: State::Connecting, why: None, events: 0, writer: None, lost: None, taps: Vec::new() }),
             stop: AtomicBool::new(false), heard: AtomicI64::new(0), asked: AtomicI64::new(now()),
         })
     }
@@ -394,7 +416,10 @@ impl Feed {
         let mut w = Writer::open(path)?;
         let mut g = self.lock();
         if g.whole && !g.book.crossed() { w.push(Event::Book { t: g.book.t, bids: g.book.bids(usize::MAX), asks: g.book.asks(usize::MAX) })?; }
+        // written now, not in two seconds: whoever turned it on hears at once that it can not be
+        w.flush()?;
         g.writer = Some(w);
+        g.lost = None;
         Ok(())
     }
     /// Stop writing. Gives what the recording holds. The file is closed in order: its last event is a block of its
@@ -404,6 +429,8 @@ impl Feed {
         let w = self.lock().writer.take();
         w.map(|w| { let r = w.recorded(); w.finish().unwrap_or(r) })
     }
+    /// When and why the last recording ended by itself, until one is written again.
+    pub fn lost(&self) -> Option<(i64, String)> { self.lock().lost.clone() }
     pub fn recording(&self) -> Option<PathBuf> { self.lock().writer.as_ref().map(|w| w.path().to_path_buf()) }
 
     /// A new reader of every event from now on, starting with the whole book as it is now (when the venue has
@@ -498,6 +525,7 @@ impl Feed {
     /// Read until the line drops. Returns why it did.
     fn listen(&self, mut ws: Sock) -> String {
         let (mut seq, mut pinged, mut last) = (None::<u64>, now(), now());
+        let ping = if cfg!(test) { 300 } else { LIGHTER_PING_MS };
         // the venue's time of the first whole book of this connection
         let mut book0 = i64::MAX;
         // Hyperliquid: the last short (fast) book seen
@@ -510,10 +538,11 @@ impl Feed {
             // OKX closes a line it has heard nothing on for 30 s; it answers the word with "pong", which is not JSON
             // and is skipped below
             if matches!(self.sub, Sub::Okx { .. }) && t - pinged > 15_000 { pinged = t; if ws.send(Message::text("ping")).is_err() { return "the line dropped".into(); } }
-            if t - last > 30_000 { let _ = ws.close(None); return "the venue went quiet".into(); }
+            if matches!(self.sub, Sub::Lighter { .. }) && t - pinged > ping { pinged = t; if ws.send(Message::Ping(Default::default())).is_err() { return "the line dropped".into(); } }
+            if t - last > QUIET_MS { let _ = ws.close(None); return "the venue went quiet".into(); }
             let msg = match ws.read() {
                 Ok(m) => m,
-                Err(tungstenite::Error::Io(e)) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => { if let Some(w) = self.lock().writer.as_mut() { let _ = w.tick(); } continue; }
+                Err(tungstenite::Error::Io(e)) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => { let mut g = self.lock(); if let Some(r) = g.writer.as_mut().map(|w| w.tick()) { g.wrote(r); } continue; }
                 Err(e) => return format!("the line dropped: {e}"),
             };
             let text = match msg {
@@ -574,7 +603,7 @@ fn absorb(g: &mut Inner, events: Vec<Event>, replay: bool, book0: &mut i64) {
     let mut resort = false;
     for e in events {
         if let Event::Book { t, .. } = &e { if !g.whole { *book0 = *t; } g.whole = true; }
-        if let Event::Trade { t, price, size, side } = &e {
+        if let Event::Trade { t, price, size, side, .. } = &e {
             // A trade from before the first whole book of this connection (venues replay their latest
             // trades to a new client) can not be priced against a book: it is listed for the eye, never
             // recorded, and not listed twice after a reconnect.
@@ -592,7 +621,7 @@ fn absorb(g: &mut Inner, events: Vec<Event>, replay: bool, book0: &mut i64) {
             for t in g.taps.iter().filter_map(Weak::upgrade) { t.give(&e, book); }
         }
         // a recording starts with a whole book: until the venue has sent one, nothing is written
-        if g.whole { if let Some(w) = g.writer.as_mut() { if w.push(e).is_err() { g.writer = None; } } }
+        if g.whole { if let Some(r) = g.writer.as_mut().map(|w| w.push(e)) { g.wrote(r); } }
     }
     if resort { g.trades.make_contiguous().sort_by_key(|x| x.t); }
     while g.trades.len() > 400 { g.trades.pop_front(); }
@@ -600,14 +629,72 @@ fn absorb(g: &mut Inner, events: Vec<Event>, replay: bool, book0: &mut i64) {
     // every few minutes the whole book goes in again, so a long recording can be read from its middle
     if g.whole && !g.book.crossed() && g.writer.as_ref().is_some_and(|w| w.wants_book()) {
         let whole = Event::Book { t: g.book.t, bids: g.book.bids(usize::MAX), asks: g.book.asks(usize::MAX) };
-        if let Some(w) = g.writer.as_mut() { if w.push(whole).is_err() { g.writer = None; } }
+        if let Some(r) = g.writer.as_mut().map(|w| w.push(whole)) { g.wrote(r); }
     }
-    if let Some(w) = g.writer.as_mut() { let _ = w.tick(); }
+    if let Some(r) = g.writer.as_mut().map(|w| w.tick()) { g.wrote(r); }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The venue closes a line it hears nothing on. The pretend one here gives it a second.
+    #[test]
+    fn a_line_to_lighter_is_kept_up_by_a_ping() {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = server.local_addr().unwrap();
+        let venue = std::thread::spawn(move || {
+            let (tcp, _) = server.accept().unwrap();
+            let mut ws = tungstenite::accept(tcp).unwrap();
+            ws.get_mut().set_read_timeout(Some(Duration::from_millis(1_000))).unwrap();
+            ws.send(Message::text(r#"{"channel":"order_book:2","order_book":{"asks":[{"price":"2","size":"1"}],"bids":[{"price":"1","size":"1"}],"nonce":1,"begin_nonce":0},"timestamp":1000,"type":"subscribed/order_book"}"#)).unwrap();
+            let (start, mut pings) = (std::time::Instant::now(), 0);
+            // 3 seconds, then the test is through; a second without a word and the line is closed, as Lighter does after two minutes
+            while start.elapsed().as_millis() < 3_000 {
+                match ws.read() { Ok(Message::Ping(_)) => pings += 1, Ok(_) => {} Err(_) => break }
+                let _ = ws.flush();
+            }
+            (start.elapsed().as_millis(), pings)
+        });
+        let f = Feed::new(Sub::Lighter { market_id: 2 });
+        let tcp = TcpStream::connect(addr).unwrap();
+        tcp.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
+        let (ws, _) = tungstenite::client(format!("ws://{addr}/"), MaybeTlsStream::Plain(tcp)).unwrap();
+        f.listen(ws);
+        let (up, pings) = venue.join().unwrap();
+        assert!(up >= 3_000 && pings >= 5, "the line was up for {up} ms, with {pings} pings");
+        assert_eq!(f.peek(1, 1).bids, vec![(1.0, 1.0)]);
+    }
+
+    #[test]
+    fn a_recording_that_can_not_be_written_ends_and_says_so() {
+        let p = std::env::temp_dir().join(format!("truefill-lost-{}.tape", std::process::id()));
+        let f = Feed::new(Sub::Kuru { symbol: "MON".into() });
+        let book = |t: i64| Event::Book { t, bids: vec![(1.0, 5.0)], asks: vec![(1.1, 4.0)] };
+        let take = |e: Event| absorb(&mut f.lock(), vec![e], false, &mut 0);
+        take(book(1_000));
+        f.record(&p).unwrap();
+        assert!(f.recording().is_some() && f.lost().is_none());
+        // the disk refuses: the next block is not written
+        f.lock().writer = Some(Writer::refused(&p));
+        take(book(2_000));
+        take(book(3_000));
+        let (at, why) = f.lost().expect("a recording that ended by itself says when");
+        assert!(f.recording().is_none() && now() - at < 5_000 && why.starts_with("The recording could not be written"), "{why}");
+        // the same when the block waits for its two seconds
+        f.lock().writer = Some(Writer::refused(&p));
+        f.lock().lost = None;
+        take(Event::Trade { t: 3_100, price: 1.0, size: 1.0, side: 1, hidden: false });
+        std::thread::sleep(Duration::from_millis(2_100));
+        take(Event::Trade { t: 3_200, price: 1.0, size: 1.0, side: 1, hidden: false });
+        assert!(f.recording().is_none() && f.lost().is_some());
+        // one that is written again has lost nothing
+        f.record(&p).unwrap();
+        assert!(f.recording().is_some() && f.lost().is_none());
+        assert_eq!(unwritten(&io::Error::from(io::ErrorKind::StorageFull)), "The disk is full.");
+        f.stop();
+        let _ = std::fs::remove_file(&p);
+    }
 
     #[test]
     fn a_followed_market_is_a_feed_like_the_others() {
@@ -619,7 +706,7 @@ mod tests {
             hand(vec![Event::Book { t, bids: vec![(1.0, 5.0)], asks: vec![(1.1, 4.0), (1.2, 2.0)] }]);
             // a read that found nothing keeps the market live
             hand(Vec::new());
-            hand(vec![Event::Trade { t: t + 500, price: 1.1, size: 1.0, side: 1 }, Event::Level { t: t + 500, side: -1, price: 1.1, size: 3.0 }]);
+            hand(vec![Event::Trade { t: t + 500, price: 1.1, size: 1.0, side: 1, hidden: false }, Event::Level { t: t + 500, side: -1, price: 1.1, size: 3.0 }]);
             if first { return Err("Monad's RPC is offline".into()); }
             while !stop.load(Ordering::Relaxed) { std::thread::sleep(Duration::from_millis(5)); }
             Ok(())
@@ -650,7 +737,7 @@ mod tests {
             hand(vec![Event::Book { t: 1_000, bids: vec![(1.0, 5.0)], asks: vec![(1.1, 4.0)] }]);
             g2.store(1, Ordering::Relaxed);
             while g2.load(Ordering::Relaxed) < 2 { std::thread::sleep(Duration::from_millis(2)); }
-            hand(vec![Event::Trade { t: 1_500, price: 1.1, size: 1.0, side: 1 }, Event::Level { t: 1_600, side: -1, price: 1.1, size: 3.0 }]);
+            hand(vec![Event::Trade { t: 1_500, price: 1.1, size: 1.0, side: 1, hidden: false }, Event::Level { t: 1_600, side: -1, price: 1.1, size: 3.0 }]);
             g2.store(3, Ordering::Relaxed);
             while !stop.load(Ordering::Relaxed) { std::thread::sleep(Duration::from_millis(5)); }
             Ok(())
@@ -667,7 +754,7 @@ mod tests {
         assert!(!lost);
         assert_eq!(ev, vec![
             Event::Book { t: 1_000, bids: vec![(1.0, 5.0)], asks: vec![(1.1, 4.0)] },
-            Event::Trade { t: 1_500, price: 1.1, size: 1.0, side: 1 },
+            Event::Trade { t: 1_500, price: 1.1, size: 1.0, side: 1, hidden: false },
             Event::Level { t: 1_600, side: -1, price: 1.1, size: 3.0 },
         ]);
         assert!(tap.take().0.is_empty());
@@ -687,8 +774,12 @@ mod tests {
         let book = json!({ "stream": "solusdt@depth20@100ms", "data": { "e": "depthUpdate", "E": 10, "T": 9, "s": "SOLUSDT", "b": [["57.10", "5"], ["57.20", "3"]], "a": [["57.40", "1"], ["57.30", "2"]] } });
         assert_eq!(binance(&book, "SOLUSDT"), vec![Event::Book { t: 9, bids: vec![(57.2, 3.0), (57.1, 5.0)], asks: vec![(57.3, 2.0), (57.4, 1.0)] }]);
         let sold = json!({ "data": { "e": "trade", "E": 20, "T": 19, "s": "SOLUSDT", "p": "57.25", "q": "4.5", "X": "MARKET", "m": true } });
-        assert_eq!(binance(&sold, "solusdt"), vec![Event::Trade { t: 19, price: 57.25, size: 4.5, side: -1 }]);
+        assert_eq!(binance(&sold, "solusdt"), vec![Event::Trade { t: 19, price: 57.25, size: 4.5, side: -1, hidden: false }]);
         assert!(binance(&sold, "ETHUSDT").is_empty());
+        // a trade with a retail order the book does not show is a trade, and known as one; a forced closing is none
+        let of = |kind: &str| { let mut m = sold.clone(); m["data"]["X"] = json!(kind); binance(&m, "SOLUSDT") };
+        assert_eq!(of("RPI"), vec![Event::Trade { t: 19, price: 57.25, size: 4.5, side: -1, hidden: true }]);
+        assert!(of("INSURANCE_FUND").is_empty() && of("ADL").is_empty());
     }
 
     #[test]
@@ -718,7 +809,12 @@ mod tests {
         // trades: the taker's side, the size in coins
         let trades = json!({ "arg": { "channel": "trades", "instId": inst }, "data": [{ "instId": inst, "tradeId": "1", "px": "46614.2", "sz": "27", "side": "buy", "ts": "1797006832098" },
             { "instId": inst, "tradeId": "2", "px": "46614.1", "sz": "3", "side": "sell", "ts": "1797006832099" }] });
-        assert_eq!(okx(&trades, inst, 0.01, &mut seq), Ok(vec![Event::Trade { t: 1797006832098, price: 46614.2, size: 0.27, side: 1 }, Event::Trade { t: 1797006832099, price: 46614.1, size: 0.03, side: -1 }]));
+        assert_eq!(okx(&trades, inst, 0.01, &mut seq), Ok(vec![Event::Trade { t: 1797006832098, price: 46614.2, size: 0.27, side: 1, hidden: false }, Event::Trade { t: 1797006832099, price: 46614.1, size: 0.03, side: -1, hidden: false }]));
+        // `source` 1: the other side was an order the book does not show
+        let mut both = trades.clone();
+        (both["data"][0]["source"], both["data"][1]["source"]) = (json!("1"), json!("0"));
+        let hidden: Vec<bool> = okx(&both, inst, 0.01, &mut seq).unwrap().iter().map(|e| matches!(e, Event::Trade { hidden: true, .. })).collect();
+        assert_eq!(hidden, [true, false]);
         // another market's message is not this feed's
         assert_eq!(okx(&trades, "ETH-USDT-SWAP", 0.1, &mut seq), Ok(vec![]));
         // applied to a book, the three messages leave it as the venue has it

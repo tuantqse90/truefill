@@ -10,7 +10,7 @@ import { Market, rpc, useRpc } from '../../rpc';
 import { FONT, P } from '../../theme';
 import { B2, Grow, Icon, Named, Note, useDebounced } from '../../ui';
 import { Switch } from '../settings/parts';
-import { Answer, css, Info, marketName, newest, Spec, useBars, useChartList, useFigures, VIEWS } from './shared';
+import { Answer, css, Info, marketName, newest, Spec, useBars, useChartList, useFigures, useIndList, VIEWS } from './shared';
 import { HERE } from '../../ui/os';
 
 /** Bars asked for: the picture shows the newest 150 to 900 of them, the rest is there to drag back into. */
@@ -45,11 +45,14 @@ export function Sheet({ info, at, onClose }: { info: Info; at: number | null; on
   const { state, venues } = useApp();
   const m: Market = state.settings.market, venue = venues.find((v) => v.id === m.venue);
   const { list, put } = useChartList();
-  // the one being changed: the place named, else the first of its kind on the chart, else a new one
-  const k = at !== null && list[at]?.id === info.id ? at : list.findIndex((s) => s.id === info.id);
+  // the one being changed: the place named, else the first of its kind on the chart that reads the price, else a new one
+  const k = at !== null && list[at]?.id === info.id ? at : list.findIndex((s) => s.id === info.id && !s.on);
   const was: Spec | null = k >= 0 ? list[k] : null;
+  // one from Stacked reads the line of another one: no crossing of the price, no Python line and no rule fit it here
+  const on = was?.on || null, all = useIndList().data, under = on ? all?.indicators.find((x) => x.id === on.id)?.name || on.id : '';
   const allTfs = venue?.timeframes.length ? venue.timeframes : TFS;
   const [p, setP] = useState<Record<string, number | string>>(() => ({ ...defaults(info), ...(was?.p || {}) }));
+  const [first] = useState(p);   // the numbers this sheet opened with
   const [col, setCol] = useState<Record<string, string>>(() => ({ ...(was?.col || {}) }));
   const [lv, setLv] = useState<number[]>(() => (was?.lv && was.lv.length === info.levels.length ? was.lv : info.levels));
   const [tfs, setTfs] = useState<string[]>(() => was?.tfs || allTfs);
@@ -58,7 +61,7 @@ export function Sheet({ info, at, onClose }: { info: Info; at: number | null; on
   const [tell, setTell] = useState<boolean | null>(null);
   const [copied, setCopied] = useState(false), [busy, setBusy] = useState(false), [fail, setFail] = useState<string | null>(null);
 
-  const key = useDebounced(JSON.stringify({ id: info.id, p, col, lv, cross: ask }), 40);
+  const key = useDebounced(JSON.stringify(on ? { id: info.id, p, col, lv, on } : { id: info.id, p, col, lv, cross: ask }), 40);
   const bars = useBars(m, LAST);
   const run = useRpc<Answer>('ind.run', { market: m, last: LAST, ...JSON.parse(key) }, [key, m.venue, m.symbol, m.tf]);
   useFigures(m, run.reload);
@@ -87,7 +90,10 @@ export function Sheet({ info, at, onClose }: { info: Info; at: number | null; on
     }
   };
 
-  const level = ask.level ?? cross?.level ?? 0, dir = ask.dir ?? cross?.dir ?? 1, telling = tell ?? !!cross?.alert;
+  // one alert is kept for each kind of indicator, market and timeframe: with two averages on the chart it is the one's or the
+  // other's. Saving the other one leaves it alone, unless it is turned on there
+  const kept = cross?.alert || null, mine = !!kept && Object.entries(kept.p || {}).every(([q, v]) => first[q] === v), other = kept && !mine ? kept.label : '';
+  const level = ask.level ?? cross?.level ?? 0, dir = ask.dir ?? cross?.dir ?? 1, telling = tell ?? mine;
   const reset = () => { setP(defaults(info)); setCol({}); setLv(info.levels); setTfs(allTfs); setAsk({}); setTell(null); };
   const save = async () => {
     const spec: Spec = { id: info.id, p };
@@ -95,10 +101,11 @@ export function Sheet({ info, at, onClose }: { info: Info; at: number | null; on
     if (lv.some((v, i) => v !== info.levels[i])) spec.lv = lv;
     if (allTfs.some((t) => !tfs.includes(t))) spec.tfs = tfs;
     if (was?.hide) spec.hide = true;
+    if (on) spec.on = on;
     setBusy(true); setFail(null);
     try {
       // the alert first: a refusal (no such line, fifty already) keeps the sheet open with the reason
-      if (cross?.can_tell && (telling || cross.alert)) await rpc('ind.alert', { market: m, id: info.id, p, level, dir, on: telling });
+      if (cross?.can_tell && (telling || mine)) await rpc('ind.alert', { market: m, id: info.id, p, level, dir, on: telling });
       await put(k >= 0 ? list.map((s, i) => (i === k ? spec : s)) : [...list, spec]); onClose();
     } catch (e: any) { setFail(e?.message || 'It could not be saved.'); setBusy(false); }
   };
@@ -172,7 +179,7 @@ export function Sheet({ info, at, onClose }: { info: Info; at: number | null; on
                   <div style={{ fontSize: 12, color: 'var(--mid)', width: 84, visibility: cross.measured ? 'visible' : 'hidden' }}>higher a day later</div>
                   <div style={{ fontSize: 12, color: 'var(--mid)', visibility: cross.measured ? 'visible' : 'hidden' }}>average<br />move</div>
                 </div>
-                {cross.can_tell ? <div style={{ fontSize: 12, lineHeight: 1.45, color: 'var(--mid)', marginTop: 8 }}>{telling ? `One line in the bell when a bar of ${marketName(m)} ends past it, while Truefill is open. Save keeps it.` : 'Off. Turn it on for a line in the bell.'}</div> : cross.no_alert ? <div style={{ fontSize: 12, lineHeight: 1.45, color: 'var(--mid)', marginTop: 8 }}>{cross.no_alert}</div> : null}
+                {cross.can_tell ? <div style={{ fontSize: 12, lineHeight: 1.45, color: 'var(--mid)', marginTop: 8 }}>{telling ? `One line in the bell when a bar of ${marketName(m)} ends past it, while Truefill is open. ${other ? `Save moves the alert here from ${other}.` : 'Save keeps it.'}` : other ? `The alert is on ${other}. Turn it on here and Save moves it.` : 'Off. Turn it on for a line in the bell.'}</div> : cross.no_alert ? <div style={{ fontSize: 12, lineHeight: 1.45, color: 'var(--mid)', marginTop: 8 }}>{cross.no_alert}</div> : null}
               </Sect>
             ) : null}
             <Sect title="Show on">
@@ -183,13 +190,16 @@ export function Sheet({ info, at, onClose }: { info: Info; at: number | null; on
           </div>
         </div>
         <footer style={{ height: 68, flex: 'none', display: 'flex', alignItems: 'center', gap: 10, padding: '0 18px 0 22px', borderTop: '1px solid var(--ln)' }}>
+          {on ? <span title="It comes from Combine, Stacked. To read another line, make it there again." style={{ fontSize: 13, color: 'var(--mid)', whiteSpace: 'nowrap' }}>It reads {under}, not the price</span> : <>
           <span style={{ fontSize: 13, color: 'var(--mid)', whiteSpace: 'nowrap' }}>In Python</span>
           <code className="sel" style={{ font: '600 14px/1 var(--mono)', background: 'var(--well)', borderRadius: 8, padding: '11px 14px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0 }}>{ans?.code || info.code}</code>
           <button type="button" onClick={copy} style={{ height: 34, border: 0, borderRadius: 8, background: 'transparent', color: 'var(--mid)', font: '550 13px/1 var(--font)', display: 'flex', alignItems: 'center', gap: 7, flex: 'none' }}><Icon n="copy" s={15} /><span>{copied ? 'Copied' : 'Copy'}</span></button>
+          {info.lookahead ? <span style={{ fontSize: 13, color: 'var(--mid)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0 }}>For drawing only. It redraws the past, so a bot can not use it.</span> : null}
+          </>}
           <Grow />
           {fail ? <span role="alert" style={{ fontSize: 13, color: 'var(--dn)', whiteSpace: 'nowrap' }}>{fail}</span> : null}
           <B2 kind="ghost" h={40} onClick={reset}>Reset</B2>
-          {info.rule ? <B2 h={40} icon="layers" to={`combine?add=${info.id}`}>Use in a rule</B2> : null}
+          {info.rule && !on ? <B2 h={40} icon="layers" to={`combine?add=${info.id}`}>Use in a rule</B2> : null}
           <B2 kind="main" h={40} onClick={() => void save()} disabled={busy} style={{ padding: '0 22px', fontSize: 15 }}>{was ? 'Save' : 'Add to chart'}</B2>
         </footer>
       </section>

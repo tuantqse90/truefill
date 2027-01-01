@@ -12,8 +12,11 @@
 //! Exit codes: 0 a result; 1 no result (the bot made a mistake or no trade, it stopped when a part of the days ran alone, no
 //! trade has a price, a day could not be read or was not (no `--yes`), the test broke off, the answer could not be written); 2 a
 //! file or an option is wrong. No fault ends as 0.
+//!
+//! The same code answers inside the app: Truefill's own program is this command when it is called by the name `truefill` (a link
+//! to it) or with one of the command's words (`asked`), so whoever has the app has the command, with the app's own Python.
 
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -34,8 +37,9 @@ pub const HELP: &str = "truefill, the command line of the Truefill program
   truefill fill <trades>                          the same for the list of trades of a test you ran elsewhere
 
 The candles: a CSV of time, open, high, low, close and volume, named in its first line or in that order, with
-commas, semicolons or tabs, bars of 1 minute to 1 day. A time that carries no zone is read as UTC. A CSV has no
-funding: a position is held for free.
+commas, semicolons or tabs, bars of 1, 5 or 15 minutes, 1 or 4 hours, or 1 day.
+A time that carries no zone is read as UTC. A CSV has no funding: a position is held for free. The first 300 candles are
+not traded: they warm the indicators up.
 
   --set name=value     change a parameter of the bot (once for each)
   --cash 10000         the deposit
@@ -46,28 +50,31 @@ funding: a position is held for free.
                        (else TRUEFILL_PYTHON, else the app's own, else python3)
 
 The trades: a CSV with entry_time, entry_price, exit_time, exit_price and size (side, fee, reason and symbol if you have
-them), or the file of backtesting.py, Freqtrade, vectorbt, TradingView or this program's own report.
+them), or the file of backtesting.py, Freqtrade, vectorbt, TradingView or this program's own report. The size is in
+coins. Without a side a trade is a long, or a short when its size is below zero.
 
-  --market SOL         the coin of OKX's perpetual, or which market of a file that holds several
-  --days 28            the newest 28 days (as in the app), 90, or all
+  --market SOL         the coin of OKX's perpetual, or which market of a file that holds several (else what the file
+                       says, or a coin in capitals in its name: SOL_1H.csv)
+  --days 28            the newest 28 days (as in the app), 90, or all. After a bot's test the newest are its unseen days
   --yes                read the days. Without it the command says how many trades OKX has the book for and how much
                        it would download, and stops there
   --zone +7            the clock of the trades' times, when the file does not say it and its prices do not either
   --slippage yes       whether your test added slippage (yes or no), when the command asks
-  --trades             a line for each trade
+  --trades             a line for each trade of the days that were read
 
 OKX sends the book, one file a day. Each file is read, then dropped. A trade the book can not speak for gets no figure,
-and none is guessed. The candles are asked of OKX, and of Binance when they are not OKX's.
+and none is guessed. To know whose prices they are, OKX and Binance are asked for the candles around a list's trades, and
+for a bot's test OKX first, Binance when they are not OKX's.
 
-  --json               print one JSON object: the whole answer
+  --json               print one JSON object: the whole answer. The lines of text go to the messages (stderr)
 
 Only the .py files directly beside the bot come with it: no folders and no data files. What the bot prints goes to the
 messages (stderr), its last lines.
 
 A test sends nothing and downloads nothing by itself. A run works in a folder of its own and deletes it at the end (one
-stopped with Ctrl-C is deleted by the next run), and the app's folder is never opened. The bot is another matter: it runs
-like any program on this computer, with your rights. It can open files and use the network, so read a bot from somebody
-else first.
+stopped with Ctrl-C is deleted by the next run, on Windows after a day), and the app's folder is never opened. The bot is
+another matter: it runs like any program on this computer, with your rights. It can open files and use the network, so
+read a bot from somebody else first.
 
 Exit codes: 0 a result. 1 no result: the bot made a mistake or no trade, it stopped when the unseen days ran alone, no
 trade has a price, a day could not be read or was not (no --yes), the test broke off, or the answer could not be written.
@@ -86,6 +93,20 @@ pub struct Io<'a> {
 struct Stop(i32, String);
 type R<T> = Result<T, Stop>;
 fn wrong(m: impl Into<String>) -> Stop { Stop(2, m.into()) }
+
+/// The whole program: its arguments, the terminal it was started in, and the exit code.
+pub fn program(argv: &[String]) -> i32 {
+    let (mut out, mut err) = (std::io::stdout(), std::io::stderr());
+    let live = err.is_terminal();
+    run(argv, &mut Io { out: &mut out, err: &mut err, live })
+}
+
+/// The app's program was started as the command: under the name `truefill`, which is a link somebody made to it (Homebrew
+/// does), or with one of the command's words first. `argv` begins with the program's own name. Anything else opens the window.
+pub fn asked(argv: &[String]) -> bool {
+    let name = argv.first().and_then(|p| Path::new(p).file_name()).and_then(|n| n.to_str()).unwrap_or("");
+    name.eq_ignore_ascii_case("truefill") || matches!(argv.get(1).map(String::as_str), Some("test" | "fill" | "help" | "-h" | "--help" | "-V" | "--version"))
+}
 
 /// What was asked on the command line.
 #[derive(Default)]
@@ -241,13 +262,16 @@ impl Drop for Folder { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&sel
 impl Drop for Run { fn drop(&mut self) { self.h.workers.stop(); } }
 
 /// The Python that runs bots: the one asked for, else `TRUEFILL_PYTHON`, else the app's own (Truefill.app keeps it in
-/// Contents/Resources beside Contents/MacOS; a folder may keep it beside bin/), else python3 on the PATH.
+/// Contents/Resources beside Contents/MacOS, the Linux app in /usr/lib/Truefill; a folder may keep it beside bin/), else
+/// python3 on the PATH. The program itself may have been started through a link (Homebrew's bin/truefill), and macOS gives the
+/// link's path: what it leads to is looked beside, not the link.
 fn python(a: &Args) -> PathBuf {
     if let Some(p) = &a.python { return from_here(p.clone()); }
     if let Some(p) = std::env::var_os("TRUEFILL_PYTHON") { return from_here(PathBuf::from(p)); }
     let rel = if cfg!(windows) { "python/python.exe" } else { "python/bin/python3" };
-    if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) {
-        for base in [dir.join("../Resources"), dir.join(".."), dir.clone()] {
+    let me = std::env::current_exe().ok().map(|e| std::fs::canonicalize(&e).unwrap_or(e));
+    if let Some(dir) = me.as_deref().and_then(Path::parent) {
+        for base in [dir.join("../Resources"), dir.join("../lib/Truefill"), dir.join(".."), dir.to_path_buf()] {
             if base.join(rel).is_file() { return base.join(rel); }
         }
     }
@@ -270,39 +294,54 @@ fn open(a: &Args, bot: bool) -> R<Run> {
         .env("PYTHONSAFEPATH", "1").env("PYTHONDONTWRITEBYTECODE", "1").env_remove("PYTHONHOME").env_remove("PYTHONSTARTUP").env_remove("PYTHONPATH")
         .status().is_ok_and(|s| s.success());
     if !has { return Err(wrong(format!("{} can not run a bot: it is not there, or the Truefill library is not in it. Give --python, a Python with the library.", py.display()))); }
-    sweep(&std::env::temp_dir());
     let root = own_folder(&from_here(std::env::temp_dir())).map_err(|e| wrong(format!("A folder for this run could not be made in {}: {e}.", std::env::temp_dir().display())))?;
     let folder = Folder(root.clone());
+    sweep(&std::env::temp_dir(), &root);
     let h = Host::open(Config { root, python: py, pythonpath: None }).map_err(|e| wrong(format!("A folder for this run could not be made: {e}.")))?;
     Ok(Run { h, _folder: folder })
 }
 
 /// A folder nobody else has: the process, the time and a number of its own. The clock counts microseconds, and two runs of
 /// one process began in the same one (seen in the tests): they shared a folder, and the first to end deleted it under the
-/// other. So one that is there already is refused, not taken.
+/// other. So one that is there already is refused, not taken. The bot and its candles are copied into it, and on a Linux server
+/// every user shares /tmp: only its owner may look inside.
 fn own_folder(tmp: &Path) -> std::io::Result<PathBuf> {
     static RUNS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_micros()).unwrap_or(0);
     let p = tmp.join(format!("truefill-run-{}-{stamp}-{}", std::process::id(), RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
-    std::fs::create_dir(&p)?;
+    let mut b = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+    b.create(&p)?;
     Ok(p)
 }
 
 /// The run folders of runs that are gone. Ctrl-C ends the process without its `Drop`, so its folder stays: each folder
-/// names the process that made it, and one whose process is not there any more is deleted at the next start.
-fn sweep(tmp: &Path) {
+/// names the process that made it, and one whose process is not there any more is deleted at the next start. Only a folder of
+/// this user (`mine`, this run's own, says who that is), and never what a link leads to.
+fn sweep(tmp: &Path, mine: &Path) {
     let me = std::process::id();
     for e in std::fs::read_dir(tmp).into_iter().flatten().flatten() {
         let name = e.file_name();
         let Some(pid) = name.to_str().and_then(|n| n.strip_prefix("truefill-run-")).and_then(|r| r.split('-').next()).and_then(|p| p.parse::<u32>().ok()) else { continue };
-        if pid != me && e.path().is_dir() && gone(pid, &e) { let _ = std::fs::remove_dir_all(e.path()); }
+        if pid != me && e.metadata().is_ok_and(|m| m.is_dir() && same_owner(&m, mine)) && gone(pid, &e) { let _ = std::fs::remove_dir_all(e.path()); }
     }
 }
 
+#[cfg(unix)]
+fn same_owner(m: &std::fs::Metadata, mine: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(mine).is_ok_and(|x| x.uid() == m.uid())
+}
+
+#[cfg(not(unix))]
+fn same_owner(_: &std::fs::Metadata, _: &Path) -> bool { true }
+
 /// `kill -0` only asks whether the process is there (and ours: a process of another user is not the run that made
-/// this user's folder).
+/// this user's folder). Linux says it in /proc, and a small server or container has no `kill` program at all.
 #[cfg(unix)]
 fn gone(pid: u32, _: &std::fs::DirEntry) -> bool {
+    if cfg!(target_os = "linux") && Path::new("/proc/self").exists() { return !Path::new(&format!("/proc/{pid}")).exists(); }
     Command::new("kill").args(["-0", &pid.to_string()]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| !s.success())
 }
 
@@ -492,18 +531,19 @@ fn go(a: &Args, io: &mut Io, doc: &mut Value) -> R<()> {
         doc["test"] = t.clone();
         return Err(Stop(1, note.unwrap_or("The bot made no trade.").to_string()));
     }
+    let lev = t["lev"].as_f64().unwrap_or(1.0);
     let sides = format!(" ({} long, {} short)", group(n(&t["sides"]["long"]["n"])), group(n(&t["sides"]["short"]["n"])));
     say(io, a.json, format!("{}  {}  {}{sides}", t["bot"]["name"].as_str().unwrap_or(&name), usd(f(&all["net"])), plural(n(&all["n"]), "trade", "trades")));
-    say(io, a.json, format!("won {:.0}%   worst drop {:.1}%   Sharpe {:.2}   fees {} at {}% a side", f(&all["win"]) * 100.0, f(&all["dd"]) * 100.0, f(&all["sharpe"]),
-        usd(f(&t["money"]["fees"])).trim_start_matches('+'), trim(f(&t["fee"]) * 100.0)));
+    say(io, a.json, format!("won {:.0}%   worst drop {:.1}%   Sharpe {:.2}   fees {} at {}% a side{}", f(&all["win"]) * 100.0, f(&all["dd"]) * 100.0, f(&all["sharpe"]),
+        usd(f(&t["money"]["fees"])).trim_start_matches('+'), trim(f(&t["fee"]) * 100.0), if lev == 1.0 { String::new() } else { format!("   leverage {}x", trim(lev)) }));
     if let Some(x) = note { say(io, a.json, x); }
     // the report's two warnings about sizes, in its words
     if let Some(k) = t["tiny"].as_u64().filter(|k| *k > 0) {
         say(io, a.json, format!("{} of $1 or less: a plain number is dollars, so buy(0.5) buys half a dollar. Half the balance is buy(\"50%\").", plural(k, "order", "orders")));
     }
     if t["larger"].is_object() {
-        say(io, a.json, format!("{} larger than the balance, up to {}x: filled as asked. A venue would want leverage for that (--leverage), or ask for 100% or less.",
-            plural(n(&t["larger"]["n"]), "order was", "orders were"), trim(f(&t["larger"]["most"]))));
+        say(io, a.json, format!("{} larger than the balance, up to {}x: filled as asked. A venue would want leverage for that: ask for 100% or less and give --leverage {}.",
+            plural(n(&t["larger"]["n"]), "order was", "orders were"), trim(f(&t["larger"]["most"])), trim(f(&t["larger"]["most"]) * lev)));
     }
     // the app keeps the last days unseen while a bot is tuned (100 unless Settings says otherwise, at most half the range):
     // the figure above holds them, so the stretch is named with what the bot made there (#899, an outside developer)
@@ -516,7 +556,10 @@ fn go(a: &Args, io: &mut Io, doc: &mut Value) -> R<()> {
         if s.is_object() { told.push(format!("{} in the {} before", usd(f(&s["net"])), days(f(&t["span"]["search"])))); }
         if u.is_object() { told.push(format!("{} in {} on those days", usd(f(&u["net"])), plural(n(&u["n"]), "trade", "trades"))); }
         let figures = if told.is_empty() { String::new() } else { format!(" {} alone from {}: {}.", if told.len() == 2 { "Each tested" } else { "Tested" }, cap.trim_start_matches('+').trim_end_matches(".00"), told.join(", ")) };
-        say(io, a.json, format!("The figure holds the last {}, which the app keeps unseen while you tune.{figures}", days(f(&t["span"]["unseen"]))));
+        let note = format!("The figure holds the last {}, which the app keeps unseen while you tune.{figures}", days(f(&t["span"]["unseen"])));
+        say(io, a.json, &note);
+        // who reads the JSON sees no line: the same words there, under the name the Python command gives them
+        doc["unseen_note"] = json!(note);
     }
     say(io, a.json, "A CSV has no funding: positions were held for free.");
     // a bot written for another timeframe runs on these candles all the same: said, so the figure is not taken for that one
@@ -525,8 +568,9 @@ fn go(a: &Args, io: &mut Io, doc: &mut Value) -> R<()> {
         let market = b["market"].as_str().filter(|m| !m.is_empty()).map(|m| format!("{m} ")).unwrap_or_default();
         say(io, a.json, format!("{} is written for {market}{tf} and was tested on {}, candles of {}.", b["name"].as_str().unwrap_or("The bot"), file_name(data), bars_of(csv_tf)));
     }
-    // the app's test warms the indicators up on the first 300 candles, and on fewer when the file is short
-    if bars < 302 { say(io, a.json, format!("Only {}: the test trades from {}, the candles before warm the indicators up.", plural(bars, "candle", "candles"), when(t["t0"].as_i64().unwrap_or(0)))); }
+    // the app's test warms the indicators up on the first 300 candles, and on fewer when the file is short: the line above names
+    // the whole file, and the profit is of what comes after them
+    say(io, a.json, format!("Traded from {} on: the {} before only warm the indicators up.", when(t["t0"].as_i64().unwrap_or(0)), plural(n(&t["i0"]), "candle", "candles")));
     doc["test"] = t.clone();
     // the whole went through and a part of it did not: the figures stand above, and the run is not a success
     let stopped: Vec<String> = t["alone"].as_array().into_iter().flatten().map(|e| {
@@ -605,10 +649,33 @@ mod tests {
         // 4194305 is past the highest process id Linux and macOS give
         let names = [format!("truefill-run-{}-1", std::process::id()), "truefill-run-4194305-1".into(), "truefill-run-x".into(), "other".into()];
         for d in &names { std::fs::create_dir_all(tmp.join(d)).unwrap(); }
-        sweep(&tmp);
+        // a link with the name of a run's folder: neither it nor what it leads to is touched
+        std::os::unix::fs::symlink(tmp.join("other"), tmp.join("truefill-run-4194306-1")).unwrap();
+        // root owns `/`: a folder of another user is not this run's to delete
+        let other_user = std::fs::metadata("/").ok().filter(|m| !same_owner(m, &tmp)).is_some();
+        if other_user { sweep(&tmp, Path::new("/")); assert!(tmp.join(&names[1]).exists(), "another user's folder was deleted"); }
+        sweep(&tmp, &tmp);
         let left: Vec<bool> = names.iter().map(|d| tmp.join(d).exists()).collect();
+        let link = tmp.join("truefill-run-4194306-1").is_symlink();
         let _ = std::fs::remove_dir_all(&tmp);
-        assert_eq!(left, [true, false, true, true]);
+        assert_eq!((left, link), (vec![true, false, true, true], true));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_runs_folder_is_its_owners_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let p = own_folder(&std::env::temp_dir()).unwrap();
+        let mode = std::fs::metadata(&p).unwrap().permissions().mode() & 0o777;
+        let _ = std::fs::remove_dir(&p);
+        assert_eq!(mode, 0o700);
+    }
+
+    #[test]
+    fn the_app_knows_when_it_is_asked_as_the_command() {
+        let is = |s: &str| asked(&args(s));
+        for yes in ["/opt/homebrew/bin/truefill test bot.py", "truefill", "truefill tset bot.py", "/Applications/Truefill.app/Contents/MacOS/truefill-app test bot.py --data x.csv", "truefill-app fill trades.csv", "truefill-app --version", "truefill-app --help"] { assert!(is(yes), "{yes}"); }
+        for no in ["/Applications/Truefill.app/Contents/MacOS/truefill-app", "truefill-app --self-check", "truefill-app -psn_0_12345", "/usr/bin/truefill-app /data/test"] { assert!(!is(no), "{no}"); }
     }
 
     /// A disk that is full from the byte `left` on.

@@ -80,6 +80,10 @@ function Player({ d, at }: { d: Answer; at: number | null }) {
     };
     area(i0, END, p.ln, alpha(p.low, 0.1));
     if (k > i0 + step) area(i0, k, p.up, alpha(p.up, 0.22));
+    if (T.split < T.i1) {
+      g.font = '600 11px ' + FONT; g.textAlign = 'left'; g.textBaseline = 'top'; g.fillStyle = p.tr;
+      if (g.measureText('Unseen days').width + 12 < X(END) - X(T.split)) g.fillText('Unseen days', X(T.split) + 6, 5);
+    }
     for (const t of tr) { const x = X(t.j), m = Math.abs(t.net) / span.mx * 12; g.fillStyle = alpha(t.net > 0 ? p.up : p.dn, t.j <= st.i ? 1 : 0.35); if (t.net > 0) g.fillRect(x - 1, BT + 8 - m * 0.6, 2, m * 0.6); else g.fillRect(x - 1, BT + 8, 2, m * 0.6); }
     g.strokeStyle = p.ink; g.lineWidth = 2; g.beginPath(); g.moveTo(X(st.i), 2); g.lineTo(X(st.i), h - 18); g.stroke();
     g.fillStyle = p.ink; g.beginPath(); g.arc(X(st.i), Y(eqAt(k)), 5, 0, 7); g.fill();
@@ -103,8 +107,9 @@ function Player({ d, at }: { d: Answer; at: number | null }) {
     if (posEl.current) { posEl.current.style.background = pos ? (u >= 0 ? 'var(--up)' : 'var(--dn)') : 'var(--rai)'; posEl.current.style.color = pos ? 'var(--inkon)' : 'var(--mid)'; }
     put(sideEl.current, pos ? `${pos.side > 0 ? 'Long' : 'Short'} ${pos.q.toFixed(pos.q >= 100 ? 0 : pos.q >= 1 ? 1 : 4)} ${coin}` : 'No position');
     if (coinEl.current) coinEl.current.style.display = pos ? 'inline-flex' : 'none';
-    put(pnlEl.current, pos ? money(u, 0) : 'Waiting');
-    put(inEl.current, pos ? 'Entry ' + price(pos.inp) : 'for the next trade');
+    const more = tr.length > 0 && tr[tr.length - 1].i > k;
+    put(pnlEl.current, pos ? money(u, 0) : more ? 'Waiting' : 'Done');
+    put(inEl.current, pos ? 'Entry ' + price(pos.inp) : more ? 'for the next trade' : 'no more trades');
     put(stEl.current, pos && pos.stop != null ? 'Stop ' + price(pos.stop) : '');
     put(tkEl.current, pos && pos.take != null ? 'Take ' + price(pos.take) : '');
     if (done !== st.shown) { st.shown = done; setShown(done); }

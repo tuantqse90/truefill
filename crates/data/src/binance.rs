@@ -32,7 +32,8 @@ const FUNDING_PAGE: usize = 1_000;
 pub(crate) const STAT_PAGE: usize = 500;
 /// How far back the figures under `/futures/data` go.
 pub(crate) const STAT_REACH: i64 = 30 * DAY;
-const TAKER_FEE: f64 = 0.0005;
+/// The first stock perpetual was listed here (TSLAUSDT, 28 Jan 2026 14:30 UTC); metals came before it and pay no dividend.
+const FIRST_STOCK: i64 = 1_769_610_600_000;
 /// The gap after a call to an endpoint with its own, tighter limit (funding: 500 calls in 5 minutes).
 const SLOW_GAP_MS: u64 = 1_200;
 
@@ -43,6 +44,12 @@ static PACE: Limiter = Limiter::new("binance", 550, None, Some(1_200));
 pub struct Binance;
 
 impl Binance {
+    /// What a regular account pays a side on a coin's contract: resting, taking.
+    pub const FEES: (f64, f64) = (0.0002, 0.0005);
+    /// The same on a contract that is marked `stock` (stocks, funds, metals, currencies). An offer of the venue since 31 March 2026
+    /// 02:00 UTC "until further notice" (its notice "Trading Fee Discount for TradFi Perps", 4 November 2026): it can end any day.
+    pub const STOCK_FEES: (f64, f64) = (0.0, 0.0004);
+
     pub fn new() -> Binance {
         Binance
     }
@@ -144,6 +151,7 @@ fn parse_markets(info: &Value, tickers: Option<&Value>, premium: Option<&Value>,
         let filter = |kind: &str, field: &str| s["filters"].as_array().into_iter().flatten().find(|f| f["filterType"].as_str() == Some(kind)).and_then(|f| f[field].as_str()).and_then(decimals_of);
         let t = tick.get(symbol);
         let interval_hours = hours.get(symbol).and_then(|h| num(&h["fundingIntervalHours"])).filter(|h| *h > 0.0).unwrap_or(8.0);
+        let stock = s["contractType"].as_str() == Some("TRADIFI_PERPETUAL");
         out.push(Market {
             venue: "binance".into(),
             symbol: symbol.to_string(),
@@ -153,10 +161,11 @@ fn parse_markets(info: &Value, tickers: Option<&Value>, premium: Option<&Value>,
             volume_24h: t.map(|t| fig(&t["quoteVolume"])).unwrap_or(f64::NAN),
             funding: prem.get(symbol).map(|p| fig(&p["lastFundingRate"]) * 100.0 / interval_hours).unwrap_or(f64::NAN),
             open_interest: f64::NAN,
-            taker_fee: TAKER_FEE,
+            taker_fee: if stock { Binance::STOCK_FEES.1 } else { Binance::FEES.1 },
             // The step a price or a size moves by; `pricePrecision` alone says 4 for SOL, whose prices move by 0.01.
             price_decimals: filter("PRICE_FILTER", "tickSize").or_else(|| int(&s["pricePrecision"]).map(|x| x.max(0) as u32)).unwrap_or(0),
             size_decimals: filter("LOT_SIZE", "stepSize").or_else(|| int(&s["quantityPrecision"]).map(|x| x.max(0) as u32)).unwrap_or(0),
+            stock: Some(stock),
         });
     }
     busiest_first(&mut out);
@@ -206,6 +215,22 @@ fn parse_funding(v: &Value) -> Result<Vec<(i64, f64)>, Error> {
     }
     out.sort_by_key(|e| e.0);
     Ok(out)
+}
+
+/// Payments at the venue's own times as the store files them: one record a minute, the sum of what was paid in it. A row that comes
+/// twice, the same time and the same rate, is one payment.
+fn per_minute(mut rows: Vec<(i64, f64)>) -> Vec<(i64, f64)> {
+    rows.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    rows.dedup();
+    let mut out: Vec<(i64, f64)> = Vec::with_capacity(rows.len());
+    for (t, pct) in rows {
+        let t = filed_under(t);
+        match out.last_mut() {
+            Some(last) if last.0 == t => last.1 += pct,
+            _ => out.push((t, pct)),
+        }
+    }
+    out
 }
 
 /// One figure of a `/futures/data` answer `[{timestamp, <field>, ...}]` as `(ms, value x scale)`.
@@ -283,6 +308,9 @@ impl Venue for Binance {
     /// Binance stamps the settlement, a millisecond or two after the hour, and the percent is for the whole
     /// interval it closes (8, 4 or 1 hours). The time returned is that instant rounded to the nearest minute and
     /// moved one minute back, so the payment lands on the bar that CLOSES at the settlement, on every timeframe.
+    ///
+    /// A stock's dividend is a payment of its own (`rateType` Special) a second after the regular one, or a few milliseconds: both
+    /// fall into one minute and are added up. SPYUSDT, 18 Dec 2026 01:00 UTC: 0.0025 % and -0.3262 %.
     fn funding(&self, symbol: &str, from: i64, to: i64) -> Result<Vec<(i64, f64)>, Error> {
         let end = to.min(now_ms()) + MINUTE + MINUTE / 2;
         let mut start = from + MINUTE / 2;
@@ -292,15 +320,19 @@ impl Venue for Binance {
             let v = self.get("/fapi/v1/fundingRate", &format!("symbol={sym}&startTime={start}&endTime={end}&limit={FUNDING_PAGE}"), SLOW_GAP_MS)?;
             let rows = parse_funding(&v)?;
             let Some(last) = rows.last().map(|e| e.0) else { break };
-            out.extend(rows.iter().map(|(t, pct)| (filed_under(*t), *pct)).filter(|e| e.0 >= from && e.0 <= to));
-            if rows.len() < FUNDING_PAGE || last < start {
+            let n = rows.len();
+            out.extend(rows);
+            if n < FUNDING_PAGE || last < start {
                 break;
             }
             start = last + 1;
         }
-        out.sort_by_key(|e| e.0);
-        out.dedup_by_key(|e| e.0);
-        Ok(out)
+        Ok(per_minute(out).into_iter().filter(|e| e.0 >= from && e.0 <= to).collect())
+    }
+
+    /// Before 0.1.8 the second payment of a minute was left out: only the stock markets have any, and the first of them was listed then.
+    fn funding_way(&self) -> (u32, i64) {
+        (2, FIRST_STOCK)
     }
 
     /// Every timeframe goes back to the listing of the market.
@@ -343,6 +375,8 @@ mod tests {
         assert!((list[1].funding - 0.01 / 4.0).abs() < 1e-12, "listed with 4 hours");
         assert_eq!((list[1].price_decimals, list[1].size_decimals), (3, 1));
         assert!(list[2].price.is_nan() && list[2].funding.is_nan());
+        assert_eq!(list.iter().map(|m| m.stock).collect::<Vec<_>>(), [Some(false), Some(false), Some(true)], "TSLA is a stock contract");
+        assert_eq!(list.iter().map(|m| m.taker_fee).collect::<Vec<_>>(), [0.0005, 0.0005, 0.0004], "and a stock contract has its own fee");
         assert!(parse_markets(&json!({ "code": -1, "msg": "x" }), None, None, None).is_err());
         assert_eq!((decimals_of("0.0100"), decimals_of("1"), decimals_of("0.00001000"), decimals_of("x"), decimals_of("0")), (Some(2), Some(0), Some(5), None, None));
     }
@@ -400,6 +434,14 @@ mod tests {
         let f = parse_funding(&v).unwrap();
         assert_eq!((f[0].0, f[1].0), (1796745600000, 1796774400001));
         assert!((f[0].1 - 0.00482).abs() < 1e-12 && (f[1].1 + 0.003211).abs() < 1e-12);
+        // a stock's dividend, a second after the regular payment (SPYUSDT, 18 Dec 2026) or milliseconds after it: both are paid
+        let two = |gap: i64| per_minute(vec![(1797552000001, 0.0), (1797555600001, 0.002475), (1797555600001 + gap, -0.326173), (1797580800001, 0.013812)]);
+        for gap in [1_001, 11, 0] {
+            assert_eq!(two(gap).iter().map(|e| e.0).collect::<Vec<_>>(), [1797552000000 - 60_000, 1797555600000 - 60_000, 1797580800000 - 60_000]);
+            assert!((two(gap)[1].1 - (0.002475 - 0.326173)).abs() < 1e-12);
+        }
+        // the same row handed over twice is one payment
+        assert_eq!(per_minute(vec![(1797555600001, 0.5), (1797555600001, 0.5)]), [(1797555540000, 0.5)]);
         // Both settlements are filed one minute before the hour they were charged at.
         assert_eq!((filed_under(f[0].0), filed_under(f[1].0)), (1796745600000 - 60_000, 1796774400000 - 60_000));
 

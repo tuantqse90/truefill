@@ -68,6 +68,7 @@ fn a_maker_bot_on_a_recording_answers_the_same_however_it_is_read() {
     let st = call(&h, "quote.state", json!({ "market": m }));
     let names: Vec<&str> = st["makers"].as_array().unwrap().iter().filter_map(|b| b["name"].as_str()).collect();
     assert!(names.contains(&"Lean") && names.contains(&"Broken"), "{}", st["makers"]);
+    assert_eq!(st["keep_tests"], 20, "the screen says how many tests are kept before the oldest goes");
     let rows = call(&h, "bots.list", json!({}));
     let row = rows.as_array().unwrap().iter().find(|r| r["file"] == "lean.py").unwrap();
     assert_eq!((row["name"].as_str(), row["done"]["code"].as_bool()), (Some("Lean"), Some(true)), "{row}");

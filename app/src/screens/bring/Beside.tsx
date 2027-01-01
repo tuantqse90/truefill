@@ -3,7 +3,7 @@
 // carries the chart's own time zone, and seven hours off every trade "differs".
 import { ReactNode, useEffect, useRef, useState } from 'react';
 import { Surface } from '../../chart/Surface';
-import { clamp, dday, dfull, dtime, money, price, tfName, tone } from '../../fmt';
+import { clamp, dday, dfull, dtime, holdsUnseen, money, price, tfName, tone } from '../../fmt';
 import { go, Screen, seg } from '../../router';
 import { rpc, RpcError, useRpc } from '../../rpc';
 import { alpha, FONT, P } from '../../theme';
@@ -85,19 +85,20 @@ function Box({ title, children }: { title: ReactNode; children?: ReactNode }) {
 function First({ d, onZone, busy }: { d: Answer; onZone: (z: number) => void; busy: boolean }) {
   const grey = { color: 'var(--mid)' }, o = d.off;
   const same = o ? (o.same ? `the first ${o.same === 1 ? 'trade is' : `${count(o.same)} trades are`} the same` : 'most trades fall on the same bars') : '';
+  const drops = d.checked ? ' What was checked on the old clock is dropped.' : '';
   const pick = <label style={grey}>Times read as <select value={d.zone} disabled={busy} aria-label="The clock of the file" onChange={(e) => onZone(+e.target.value)} style={{ ...plain, width: `${zone(d.zone).length + 3}ch` }}>{ZONES.map((z) => <option key={z} value={z}>{zone(z)}</option>)}</select></label>;
   return (
     <>
       {o ? (
         <Box title={`The file is ${o.bar && Math.abs(o.ms) < HOUR ? 'one bar' : long(o.ms)} ${o.ms > 0 ? 'ahead' : 'behind'}`}>
           {!d.known && ZONES.includes(o.zone) ? (
-            <><div style={grey}>Look at the time zone first. Read as {zone(o.zone)}, {same}.{o.bar ? ' It is also one bar: the file may name another bar than the one its orders filled on.' : ''}</div>
+            <><div style={grey}>Look at the time zone first. Read as {zone(o.zone)}, {same}.{o.bar ? ' It is also one bar: the file may name another bar than the one its orders filled on.' : ''}{drops}</div>
               <B2 kind="ink" h={42} style={{ borderRadius: 10 }} disabled={busy} onClick={() => onZone(o.zone)}>Read the file as {zone(o.zone)}</B2></>
           ) : <div style={grey}>{d.known ? 'The clock of the file is known, so it is not the time zone. ' : ''}{o.bar ? 'The file may name another bar than the one its orders filled on. ' : ''}Moved by that much, {same}.</div>}
         </Box>
       ) : d.none ? (
         <Box title="No trade is on the same bar">
-          {d.known ? <div style={grey}>The clock of the file is known, so it is not the time zone.</div> : <><div style={grey}>Look at the time zone first. The file does not name one.</div>{pick}</>}
+          {d.known ? <div style={grey}>The clock of the file is known, so it is not the time zone.</div> : <><div style={grey}>Look at the time zone first. The file does not name one.{drops}</div>{pick}</>}
         </Box>
       ) : d.turned !== null ? (
         <Box title={`From here on, the file is ${long(d.turned)} ${d.turned > 0 ? 'ahead' : 'behind'}`}>
@@ -128,7 +129,7 @@ function Facts({ d }: { d: Answer }) {
 function Sums({ d }: { d: Answer }) {
   const rows: [string, ReactNode, ReactNode][] = [
     ['Trades', count(d.a.n), count(d.b.n)], ['Net', money(d.a.net, 0), money(d.b.net, 0)],
-    ['Fees', d.fees ? money(d.a.fee, 0, false) : 'None in it', money(d.b.fee, 0, false)],
+    ['Fees', d.fees ? money(d.a.fee, 0, false) : 'Not in the file', money(d.b.fee, 0, false)],
     // funding is in the net of a perpetual's test here, and in few other testers'
     ...(Math.abs(d.a.fund) + Math.abs(d.b.fund) >= 0.005 ? [['Funding', money(-d.a.fund, 0), money(-d.b.fund, 0)] as [string, ReactNode, ReactNode]] : []),
   ];
@@ -162,7 +163,7 @@ function Rows({ d }: { d: Answer }) {
     <>
       <div style={{ display: 'grid', gridTemplateColumns: COLS, alignItems: 'center', height: 42, flex: 'none', padding: '0 20px', fontSize: 13, color: 'var(--mid)', borderTop: d.candles ? '1px solid var(--ln)' : undefined }}><span>Bar, UTC</span><span>{who}</span><span>Truefill</span></div>
       <div ref={box} className="scroll" style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
-        {d.rows.length ? d.rows.map(row) : <Note title="No trade on the days both know">The file and the test do not run over the same days.</Note>}
+        {d.rows.length ? d.rows.map(row) : <Note title="No trade on the days both know">{d.t0 > d.t1 ? 'The file and the test do not run over the same days.' : 'Neither has a trade on the days they share.'}</Note>}
       </div>
       <div style={{ flex: 'none', padding: '12px 20px 14px', borderTop: '1px solid var(--ln)', fontSize: 13, lineHeight: 1.5, color: 'var(--mid)' }}>
         The same means: opened on the same bar, on the same side. The prices may differ a little, because the two venues do.
@@ -211,11 +212,14 @@ function Pick({ id, choose }: { id: string; choose: boolean }) {
   );
   return (
     <Card style={{ borderRadius: 12, flex: 1 }}>
-      <div style={{ padding: '16px 20px 14px', flex: 'none', fontSize: 24, fontWeight: 650, letterSpacing: '-.025em', borderBottom: '1px solid var(--ln)' }}>Which test?</div>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '16px 20px 14px', flex: 'none', borderBottom: '1px solid var(--ln)' }}>
+        <span style={{ fontSize: 24, fontWeight: 650, letterSpacing: '-.025em' }}>Which test?</span><Grow />
+        {tests.some(holdsUnseen) ? <span style={{ fontSize: 13, color: 'var(--mid)' }}>Net profit is over all days, the unseen days too.</span> : null}
+      </div>
       <div className="scroll" style={{ flex: 1 }}>
         <Table widths={[21, 19, 22, 11, 12, 15]} head={['Bot', left('Market'), left('Numbers'), 'Trades', 'Net profit', 'Tested']} onRow={(i) => go(`bring/${id}/beside?test=${tests[i].id}`)}
           rows={tests.map((t) => [
-            <button key="b" type="button" onClick={(e) => { e.stopPropagation(); go(`bring/${id}/beside?test=${t.id}`); }} style={{ ...plain, textDecoration: 'none', fontWeight: 600 }}>{t.name || t.file}</button>,
+            <button key="b" type="button" onClick={(e) => { e.stopPropagation(); go(`bring/${id}/beside?test=${t.id}`); }} style={{ ...plain, textDecoration: 'none', fontWeight: 600 }}>{t.file.replace(/\.py$/, '')}</button>,
             left(<Named s={t.market.symbol} z={16}>{marketName(t.market)}</Named>), left(Object.entries(t.params ?? {}).map(([k, v]) => numText(v, { percent: !!t.percent?.includes(k) })).join(' / ')),
             count(t.n), <span key="n" style={{ color: tone(t.net), fontWeight: 600 }}>{money(t.net, 0)}</span>, dtime(t.t),
           ])} />

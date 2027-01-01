@@ -10,8 +10,9 @@ import { money, p2, price } from '../../fmt';
 import { rpc } from '../../rpc';
 import { alpha, FONT, P } from '../../theme';
 import { Card, Grow, Icon, Pills, useDebounced } from '../../ui';
-import { Clicked, Costs, Stage, Win } from './types';
+import { Clicked, Costs, HOLDS, Stage, Win } from './types';
 
+const AGAINST = 'Against the price you saw. The fee comes on top.';
 const clock = (t: number) => { const d = new Date(t); return p2(d.getUTCHours()) + ':' + p2(d.getUTCMinutes()) + ':' + p2(d.getUTCSeconds()); };
 const rgb = (c: string) => [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16));
 const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
@@ -113,12 +114,13 @@ export function Book({ market, win, bounds, sizes, delay0, onWin }: { market: Ma
 
   const f = hit && hit.t === t ? hit.fill : null, len = win.t1 - win.t0;
   // the figures follow the window down to its smallest size (1240 wide), and go on a second line before they leave the card
-  const fig = (label: string, value: string, c?: string, big: number | string = 'clamp(27px, calc(27px + (100vw - 1240px) * .035), 34px)') => (
-    <div style={{ whiteSpace: 'nowrap' }}>
+  const fig = (label: string, value: string, c?: string, big: number | string = 'clamp(27px, calc(27px + (100vw - 1240px) * .035), 34px)', title?: string) => (
+    <div title={title} style={{ whiteSpace: 'nowrap' }}>
       <div style={{ fontSize: 12.5, color: 'var(--mid)' }}>{label}</div>
       <div style={{ fontSize: big, fontWeight: 650, letterSpacing: '-.035em', lineHeight: 1.15, color: c || 'var(--ink)' }}>{value}</div>
     </div>
   );
+  const filled = costs && costs.thin ? `At ${costs.thin} of ${costs.n + costs.thin} moments the order could not be filled whole, or the recording has a hole. They are not in this figure.` : undefined;
   const move = (d: number) => { const t0 = clamp(win.t0 + d, bounds.t0, Math.max(bounds.t0, bounds.t1 - len)); onWin({ t0, t1: t0 + len }); };
   const nav = (label: string, icon: 'back' | 'fwd', d: number, off: boolean) => <button type="button" aria-label={label} title={label} disabled={off} onClick={() => move(d)} style={{ width: 28, height: 28, display: 'grid', placeItems: 'center', border: 0, borderRadius: 7, background: 'var(--rai)', color: 'var(--ink)', opacity: off ? 0.4 : 1, padding: 0 }}><Icon n={icon} s={14} /></button>;
   const range = (id: string, label: string, min: number, max: number, step: number, v: number, on: (v: number) => void, text: string, w: number) => (
@@ -135,16 +137,17 @@ export function Book({ market, win, bounds, sizes, delay0, onWin }: { market: Ma
         {f ? <>
           {fig('You saw', price(f.saw))}
           {fig('You got', price(f.got), 'var(--tr)')}
-          {fig('Cost', money(-f.cost), f.cost > 0 ? 'var(--dn)' : 'var(--up)')}
-          {fig('Cost, bps', f.bps.toFixed(2))}
+          {/* both against the price at the click, and both below zero when the order got a better one */}
+          {fig('Cost', money(f.cost, 2, false), f.cost > 0 ? 'var(--dn)' : 'var(--up)', undefined, AGAINST)}
+          {fig('Cost, bps', f.bps.toFixed(2), undefined, undefined, AGAINST)}
           {fig('Price levels used', String(f.levels))}
           {/* a thin book (Kuru's, or any at a big size) ends before the order does: say how much found nothing */}
-          {f.left > 0 && f.coins > 0 ? fig('Not filled', `${Math.max(1, Math.round((f.left / f.coins) * 100))}%`, 'var(--dn)') : null}
+          {f.left > 0 && f.coins > 0 ? fig('Not filled', `${Math.max(1, Math.round((f.left / f.coins) * 100))}%`, 'var(--dn)', undefined, HOLDS[market.venue]) : null}
         </> : <div style={{ fontSize: 14, color: 'var(--mid)' }}>{hit && hit.t === t && hit.message ? hit.message : stage && stage.empty ? 'Nothing was recorded in this stretch.' : 'Click the book to place an order at that moment.'}</div>}
         {costs ? (
           <div style={{ display: 'flex', gap: 'inherit', marginLeft: 'auto' }}>
-            {costs.avg_bps !== null ? fig('Average moment', costs.avg_bps.toFixed(2) + ' bps', undefined, 20) : null}
-            {costs.worst_bps !== null ? fig('Worst moment', costs.worst_bps.toFixed(2) + ' bps', undefined, 20) : null}
+            {costs.avg_bps !== null ? fig(`Average moment${costs.thin ? ', if filled' : ''}`, costs.avg_bps.toFixed(2) + ' bps', undefined, 20, filled) : null}
+            {costs.worst_bps !== null ? fig(`Worst moment${costs.thin ? ', if filled' : ''}`, costs.worst_bps.toFixed(2) + ' bps', undefined, 20, filled) : null}
           </div>
         ) : null}
       </div>

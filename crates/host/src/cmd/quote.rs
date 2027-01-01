@@ -97,6 +97,9 @@ pub struct Run {
     #[serde(default)]
     pub why: Option<String>,
     pub answer: Quoted,
+    /// A test: recordings that could not be read. What they hold is left out.
+    #[serde(default)]
+    pub unread: Vec<String>,
     /// The Truefill that made it. A Kuru run made before 0.1.4 was priced on a book that already showed the next
     /// change at each minute mark (#846); a run saved before 0.1.4 has none.
     #[serde(default)]
@@ -119,15 +122,16 @@ pub struct Maker {
 
 /// What a resting order pays on a venue's base account: `(fee, from, sentence)`. The venue's own fee page (read
 /// 18 Dec 2026); on Kuru the market's contracts, which set it per market (`truefill_data::Kuru::fees`).
-fn maker_fee(venue: &str, symbol: &str) -> (f64, &'static str, String) {
+fn maker_fee(h: &Host, venue: &str, symbol: &str) -> (f64, &'static str, String) {
     match venue {
-        "lighter" => (0.0, "venue", "Lighter's standard account charges no fee.".into()),
+        "lighter" => (0.0, "venue", "Lighter's Standard account pays no fee.".into()),
         "hyperliquid" => (0.00015, "venue", "Hyperliquid's base tier: 0.015% on a resting order.".into()),
-        "binance" => (0.0002, "venue", "Binance futures, regular account: 0.02% on a resting order.".into()),
+        "binance" if super::app::binance_stock(h, venue, symbol) => (truefill_data::Binance::STOCK_FEES.0, "venue", "Binance takes no fee on a resting order in its contracts on stocks, metals and currencies. It says so since 31 March 2026, until further notice.".into()),
+        "binance" => (truefill_data::Binance::FEES.0, "venue", "Binance futures, regular account: 0.02% on a resting order.".into()),
         "okx" => (0.0002, "venue", "OKX swaps, regular account: 0.02% on a resting order.".into()),
         "kuru" => match truefill_data::Kuru::new().fees(symbol) {
             Ok(f) => (f.maker, "chain", format!("Read from Kuru's {symbol} market on the chain: {} on a resting order for an account with no fee tier, {} on a taking one.", pct(f.maker), pct(f.taker))),
-            Err(_) => (0.0001, "venue", "Kuru's base tier: 0.01% on a resting order. The market's own rate could not be read from the chain just now.".into()),
+            Err(_) => (0.00015, "venue", "Kuru's base tier: 0.015% on a resting order. The market's own rate could not be read from the chain just now.".into()),
         },
         _ => (0.0, "unknown", "This venue's fee on a resting order is not known here: 0 until you set it.".into()),
     }
@@ -136,7 +140,7 @@ fn maker_fee(venue: &str, symbol: &str) -> (f64, &'static str, String) {
 /// What a taking fill pays: on Kuru the market's rate from the chain, elsewhere the app's setting for the venue.
 fn taker_fee(h: &Host, venue: &str, symbol: &str) -> f64 {
     if venue == "kuru" { if let Ok(f) = truefill_data::Kuru::new().fees(symbol) { return f.taker; } }
-    super::app::settings(h)["fees"][venue].as_f64().unwrap_or(0.0)
+    super::app::taker_fee(h, venue, symbol).unwrap_or(0.0)
 }
 
 /// A share as a percent for a sentence: 0.0001 is "0.01%".
@@ -152,7 +156,7 @@ fn delays(venue: &str) -> (u64, u64, &'static str) {
     match venue {
         "lighter" => (50, 350, "Lighter holds a cancel 300 ms there, and lets a quote that only rests straight through."),
         "kuru" => (400, 400, "On Kuru each is a transaction, in a block about every 300 ms."),
-        _ => (100, 100, "That is the time to the venue and back."),
+        _ => (100, 100, "That is a guess of the time to the venue."),
     }
 }
 
@@ -186,7 +190,7 @@ fn rule_of(a: &Value, venue: &str) -> Result<Rule, Fail> {
 fn cfg_of(h: &Host, a: &Value, m: &Mk) -> Result<(QuoteCfg, String), Fail> {
     let venue = m.venue.as_str();
     let rule = rule_of(a, venue)?;
-    let (fee, from, _) = maker_fee(venue, &m.symbol);
+    let (fee, from, _) = maker_fee(h, venue, &m.symbol);
     let (maker_fee, fee_from) = match a["maker_fee"].as_f64() {
         Some(x) if x.is_finite() && x.abs() < 0.01 => (x, "set"),
         Some(_) => return Err(bad("The maker fee is a share of each trade, under 1% either way.")),
@@ -317,7 +321,7 @@ fn state(h: &Arc<Host>, a: &Value) -> Res {
     let m = market_of(h, a).ok().or_else(|| markets.first().map(|r| Mk { venue: r["venue"].as_str().unwrap_or("").into(), symbol: r["symbol"].as_str().unwrap_or("").into() }));
     let Some(m) = m else { return Ok(json!({ "market": null, "markets": markets, "makers": makers(h), "runs": list(h) })) };
     let (_, parts) = stretches(h, &m)?;
-    let (fee, fee_from, fee_note) = maker_fee(&m.venue, &m.symbol);
+    let (fee, fee_from, fee_note) = maker_fee(h, &m.venue, &m.symbol);
     let (q, c, delay_note) = delays(&m.venue);
     Ok(json!({
         "market": m, "markets": markets,
@@ -327,7 +331,8 @@ fn state(h: &Arc<Host>, a: &Value) -> Res {
         "gap_ms": super::fill::hole_ms(&m.venue), "makers": makers(h),
         // the book can be quoted on live here, and recorded or read from the venue's past days for a test
         "live": live::records(&m.venue), "past": live::publishes(&m.venue), "past_from": live::past_from(&m.venue),
-        "runs": list(h),
+        // how many tests are kept: the screen says so before a new one takes the place of the oldest
+        "runs": list(h), "keep_tests": KEEP_TESTS,
     }))
 }
 
@@ -345,7 +350,12 @@ fn test(h: &Arc<Host>, a: &Value) -> Res {
     let from = a["from"].as_i64().unwrap_or(newest_from).max(first);
     let to = a["to"].as_i64().unwrap_or(last).min(last);
     if to <= from { return Err(bad("The stretch to test has no recording in it.")); }
-    if to - from > MOST_DAYS * DAY_MS { return Err(bad(format!("A test reads at most {MOST_DAYS} days."))); }
+    if to - from > MOST_DAYS * DAY_MS {
+        // the days between two recordings count too: the whole of them is asked for with "Every recorded stretch"
+        let days = (to - from + DAY_MS - 1) / DAY_MS;
+        return Err(bad(if parts.iter().any(|p| p.0 <= from && p.1 >= to) { format!("This stretch is {days} days long. A test takes at most {MOST_DAYS}.") }
+            else { format!("From the first to the last recording is {days} days. A test takes at most {MOST_DAYS}: pick one stretch.") }));
+    }
     let (cfg, fee_from) = cfg_of(h, a, &m)?;
     let bot = maker_of(h, a)?;
     let page_ms = match a["page_ms"].as_i64() { None => PAGE_MS, Some(p) if (1_000..=3_600_000).contains(&p) => p, Some(_) => return Err(bad("page_ms is 1,000 to 3,600,000.")) };
@@ -377,7 +387,7 @@ fn test(h: &Arc<Host>, a: &Value) -> Res {
             }
         };
         if job.cancelled() { return Err(Fail::new("cancelled", "stopped")); }
-        let run = Run { id: id2, kind: "test".into(), market: m, cfg, fee_from, bot, printed, error: None, t: now_ms(), on: false, stopped: None, line: None, why: None, answer, made_by: Some(super::update::VERSION.into()) };
+        let run = Run { id: id2, kind: "test".into(), market: m, cfg, fee_from, bot, printed, error: None, t: now_ms(), on: false, stopped: None, line: None, why: None, answer, unread: src.unread(), made_by: Some(super::update::VERSION.into()) };
         // a stretch with no book that could be quoted on says nothing: it is shown, not kept
         if run.answer.covered_ms > 0 {
             save(h, &run)?;
@@ -422,7 +432,7 @@ fn start(h: &Arc<Host>, a: &Value) -> Res {
     // first whole book, as a recording started now does)
     let f = live::feed(h, &m)?;
     let tap = f.tap();
-    let run = Run { id, kind: "live".into(), market: m, cfg, fee_from, bot, printed: String::new(), error: None, t: now_ms(), on: true, stopped: None, line: Some("connecting".into()), why: None, answer: Quoted::default(), made_by: Some(super::update::VERSION.into()) };
+    let run = Run { id, kind: "live".into(), market: m, cfg, fee_from, bot, printed: String::new(), error: None, t: now_ms(), on: true, stopped: None, line: Some("connecting".into()), why: None, answer: Quoted::default(), unread: Vec::new(), made_by: Some(super::update::VERSION.into()) };
     save(h, &run)?;
     go(h, run.clone(), Some((f, tap)));
     Ok(json!(run))
@@ -464,7 +474,7 @@ fn work(weak: Weak<Host>, mut run: Run, going: Arc<Going>, mut tap: Option<(Arc<
         Err(e) => return end(&weak, run, &going, Some(e)),
     };
     let (mut shown, mut saved) = (Instant::now(), Instant::now());
-    let mut broken = false;
+    let (mut broken, mut unsaved) = (false, false);
     let mut failure = None;
     loop {
         if going.stop.load(Ordering::Relaxed) { break; }
@@ -502,7 +512,11 @@ fn work(weak: Weak<Host>, mut run: Run, going: Arc<Going>, mut tap: Option<(Arc<
             fills = run.answer.fills_n;
             if new || saved.elapsed().as_millis() >= SAVE_MS {
                 saved = Instant::now();
-                let _ = save(&h, &run);
+                match save(&h, &run) {
+                    Ok(_) => unsaved = false,
+                    // told once, until a save works again
+                    Err(e) => if !std::mem::replace(&mut unsaved, true) { not_saved(&h, &run, &e); }
+                }
             }
             if new { h.emit("quote", json!({ "id": run.id, "fills": fills })); }
             *going.now.lock().unwrap() = Some(run.clone());
@@ -534,6 +548,11 @@ fn answer(side: &mut Side, finish: bool, run: &mut Run, going: &Going) -> Result
     }
 }
 
+/// The bell says that a bot's figures did not reach the disk.
+fn not_saved(h: &Host, run: &Run, e: &Fail) {
+    h.emit("notify", json!({ "title": format!("Market making on {} could not be saved", super::tell::coin(&run.market.symbol)), "text": e.message, "tone": "dn", "link": format!("quote/{}", run.id), "icon": run.market.symbol }));
+}
+
 /// A bot is off: kept as it ended, with the maker bot's mistake when that is why.
 fn end(weak: &Weak<Host>, mut run: Run, going: &Going, failure: Option<Fail>) {
     (run.on, run.stopped, run.line, run.why) = (false, Some(now_ms()), None, None);
@@ -542,7 +561,7 @@ fn end(weak: &Weak<Host>, mut run: Run, going: &Going, failure: Option<Fail>) {
         if let Some(p) = e.detail.get("printed").and_then(|p| p.as_str()) { if !run.printed.ends_with(p) { keep_printed(&mut run.printed, &json!({ "printed": p })); } }
     }
     if let Some(h) = weak.upgrade() {
-        let _ = save(&h, &run);
+        if let Err(e) = save(&h, &run) { not_saved(&h, &run, &e); }
         h.emit("quote", json!({ "id": run.id, "fills": run.answer.fills_n }));
         if let Some(e) = &run.error {
             h.emit("notify", json!({ "title": format!("Market making on {} stopped: {}", super::tell::coin(&run.market.symbol), e["short"].as_str().unwrap_or("the maker bot made a mistake")), "link": format!("quote/{}", run.id), "icon": run.market.symbol }));
@@ -623,7 +642,7 @@ fn get(h: &Arc<Host>, a: &Value) -> Res {
 /// is priced by the Truefill it runs in, so it has none.
 fn old_of(r: &Run) -> Option<Value> {
     if r.kind != "test" { return None; }
-    super::fill::out_of_date(&r.market.venue, r.made_by.as_deref())
+    super::fill::old_quotes(&r.market.venue, r.made_by.as_deref(), r.answer.spread_bps.map_or(r.answer.covered_ms > 0, |s| s > truefill_core::tape::WIDE * 1e4), r.bot.is_some())
 }
 
 /// `quote.again {id}`: a saved test run once more as it was set up (market, stretch, rule or maker bot, delays, a fee
@@ -659,7 +678,10 @@ fn delete(h: &Arc<Host>, a: &Value) -> Res {
     let id = id_of(a)?;
     if running(h, &id).is_some() { stop(h, a)?; }
     h.state::<Bots>().on.lock().unwrap().remove(&id);
-    let _ = std::fs::remove_file(h.path(&format!("quotes/{id}.json")));
+    match std::fs::remove_file(h.path(&format!("quotes/{id}.json"))) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(failed(format!("It could not be deleted: {e}."))),
+        _ => {}
+    }
     super::helpers::forget(&code_of(h, &id));
     Ok(json!({ "id": id, "deleted": true, "list": list(h) }))
 }
@@ -699,7 +721,7 @@ mod tests {
             if k % 120 == 0 { w.push(Event::Book { t, bids: vec![(99.99, 50.0), (99.98, 80.0)], asks: vec![(100.01, 50.0), (100.02, 80.0)] }).unwrap(); continue; }
             let side = if k % 2 == 0 { 1i8 } else { -1 };
             let p = if side > 0 { 100.01 } else { 99.99 };
-            w.push(Event::Trade { t, price: p, size: 30.0, side }).unwrap();
+            w.push(Event::Trade { t, price: p, size: 30.0, side, hidden: false }).unwrap();
             w.push(Event::Level { t, side: -side, price: p, size: 50.0 }).unwrap();
         }
         w.flush().unwrap();
@@ -725,6 +747,49 @@ mod tests {
         let got = call(&h, "get", &json!({ "id": id })).unwrap();
         assert_eq!(got["answer"], r["answer"]);
         assert_eq!(call(&h, "list", &json!({})).unwrap()["list"][0]["id"], id);
+        assert_eq!(got["unread"], json!([]));
+        // a second recording, damaged in its middle (or of a newer version): its name is said, and what it holds is left out
+        let broken = dir.join("1800000700000.tape");
+        let mut w = truefill_live::Writer::open(&broken).unwrap();
+        for k in 0..600i64 { w.push(Event::Book { t: t0 + 700_000 + k * 500, bids: vec![(99.0 + (k % 7) as f64 * 0.01, 50.0)], asks: vec![(101.0, 50.0 + k as f64)] }).unwrap(); }
+        w.finish().unwrap();
+        let mut b = std::fs::read(&broken).unwrap();
+        let mid = b.len() / 2;
+        b[mid..mid + 64].fill(0xff);
+        std::fs::write(&broken, b).unwrap();
+        let src = &mut live::source(&h, &m);
+        assert!(src.unread().is_empty() && !src.events(t0, t0 + 600_000).is_empty() && src.unread().is_empty(), "a file nobody asked is not judged");
+        assert!(src.events(t0 + 700_000, t0 + 900_000).is_empty());
+        assert_eq!(src.unread(), ["1800000700000.tape"]);
+        assert_eq!(live::events(&h, &m, t0 + 700_000, t0 + 900_000).unwrap_err().message, "This version can't read this recording: 1800000700000.tape. A newer Truefill may have made it, or the file is damaged.");
+        assert!(live::events(&h, &m, t0 + 2_000_000_000, t0 + 2_000_100_000).unwrap().is_empty(), "no recording there at all is not that");
+        std::fs::remove_file(&broken).unwrap();
+        // damaged for a moment only: what comes after it is read on with the book of then, not with the one from before. The second time it has no asks
+        for bare in [false, true] {
+            let events = |to: i64| (0..=to).map(|s| {
+                let t = t0 + 1_000_000 + s * 1_000;
+                if s % 300 == 0 { Event::Book { t, bids: vec![(99.0, 5.0 + s as f64)], asks: if s > 0 && bare { Vec::new() } else { vec![(101.0, 5.0)] } } } else { Event::Level { t, side: 1, price: 98.0 - (s % 50) as f64 * 0.01, size: 1.0 + s as f64 } }
+            }).collect::<Vec<_>>();
+            let tape = |path: &std::path::Path, to: i64| { let mut w = truefill_live::Writer::open(path).unwrap().blocks_of(50); for e in events(to) { w.push(e).unwrap(); } w.finish().unwrap(); std::fs::metadata(path).unwrap().len() as usize };
+            let (at, part) = (tape(&root.join("part.tape"), 130), dir.join("1800001000000.tape"));
+            assert!(tape(&part, 700) > at + 200);
+            let good = live::source(&h, &m).events(t0 + 1_360_000, t0 + 1_480_000);
+            let mut b = std::fs::read(&part).unwrap();
+            b[at - 24..at - 4].fill(0xff);
+            std::fs::write(&part, b).unwrap();
+            let mut src = live::source(&h, &m);
+            assert!(!src.events(t0 + 1_000_000, t0 + 1_095_000).is_empty() && src.unread().is_empty());
+            assert!(src.events(t0 + 1_095_000, t0 + 1_240_000).is_empty());
+            assert_eq!(src.unread(), ["1800001000000.tape"]);
+            assert!(src.events(t0 + 1_359_500, t0 + 1_359_900).iter().all(|e| e.t() < t0 + 1_359_500), "nothing new in it: the book is still owed");
+            let on = src.events(t0 + 1_360_000, t0 + 1_480_000);
+            let new = on.iter().position(|e| e.t() > t0 + 1_360_000).unwrap();
+            let book_of = |ev: &[Event]| { let mut k = truefill_core::tape::Book::default(); for e in ev { k.apply(e); } (k.bids(usize::MAX), k.asks(usize::MAX)) };
+            assert!(matches!(&on[new], Event::Book { bids, asks, .. } if (bids.clone(), asks.clone()) == book_of(&good[..new])), "the first thing that is new is the whole book");
+            assert_eq!((on.len(), &on[..new], &on[new + 1..]), (good.len() + 1, &good[..new], &good[new..]));
+            assert_eq!(src.events(t0 + 1_480_000, t0 + 1_590_000).iter().filter(|e| matches!(e, Event::Book { .. })).count(), 1, "said once");
+            for f in [&part, &root.join("part.tape")] { std::fs::remove_file(f).unwrap(); }
+        }
         // the Truefill that made it is kept; a run saved before 0.1.4 has none and still opens whole (#879)
         assert_eq!(got["made_by"], super::super::update::VERSION);
         let mut old: Value = serde_json::from_slice(&std::fs::read(root.join(format!("quotes/{id}.json"))).unwrap()).unwrap();
@@ -744,6 +809,19 @@ mod tests {
         let listed = call(&h, "list", &json!({})).unwrap()["list"].as_array().unwrap().clone();
         let old_in = |id: &str| listed.iter().find(|l| l["id"] == id).unwrap()["old"].clone();
         assert_eq!((old_in("old1").is_null(), old_in("old2")["since"].as_str()), (true, Some("0.1.4")));
+        // a test of 0.1.7 keeps its figures; on Kuru, or when it ended in a book with one side, it says what is another way now
+        for (venue, spread, made_by, says) in [("kuru", Some(3.0), "0.1.7", Some("rule")), ("hyperliquid", Some(3.0), "0.1.7", None), ("hyperliquid", Some(900.0), "0.1.7", Some("rule")), ("hyperliquid", None, "0.1.7", Some("rule")), ("kuru", Some(900.0), "0.1.8", None)] {
+            let mut x = old.clone();
+            (x["id"], x["market"]["venue"], x["answer"]["spread_bps"], x["made_by"]) = (json!("old3"), json!(venue), json!(spread), json!(made_by));
+            if made_by == "0.1.7" { for k in ["apart_ms", "apart_share", "apart_n", "still_ms", "still_share"] { x["answer"].as_object_mut().unwrap().remove(k); } }
+            std::fs::write(root.join("quotes/old3.json"), serde_json::to_vec(&x).unwrap()).unwrap();
+            let got = call(&h, "get", &json!({ "id": "old3" })).unwrap();
+            assert_eq!(got["old"]["apart"].as_str(), says, "{venue} {spread:?} {made_by}");
+            // the screen tells an answer of before 0.1.8 by this: not known is not 0
+            assert_eq!(got["answer"]["apart_ms"].is_null(), made_by == "0.1.7", "{got}");
+            assert_eq!(got["answer"]["pnl"], x["answer"]["pnl"]);
+        }
+        std::fs::remove_file(root.join("quotes/old3.json")).unwrap();
         // run once more as it was set up, by today's Truefill: the same answer on the same recording, and its maker
         let job = call(&h, "again", &json!({ "id": "old1" })).unwrap();
         let jid = job["job"].as_str().unwrap().to_string();

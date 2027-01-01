@@ -62,7 +62,7 @@ export const marketName = (b: { market: Market; venue_name: string }) => `${base
 /** What a bot is doing, in a word or three. */
 export const stateName = (b: BotRow) => (b.stopping ? 'Stopping' : b.state === 'running' ? (b.paused ? 'Paused' : 'Running') : b.state === 'waiting' ? `Waiting for ${b.venue_name}` : b.state === 'failed' ? 'Stopped on an error' : 'Stopped');
 /** "Sold at 59.409", "Take at 61.200": a fill as the journal says it. */
-export const fillName = (f: { kind: string; side: number; price: number; why: string }) => (f.kind === 'in' ? (f.side > 0 ? 'Bought' : 'Sold') : f.why === 'Take' ? 'Take' : f.why === 'Stop' ? 'Stop' : f.why === 'By hand' ? 'By hand' : 'Closed') + ' at ' + px(f.price);
+export const fillName = (f: { kind: string; side: number; price: number; why: string }) => (f.kind === 'in' ? (f.side > 0 ? 'Bought' : 'Sold') : f.why === 'Take' ? 'Take' : f.why === 'Stop' ? 'Stop' : f.why === 'By hand' ? 'By hand' : f.why === 'Liquidated' ? 'Liquidated' : 'Closed') + ' at ' + px(f.price);
 /** How long ago, to the second while it is fresh: a venue that stopped answering is watched closely. */
 export function since(t: number, now: number) { const s = Math.max(0, Math.round((now - t) / 1000)); return s < 90 ? `${s} second${s === 1 ? '' : 's'} ago` : span(now - t) + ' ago'; }
 /** Two bots may share a name (the same code on two markets): the tile then says the timeframe too. */
@@ -90,8 +90,8 @@ export function OfflineBar({ off, onRetry, busy }: { off: Offline; onRetry: () =
   return (
     <div role="status" title={off.why} style={{ margin: '8px 8px 0', borderRadius: 10, background: 'var(--dn)', color: 'var(--inkon)', height: 56, flex: 'none', display: 'flex', alignItems: 'center', gap: 14, padding: '0 10px 0 18px', fontSize: 16, fontWeight: 650, whiteSpace: 'nowrap', minWidth: 0 }}>
       <Icon n="warn" s={20} w={2} />
-      {off.code === 'io' ? 'The disk refused a write' : held ? `${off.name} told ${HERE} to wait` : `${off.name} stopped answering`} {since(off.since, now)}
-      <span style={{ fontWeight: 500, fontSize: 14, overflow: 'hidden', textOverflow: 'ellipsis' }}>{off.bots === 1 ? '1 bot holds its position and trades' : `${off.bots} bots hold their positions and trade`} nothing until it is back</span>
+      {off.code === 'io' ? 'The disk gave an error' : held ? `${off.name} told ${HERE} to wait` : off.code === 'offline' ? `${off.name} stopped answering` : `${off.name} answered with an error`} {since(off.since, now)}
+      <span title={`${off.why} Stops, takes and orders in the bars that were missed are filled then, at the prices of those bars.`} style={{ fontWeight: 500, fontSize: 14, overflow: 'hidden', textOverflow: 'ellipsis' }}>{off.bots === 1 ? '1 bot waits, then takes in the bars it missed' : `${off.bots} bots wait, then take in the bars they missed`}</span>
       <span style={{ flex: 1 }} />
       {held ? null : <button type="button" onClick={onRetry} disabled={busy} style={{ height: 36, padding: '0 16px', borderRadius: 8, border: 0, background: 'var(--inkon)', color: 'var(--dn)', font: '650 14px/1 var(--font)', opacity: busy ? 0.6 : 1 }}>{busy ? 'Asking' : 'Try now'}</button>}
     </div>

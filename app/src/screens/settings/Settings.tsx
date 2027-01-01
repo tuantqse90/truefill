@@ -41,7 +41,7 @@ function Mini({ p, t, on, onClick }: { p: Pal; t: string; on: boolean; onClick: 
 const BIG: Css = { fontSize: 20, fontWeight: 650, letterSpacing: '-.02em' };
 
 /** A row of `New tests start with`: the figure is typed in place and saved on Enter or when the field is left. */
-function Fig({ label, value, show, read, save, before, after, first, width = 96 }: { label: string; value: number; show: (v: number) => string; read: (s: string) => number | string; save: (v: number) => Promise<void>; before?: string; after?: string; first?: boolean; width?: number }) {
+function Fig({ label, value, show, read, save, before, after, first, width = 96, note, title }: { label: string; value: number; show: (v: number) => string; read: (s: string) => number | string; save: (v: number) => Promise<void>; before?: string; after?: string; first?: boolean; width?: number; note?: string; title?: string }) {
   const [text, setText] = useState<string | null>(null), [err, setErr] = useState<string | null>(null);
   // Enter keeps the field open on a figure that can not be read; leaving the field puts the saved figure back.
   const commit = async (leaving: boolean): Promise<boolean> => {
@@ -54,10 +54,10 @@ function Fig({ label, value, show, read, save, before, after, first, width = 96 
     return true;
   };
   return (
-    <label style={{ display: 'flex', alignItems: 'center', flex: 1, minHeight: 56, padding: '0 20px', borderTop: first ? 0 : '1px solid var(--grid)', fontSize: 15.5, gap: 6 }}>
+    <label title={title} style={{ display: 'flex', alignItems: 'center', flex: 1, minHeight: 56, padding: '0 20px', borderTop: first ? 0 : '1px solid var(--grid)', fontSize: 15.5, gap: 6 }}>
       <span style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
         <span>{label}</span>
-        {err ? <span role="alert" style={{ fontSize: 13, color: 'var(--dn)' }}>{err}</span> : null}
+        {err ? <span role="alert" style={{ fontSize: 13, color: 'var(--dn)' }}>{err}</span> : note ? <span style={{ fontSize: 13, color: 'var(--mid)' }}>{note}</span> : null}
       </span>
       <Grow />
       {before ? <span style={BIG}>{before}</span> : null}
@@ -75,6 +75,13 @@ function Fig({ label, value, show, read, save, before, after, first, width = 96 
 const num = (s: string) => Number(s.replace(/[,\s$%]/g, ''));
 /** A fraction as a percent with three decimals, four when it has them (0.00028 reads 0.028). */
 const asPct = (f: number) => { const t = (f * 100).toFixed(4); return t.endsWith('0') ? t.slice(0, -1) : t; };
+
+/** Lighter's fee depends on the account: the start value is the Advanced account's, the 300 ms True fill counts are the Standard one's. */
+const LIGHTER_ADVANCED = 0.00028;
+/** Binance's own on a coin; its contracts on stocks, metals and currencies have less until a person sets a fee (cmd/app.rs `taker_fee`). */
+const BINANCE_COINS = 0.0005;
+const BINANCE_FEE = 'Binance takes 0.05% on coins and 0.04% on its contracts on stocks, metals and currencies: an offer since 31 March 2026 that it can end. A fee you set here holds for all of Binance.';
+const LIGHTER_FEE = "0.028% is the taker fee of Lighter's Advanced account. A Standard account pays 0% and its taker orders wait 300 ms, as counted in True fill: set the fee to 0% if yours is one.";
 
 function Line({ children, right, first }: { children: ReactNode; right: ReactNode; first?: boolean }) {
   return <div style={{ display: 'flex', alignItems: 'center', height: 43, flex: 'none', padding: '0 20px', borderTop: first ? 0 : '1px solid var(--grid)', fontSize: 15 }}>{children}<Grow />{right}</div>;
@@ -129,6 +136,8 @@ export default function Settings() {
         read={(t) => { const v = num(t); return Number.isInteger(v) && v >= 0 && v <= 3650 ? v : 'A whole number of days, 0 to 3650'; }} save={(v) => set({ unseen_days: v })} />
       {venues.map((v) => (
         <Fig key={v.id} label={`Taker fee, ${v.name}`} value={s.fees[v.id] ?? 0} after="%" show={asPct}
+          note={v.id === 'lighter' && s.fees[v.id] === LIGHTER_ADVANCED ? 'Of an Advanced account' : v.id === 'binance' && s.fees[v.id] === BINANCE_COINS ? '0.04% on stocks, metals, currencies' : undefined}
+          title={v.id === 'lighter' ? LIGHTER_FEE : v.id === 'binance' ? BINANCE_FEE : undefined}
           read={(t) => { const x = num(t); return x >= 0 && x <= 1 ? Number((x / 100).toFixed(6)) : 'From 0% to 1%'; }} save={(x) => set({ fees: { [v.id]: x } })} />
       ))}
     </Card>
@@ -137,7 +146,7 @@ export default function Settings() {
     <Card style={CARD}>
       <Ttl right={<B2 kind="ghost" h={30} onClick={() => open('notifications')}>Open the bell</B2>}>Tell me when</Ttl>
       <BigRow first icon="play" title="A paper bot trades or stops" sub="Bell only" right={<Switch on={s.notify.paper_trades !== false} onChange={(v) => void change({ notify: { paper_trades: v } })} label="A paper bot trades or stops" />} />
-      <BigRow icon="warn" title="A venue stops answering" sub="Bell only" right={<Switch on={s.notify.venue_offline !== false} onChange={(v) => void change({ notify: { venue_offline: v } })} label="A venue stops answering" />} />
+      <BigRow icon="warn" title="A paper bot's venue is away" sub="Bell only" right={<Switch on={s.notify.venue_offline !== false} onChange={(v) => void change({ notify: { venue_offline: v } })} label="A paper bot's venue is away" />} />
       <BigRow icon="flask" title="A long test is done" sub="Bell only, after 20 seconds or more" right={<Switch on={s.notify.test_done === true} onChange={(v) => void change({ notify: { test_done: v } })} label="A long test is done" />} />
       <BigRow icon="layers" title="A recording has a gap" sub="Bell only, a minute or more" right={<Switch on={s.notify.recording_gap !== false} onChange={(v) => void change({ notify: { recording_gap: v } })} label="A recording has a gap" />} />
       {(alerts.data?.alerts || []).map((a) => (

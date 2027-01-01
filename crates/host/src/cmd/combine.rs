@@ -1,6 +1,9 @@
 //! `combine.*`: indicators combined into a signal without code. Rules that must agree, the twelve ready-made
 //! sets, the 16 x 16 pair table, the vote of every indicator that has a direction, and indicators stacked on
 //! each other. The maths is `truefill_core::rules` and `ind`; this file runs it on a market and shapes the answers.
+//!
+//! Rules, sets and pairs are chosen by their figures, so those are made without the days a test keeps unseen
+//! (`Ctx::search`), as Code's are. What a choice made on those days is one field beside it (`Ctx::unseen`).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -54,8 +57,8 @@ impl Ctx {
     fn of(h: &Host, key: Key, d: Arc<Data>) -> Result<Ctx, Fail> {
         let step = super::test::step_of(&key, &d);
         // the bar still running is left out, as in a bot's test: the vote reads it, no result here does
-        let i1 = super::test::closed(&d, step);
-        if i1 < 60 { return Err(failed(format!("{} {} has too few bars to test rules on. Download more history.", key.symbol, key.tf))); }
+        let i1 = super::test::closed(h, &key, &d, step);
+        if i1 < 60 { return Err(failed(format!("{} {} has {i1} {}, Combine needs 60. Take a shorter timeframe, or a market with a longer history.", super::tell::coin(&key.symbol), super::paper::tf_name(&key.tf), if i1 == 1 { "closed candle" } else { "closed candles" }))); }
         let set = super::app::settings(h);
         // the same range, deposit, fee, leverage and unseen days as a bot's test, so a rule bot tests to the figure shown here
         let i0 = WARM.min(i1 - 2);
@@ -63,7 +66,7 @@ impl Ctx {
         let unseen = ((days * 86_400_000.0) / step as f64).round() as usize;
         let split = if unseen == 0 || i1 - i0 < 40 { i1 } else { i1 - unseen.min((i1 - i0) / 2) };
         let cap = set["cash"].as_f64().unwrap_or(10_000.0);
-        let fee = set["fees"][&key.venue].as_f64().unwrap_or(0.00028);
+        let fee = super::app::taker_fee(h, &key.venue, &key.symbol).unwrap_or(0.00028);
         let lev = super::test::lev_of(&Value::Null, &set)?;
         let fund = d.x.get("f").cloned().unwrap_or_else(|| vec![0.0; d.n]);
         Ok(Ctx { key, d, fund, cfg: Cfg { cap, fee, lev, ..Cfg::default() }, i0, i1, split, step })
@@ -81,10 +84,15 @@ impl Ctx {
             if s != 0 && s != before && s != sim.position() { sim.place(Act::Open { side: s, size: Size::Share(1.0), stop: Some(STOP), take: Some(TAKE) }); }
         })
     }
+    /// A signal traded where a choice may look: up to the unseen days, on the whole range when none are kept.
+    fn search(&self, sig: &[i8]) -> Report { self.trade(sig, self.i0, self.split) }
+    /// The same signal on the unseen days, for the one choice somebody made: never a list's figure. Null when none are kept.
+    fn unseen(&self, sig: &[i8]) -> Value { if self.split < self.i1 { brief(&self.trade(sig, self.split, self.i1)) } else { Value::Null } }
     fn days(&self, bars: usize) -> f64 { bars as f64 * self.step as f64 / 86_400_000.0 }
-    /// What decides every figure here: the bars, the money rules, the split.
+    /// What decides every figure here: the bars, the funding, the money rules, the split.
     fn stamp(&self) -> String {
-        format!("{}:{}:{}:{}:{}:{}:{}:{}:{}", self.key.id(), self.d.n, self.i1, self.d.t.last().copied().unwrap_or(0), self.d.c.last().copied().unwrap_or(0.0), self.cfg.cap, self.cfg.fee, self.cfg.lev, self.split)
+        let fund = self.fund.iter().fold(0u64, |h, x| (h ^ x.to_bits()).wrapping_mul(0x0000_0100_0000_01b3));
+        format!("{}:{fund:x}:{}:{}:{}:{}:{}:{}:{}:{}", self.key.id(), self.d.n, self.i1, self.d.t.last().copied().unwrap_or(0), self.d.c.last().copied().unwrap_or(0.0), self.cfg.cap, self.cfg.fee, self.cfg.lev, self.split)
     }
     fn frame(&self) -> Value {
         json!({ "market": self.key, "n": self.d.n, "i0": self.i0, "i1": self.i1, "split": self.split, "cap": self.cfg.cap, "step": self.step,
@@ -272,7 +280,8 @@ fn live(a: &Value) -> Result<(Vec<Rule>, bool), Fail> {
 }
 
 /// Trade the rules: `{rules, mode: "all" | "most"}`. The signal, each rule's vote on every bar, the result on the
-/// whole range, the searched part and the unseen days, and what the result is after each rule is added.
+/// searched days (`search`, with its trades and account) and after each rule is added (`steps`, the same days), and
+/// the result on the unseen days (`unseen`, or null).
 fn run(h: &Host, a: &Value) -> Res {
     let c = Ctx::open(h, a)?;
     let d = &c.d;
@@ -299,12 +308,10 @@ fn run(h: &Host, a: &Value) -> Res {
         out.push(j);
     }
     let sig = rules::join(&vs, &gate, d.n, all_mode);
-    let all = c.trade(&sig, c.i0, c.i1);
-    let parts = c.split < c.i1 && c.split > c.i0;
-    let (search, unseen) = if parts { (brief(&c.trade(&sig, c.i0, c.split)), brief(&c.trade(&sig, c.split, c.i1))) } else { (Value::Null, Value::Null) };
+    let r = c.search(&sig);
     let steps: Vec<Value> = (0..used.len()).map(|i| {
         let picks = gate[..=i].iter().any(|g| !*g);
-        let res = if !picks { Value::Null } else if i + 1 == used.len() { brief(&all) } else { brief(&c.trade(&rules::join(&vs[..=i], &gate[..=i], d.n, all_mode), c.i0, c.i1)) };
+        let res = if !picks { Value::Null } else if i + 1 == used.len() { brief(&r) } else { brief(&c.search(&rules::join(&vs[..=i], &gate[..=i], d.n, all_mode))) };
         json!({ "say": used[i].say(), "res": res })
     }).collect();
     let mut o = c.frame();
@@ -312,12 +319,11 @@ fn run(h: &Host, a: &Value) -> Res {
     o["rules"] = json!(out);
     o["sig"] = json!(sig);
     o["ok"] = json!(gate.iter().any(|g| !*g));
-    let mut whole = brief(&all);
-    whole["trades"] = json!(all.trades.iter().map(|t| json!([t.side, t.i, t.j, t.inp, t.out, t.net])).collect::<Vec<_>>());
-    whole["eq"] = json!(all.eq);
-    o["all"] = whole;
+    let mut search = brief(&r);
+    search["trades"] = json!(r.trades.iter().map(|t| json!([t.side, t.i, t.j, t.inp, t.out, t.net])).collect::<Vec<_>>());
+    search["eq"] = json!(r.eq);
     o["search"] = search;
-    o["unseen"] = unseen;
+    o["unseen"] = c.unseen(&sig);
     o["steps"] = json!(steps);
     Ok(o)
 }
@@ -362,37 +368,30 @@ fn part(r: &Rule) -> String {
     match r.id.as_str() { "ema" => format!("EMA {}", num(r.p.f("n"))), "adx" => "ADX".to_string(), _ => r.ind().name.to_string() }
 }
 
-/// The twelve sets on this market: each with its result on the whole range and on the unseen days, the account
-/// line of both, and what every rule does alone.
+/// The twelve sets on this market: each with its result and account line on the searched days, what every rule does
+/// alone there, and its result on the unseen days (`unseen`, or null), which the screen shows of the picked set only.
 fn sets(h: &Host, a: &Value) -> Res {
     let c = Ctx::open(h, a)?;
     kept(h, format!("sets:{}", c.key.id()), c.stamp(), || {
         let d = &c.d;
-        let unseen = c.split < c.i1 && c.split > c.i0;
-        let res = |sig: &[i8], i0: usize, k: usize| -> Value { let r = c.trade(sig, i0, c.i1); let mut o = brief(&r); o["eq"] = thin(&r, k); o };
-        let (mut made, mut made_u) = (0, 0);
+        let res = |sig: &[i8]| -> Value { let r = c.search(sig); let mut o = brief(&r); o["eq"] = thin(&r, 12); o };
+        let mut made = 0;
         let list: Vec<Value> = rules::ready_made().iter().map(|(name, rs, why)| {
             let vs: Vec<Vec<i8>> = rs.iter().map(|r| r.read(d)).collect();
             let gate: Vec<bool> = rs.iter().map(|r| r.way.gate()).collect();
             let sig = rules::join(&vs, &gate, d.n, true);
-            let all = res(&sig, c.i0, 12);
-            let uns = if unseen { res(&sig, c.split, 4) } else { Value::Null };
-            let alone: Vec<Value> = vs.iter().zip(&gate).map(|(v, g)| {
-                if *g { return Value::Null; }
-                let one = rules::join(std::slice::from_ref(v), &[false], d.n, true);
-                json!({ "all": res(&one, c.i0, 12), "unseen": if unseen { res(&one, c.split, 4) } else { Value::Null } })
-            }).collect();
+            let search = res(&sig);
+            let alone: Vec<Value> = vs.iter().zip(&gate).map(|(v, g)| if *g { Value::Null } else { res(&rules::join(std::slice::from_ref(v), &[false], d.n, true)) }).collect();
             // how the set did against the best of its own parts
-            let best = |k: &str| alone.iter().filter_map(|x| x[k]["net"].as_f64()).fold(f64::NEG_INFINITY, f64::max);
-            let vs_best = |z: &Value, k: &str| z["net"].as_f64().filter(|_| best(k).is_finite()).map(|n| n - best(k));
-            if all["net"].as_f64().unwrap_or(0.0) > 0.0 { made += 1; }
-            if uns["net"].as_f64().unwrap_or(0.0) > 0.0 { made_u += 1; }
+            let best = alone.iter().filter_map(|x| x["net"].as_f64()).fold(f64::NEG_INFINITY, f64::max);
+            let vs_best = search["net"].as_f64().filter(|_| best.is_finite()).map(|n| n - best);
+            if search["net"].as_f64().unwrap_or(0.0) > 0.0 { made += 1; }
             json!({ "name": name, "why": why, "parts": rs.iter().map(part).collect::<Vec<_>>().join(", "),
                 "rules": rs.iter().map(|r| { let mut s = spec(r, true); s["say"] = json!(r.say()); s["role"] = json!(r.way.role()); s["gate"] = json!(r.way.gate()); s }).collect::<Vec<_>>(),
-                "vs_best": { "all": vs_best(&all, "all"), "unseen": vs_best(&uns, "unseen") }, "all": all, "unseen": uns, "alone": alone })
+                "vs_best": vs_best, "search": search, "unseen": c.unseen(&sig), "alone": alone })
         }).collect();
         let mut o = c.frame();
-        o["made"] = json!({ "all": made, "unseen": made_u });
+        o["made"] = json!(made);
         o["sets"] = json!(list);
         Ok(o)
     })
@@ -412,45 +411,41 @@ fn pair_sig(v: &[Vec<i8>], i: usize, j: usize, n: usize) -> Vec<i8> {
 }
 
 /// The 16 x 16 table: every pair traded together (the diagonal is one rule alone). A cell is
-/// `[i, j, net, trades, unseen net, unseen trades, percent of bars they say the same]`. `best` picks each rule's
-/// partners on the searched stretch alone: picked on the whole range they had seen the unseen days, and earned $1,071
-/// there on average where an honest pick earns $401 (the sample, #846).
+/// `[i, j, net, trades, percent of bars they say the same]`, all of it on the searched days: `combine.pair` has what one
+/// pair made on the unseen ones. `best` names each rule's partners from the same figures: picked on the whole range they
+/// had seen the unseen days, and earned $1,071 there on average where an honest pick earns $401 (the sample, #846).
 fn pairs(h: &Host, a: &Value) -> Res {
     let c = Ctx::open(h, a)?;
     kept(h, format!("pairs:{}", c.key.id()), c.stamp(), || {
         let d = &c.d;
         let (k, v) = pair_votes(d);
         let n = k.len();
-        let unseen = c.split < c.i1 && c.split > c.i0;
         let mut cells = Vec::new();
-        // what each pair earned where a choice may look
-        let mut seen = vec![vec![0.0f64; n]; n];
+        let mut net = vec![vec![0.0f64; n]; n];
         // the largest result of the table, either way: what the deepest colour stands for
-        let (mut top, mut top_u) = (0.0f64, 0.0f64);
+        let mut top = 0.0f64;
         for i in 0..n {
             for j in i..n {
-                let s = pair_sig(&v, i, j, d.n);
-                let all = c.trade(&s, c.i0, c.i1);
-                top = top.max(all.net.abs());
-                let (un, unn) = if unseen { let u = c.trade(&s, c.split, c.i1); top_u = top_u.max(u.net.abs()); (json!(u.net), json!(u.n)) } else { (Value::Null, Value::Null) };
-                let s = if unseen { c.trade(&s, c.i0, c.split).net } else { all.net };
-                seen[i][j] = s;
-                seen[j][i] = s;
-                cells.push(json!([i, j, all.net, all.n, un, unn, rules::same(&v[i], &v[j]) * 100.0]));
+                let r = c.search(&pair_sig(&v, i, j, d.n));
+                top = top.max(r.net.abs());
+                net[i][j] = r.net;
+                net[j][i] = r.net;
+                cells.push(json!([i, j, r.net, r.n, rules::same(&v[i][..c.split], &v[j][..c.split]) * 100.0]));
             }
         }
-        // for each rule, the five partners it did best with before the unseen days
-        let best: Vec<Vec<usize>> = (0..n).map(|i| { let mut o: Vec<usize> = (0..n).filter(|j| *j != i).collect(); o.sort_by(|x, y| seen[i][*y].total_cmp(&seen[i][*x])); o.truncate(5); o }).collect();
+        // for each rule, the five partners it did best with
+        let best: Vec<Vec<usize>> = (0..n).map(|i| { let mut o: Vec<usize> = (0..n).filter(|j| *j != i).collect(); o.sort_by(|x, y| net[i][*y].total_cmp(&net[i][*x])); o.truncate(5); o }).collect();
         let mut o = c.frame();
         o["rules"] = json!(k.iter().map(|r| { let mut s = spec(r, true); s["name"] = json!(part(r)); s }).collect::<Vec<_>>());
         o["cells"] = json!(cells);
         o["best"] = json!(best);
-        o["top"] = json!({ "all": top, "unseen": top_u });
+        o["top"] = json!(top);
         Ok(o)
     })
 }
 
-/// The account of one pair: each rule alone and the two together. `{a, b}` are places in the table.
+/// One pair: the account on the searched days, each rule alone and the two together, and what the pair made on the
+/// unseen days (`unseen`, or null). `{a, b}` are places in the table.
 fn pair(h: &Host, a: &Value) -> Res {
     let c = Ctx::open(h, a)?;
     let (i, j) = (a["a"].as_u64().unwrap_or(99) as usize, a["b"].as_u64().unwrap_or(99) as usize);
@@ -458,11 +453,12 @@ fn pair(h: &Host, a: &Value) -> Res {
         let d = &c.d;
         let (k, v) = pair_votes(d);
         if i >= k.len() || j >= k.len() { return Err(bad("there is no such pair")); }
-        let eq = |x: usize, y: usize| thin(&c.trade(&pair_sig(&v, x, y, d.n), c.i0, c.i1), 4);
+        let eq = |x: usize, y: usize| thin(&c.search(&pair_sig(&v, x, y, d.n)), 4);
         let mut o = c.frame();
         o["a"] = json!(i);
         o["b"] = json!(j);
         o["eq"] = if i == j { json!({ "both": eq(i, i) }) } else { json!({ "a": eq(i, i), "b": eq(j, j), "both": eq(i, j) }) };
+        o["unseen"] = c.unseen(&pair_sig(&v, i, j, d.n));
         Ok(o)
     })
 }
@@ -506,7 +502,7 @@ fn agg(d: &Data, k: usize) -> Data {
     out
 }
 
-/// Who votes on a market (decided on its one hour bars) and what followed each level of agreement.
+/// Who votes on a market (decided on its one hour bars) and what followed each level of agreement, before the unseen days.
 struct Voters {
     stamp: String,
     ids: Vec<&'static str>,
@@ -538,17 +534,16 @@ fn voters(h: &Host, c: &Ctx) -> Arc<Voters> {
         if n > 0 { u as f64 / n as f64 } else { f64::NAN }
     }).collect();
     let rows: Vec<Value> = (0..10usize).map(|b| {
-        let (mut n, mut up, mut m, mut n2, mut m2) = (0usize, 0usize, 0.0f64, 0usize, 0.0f64);
-        for i in WARM..d.n.saturating_sub(LATER) {
+        let (mut n, mut up, mut m) = (0usize, 0usize, 0.0f64);
+        for i in WARM..c.split.saturating_sub(LATER) {
             if share[i].is_nan() || ((share[i] * 10.0).floor() as usize).min(9) != b { continue; }
             let ch = d.c[i + LATER] / d.c[i] - 1.0;
             n += 1;
             if ch > 0.0 { up += 1; }
             m += ch;
-            if i >= c.split { n2 += 1; m2 += ch; }
         }
         let pc = |x: f64, n: usize| if n > 0 { json!(x / n as f64 * 100.0) } else { Value::Null };
-        json!({ "from": b * 10, "n": n, "up": pc(up as f64, n), "move": pc(m, n), "unseen_n": n2, "unseen_move": pc(m2, n2) })
+        json!({ "from": b * 10, "n": n, "up": pc(up as f64, n), "move": pc(m, n) })
     }).collect();
     let v = Arc::new(Voters { stamp: st, ids, follow: json!(rows), views: Mutex::new(HashMap::from([(1, Arc::new(((**d).clone(), vs)))])) });
     state.0.lock().unwrap().insert(c.key.id(), v.clone());
@@ -600,7 +595,7 @@ fn vote(h: &Host, a: &Value) -> Res {
         // "Tell me at 80%": whether it is on for this market on these bars, and whether the newest bar is there already
         "alert": { "on": super::tell::has(h, &c.key, a["tf"].as_str().unwrap_or("H1")), "level": super::tell::LEVEL,
             "now": share.last().is_some_and(|s| *s >= super::tell::LEVEL || *s <= 100.0 - super::tell::LEVEL) },
-        "follow": who.follow, "later": LATER, "days": c.days(c.i1 - c.i0), "unseen_days": c.days(c.i1 - c.split) }))
+        "follow": who.follow, "later": LATER, "days": c.days(c.split - c.i0), "unseen_days": c.days(c.i1 - c.split) }))
 }
 
 // ---- stacked: an indicator of an indicator

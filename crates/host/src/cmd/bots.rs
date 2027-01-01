@@ -15,7 +15,7 @@ use truefill_core::Data;
 
 use super::helpers::Code;
 use super::test::Setup;
-use crate::ctx::{bad, failed, missing, safe_name, str_of, write_atomic, Fail, Host, Res};
+use crate::ctx::{bad, failed, flag, missing, safe_name, str_of, write_atomic, Fail, Host, Res};
 
 /// A starter: its id (the file in `bots/`), the class it defines, its name on the card, its group, its code.
 pub type Starter = (&'static str, &'static str, &'static str, &'static str, &'static str);
@@ -78,8 +78,9 @@ const LIMIT: Duration = Duration::from_secs(30);
 #[derive(Default)]
 struct Seen(Mutex<HashMap<String, (u64, Value)>>);
 
-/// The saved version of a file while it is edited: its code when the Code screen opened (or at the last Keep) and
-/// what that code makes on the setup named by `sig`. No figures with a `sig` means it was tried there and failed.
+/// The saved version of a file while it is edited: its code when the Code screen first opened it (or at the last Keep) and
+/// what that code makes on the setup named by `sig`. No figures with a `sig` means it was tried there and failed. While the
+/// file differs from it, its code is also in `kept/`, so closing the app does not lose it.
 #[derive(Clone, Default)]
 struct Keep {
     code: String,
@@ -319,12 +320,45 @@ fn changed(old: &str, new: &str) -> Value {
     json!({ "added": b.len() - same, "removed": a.len() - same })
 }
 
-fn kept_code(h: &Host, file: &str) -> Option<String> { h.state::<Kept>().0.lock().unwrap().get(file).map(|k| k.code.clone()) }
+fn kept_code(h: &Host, file: &str) -> Option<String> {
+    let kept = h.state::<Kept>();
+    let mut m = kept.0.lock().unwrap();
+    if let Some(k) = m.get(file) { return Some(k.code.clone()); }
+    // the app was closed while the file differed from its saved version
+    let code = std::fs::read_to_string(h.path("kept").join(file)).ok()?;
+    m.insert(file.to_string(), Keep { code: code.clone(), ..Keep::default() });
+    Some(code)
+}
+
+/// The saved version is on disk only while the file differs from it.
+fn hold(h: &Host, file: &str, now: &str) -> Result<Value, Fail> {
+    let (Some(old), at) = (kept_code(h, file), h.path("kept").join(file)) else { return Ok(Value::Null) };
+    let ch = changed(&old, now);
+    if ch.is_null() { let _ = std::fs::remove_file(&at); } else if !at.exists() { write_atomic(&at, old.as_bytes())?; }
+    Ok(ch)
+}
+
+/// Nothing is kept for this name any more.
+fn unkeep(h: &Host, file: &str) {
+    h.state::<Kept>().0.lock().unwrap().remove(file);
+    let _ = std::fs::remove_file(h.path("kept").join(file));
+}
+
+/// The text of a person's file, or why there is none: a file that is there and is no UTF-8 (saved by an old editor on
+/// Windows) is not called missing. `kind` is "bot" or "indicator".
+pub(super) fn text_of(p: &std::path::Path, kind: &str) -> Result<String, Fail> {
+    let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("The file");
+    std::fs::read_to_string(p).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => missing(format!("there is no {kind} file {name}")),
+        std::io::ErrorKind::InvalidData => bad(format!("{name} is there but could not be read as text. Save it as UTF-8.")),
+        _ => failed(format!("{name} is there but could not be read: {e}")),
+    })
+}
 
 /// `{file, code, about, changed}`: `changed` counts the lines that differ from the saved version, if there is one.
 fn read(h: &Arc<Host>, file: &str) -> Res {
     let p = path(h, file)?;
-    let code = std::fs::read_to_string(&p).map_err(|_| missing(format!("there is no bot file {file}")))?;
+    let code = text_of(&p, "bot")?;
     let name = p.file_name().and_then(|n| n.to_str()).unwrap_or(file).to_string();
     let ch = kept_code(h, &name).map(|k| changed(&k, &code)).unwrap_or(Value::Null);
     Ok(json!({ "file": name, "code": code, "about": describe(h, file)?, "changed": ch }))
@@ -335,16 +369,24 @@ fn write(h: &Arc<Host>, a: &Value) -> Res {
     let code = str_of(a, "code")?;
     if code.len() > 1_000_000 { return Err(bad("a bot file is at most 1 MB")); }
     let p = path(h, file)?;
-    write_atomic(&p, code.as_bytes())?;
     let name = p.file_name().and_then(|n| n.to_str()).unwrap_or(file).to_string();
-    let ch = kept_code(h, &name).map(|k| changed(&k, code)).unwrap_or(Value::Null);
+    // the saved version is safe before the file changes
+    let ch = hold(h, &name, code)?;
+    write_atomic(&p, code.as_bytes())?;
     Ok(json!({ "file": name, "about": describe(h, file)?, "changed": ch }))
 }
 
-/// The file as it is now becomes the saved version the Code screen compares with.
+/// The file as it is now becomes the saved version the Code screen compares with. `open`: the screen only opened, so a saved
+/// version the file differs from stays, and `changed` counts the lines. A change nobody kept is in the file since the
+/// screen closed, and the code before it must not be gone with that.
 fn keep(h: &Arc<Host>, a: &Value) -> Res {
     let file = safe_name(str_of(a, "file")?, ".py")?;
-    let code = std::fs::read_to_string(path(h, &file)?).map_err(|_| missing(format!("there is no bot file {file}")))?;
+    let code = text_of(&path(h, &file)?, "bot")?;
+    if flag(a, "open") {
+        let ch = hold(h, &file, &code)?;
+        if !ch.is_null() { return Ok(json!({ "file": file, "changed": ch })); }
+    }
+    unkeep(h, &file);
     h.state::<Kept>().0.lock().unwrap().insert(file.clone(), Keep { code, ..Keep::default() });
     Ok(json!({ "file": file, "changed": null }))
 }
@@ -354,6 +396,7 @@ fn undo(h: &Arc<Host>, a: &Value) -> Res {
     let file = safe_name(str_of(a, "file")?, ".py")?;
     let code = kept_code(h, &file).ok_or_else(|| missing("there is no saved version to go back to"))?;
     write_atomic(&path(h, &file)?, code.as_bytes())?;
+    hold(h, &file, &code)?;
     read(h, &file)
 }
 
@@ -370,6 +413,7 @@ fn new(h: &Arc<Host>, a: &Value) -> Res {
     let mut name = format!("{stem}.py");
     let mut k = 2;
     while h.path("bots").join(&name).exists() { name = format!("{stem}_{k}.py"); k += 1; }
+    unkeep(h, &name); // of a file of this name that was taken away outside the app
     write_atomic(&h.path("bots").join(&name), code.as_bytes())?;
     Ok(json!({ "file": name, "about": describe(h, &name)? }))
 }
@@ -400,13 +444,19 @@ fn rename(h: &Arc<Host>, a: &Value) -> Res {
     if new.starts_with('_') { return Err(bad("a name starts with a letter or a digit")); }
     let (from, to) = (path(h, &old)?, path(h, &new)?);
     if !from.exists() { return Err(missing("there is no such bot file")); }
-    if to.exists() { return Err(bad(format!("there is already a bot called {new}"))); }
+    // on a disk that does not tell A from a, another spelling of the same name is the same file: a rename, not a clash. The
+    // folder's own list says whether a second file of that spelling is there
+    let respelled = new.eq_ignore_ascii_case(&old) && !files(h).contains(&new);
+    if to.exists() && !respelled { return Err(bad(format!("there is already a bot called {new}"))); }
     std::fs::rename(&from, &to)?;
     meta_change(h, |all| match all.remove(&old) { Some(mut m) => { if let Some(o) = m.as_object_mut() { o.remove("trouble"); } all.insert(new.clone(), m); true } None => false })?;
     let kept = h.state::<Kept>();
     let mut k = kept.0.lock().unwrap();
+    k.remove(&new);
     if let Some(v) = k.remove(&old) { k.insert(new.clone(), v); }
     drop(k);
+    if !respelled { let _ = std::fs::remove_file(h.path("kept").join(&new)); }
+    let _ = std::fs::rename(h.path("kept").join(&old), h.path("kept").join(&new));
     super::test::moved(h, &old, &new)?;
     Ok(json!({ "file": new }))
 }
@@ -416,7 +466,7 @@ fn delete(h: &Arc<Host>, a: &Value) -> Res {
     let p = path(h, &file)?;
     if p.exists() { std::fs::remove_file(p)?; }
     meta_change(h, |all| all.remove(&file).is_some())?;
-    h.state::<Kept>().0.lock().unwrap().remove(&file);
+    unkeep(h, &file);
     super::test::gone(h, &file)?;
     list(h)
 }
@@ -446,7 +496,9 @@ fn test_code(h: &Arc<Host>, code: &str, like: &(Setup, Arc<Data>), limit: Durati
 /// `bots.try {file}`: test the file as it is now on the bot's market and say how it stands against the saved
 /// version. One test of a file at a time: a newer call stops the older one, and so does `bots.stop {file}`.
 ///
-/// It ran: `{file, market, bars, days, net, n, dd, sharpe, win, pf, eq, trades, log, printed, saved, against, changed}`
+/// The last days a test keeps unseen are not in it (`kept` = how many), so no number is tuned on them: the Report shows them.
+///
+/// It ran: `{file, market, bars, days, kept, net, n, dd, sharpe, win, pf, eq, trades, log, printed, saved, against, changed}`
 /// (`eq` in at most about 600 points, `trades` the last 60 newest first, `saved` = `{net, n, eq}` of the saved
 /// version or null, `against` = net less the saved net). The bot stopped on a mistake: `{file, market, error,
 /// printed, saved, changed}` with `error` = Python's `{type, message, file, line, function, text, trace}` plus
@@ -471,6 +523,8 @@ fn try_now(h: &Arc<Host>, a: &Value) -> Res {
 }
 
 fn try_run(h: &Arc<Host>, s: &(Setup, Arc<Data>), stop: &AtomicBool) -> Res {
+    let (seen, kept) = s.0.seen(&s.1);
+    let s = &(seen, s.1.clone());
     let (set, d) = s;
     let p = PathBuf::from(&set.path);
     let (code, st) = (std::fs::read_to_string(&p).unwrap_or_default(), stamp_all(&p));
@@ -523,17 +577,18 @@ fn try_run(h: &Arc<Host>, s: &(Setup, Arc<Data>), stop: &AtomicBool) -> Res {
     let trades: Vec<Value> = all["trades"].as_array().map(|t| t.iter().rev().take(60).cloned().collect()).unwrap_or_default();
     let log: Vec<Value> = r["log"].as_array().map(|l| l[l.len().saturating_sub(300)..].to_vec()).unwrap_or_default();
     let against = match (all["net"].as_f64(), saved["net"].as_f64()) { (Some(x), Some(y)) => json!(x - y), _ => Value::Null };
-    Ok(json!({ "file": set.file, "market": set.key, "bars": set.i1 - set.i0, "days": r["days"], "net": all["net"], "n": all["n"], "dd": all["dd"], "sharpe": all["sharpe"], "win": all["win"], "pf": all["pf"],
+    Ok(json!({ "file": set.file, "market": set.key, "bars": set.i1 - set.i0, "days": r["days"], "kept": kept, "net": all["net"], "n": all["n"], "dd": all["dd"], "sharpe": all["sharpe"], "win": all["win"], "pf": all["pf"],
         "eq": mine.map(|m| m["eq"].clone()), "trades": trades, "log": log, "printed": r["printed"], "saved": saved, "against": against, "changed": ch, "note": all["note"] }))
 }
 
-/// `bots.starters {market}`: every starter tested on a market, for New bot. `{market, bars, days, list: [{id, class,
+/// `bots.starters {market}`: every starter tested on a market, for New bot, without the last days a test keeps unseen
+/// (`kept` = how many): the one with the best figure is not picked on them. `{market, bars, days, kept, list: [{id, class,
 /// title, group, doc, net, n, spark, error}]}`; the blank starter has no figures. Tested once per market and kept;
 /// the ones not tested yet run a few at a time.
 fn starters(h: &Arc<Host>, a: &Value) -> Res {
     let (key, d) = h.market(a)?;
     // every starter on the same bars, whatever arrives while they run: their figures stand side by side
-    let like = Setup::on(h, &json!({}), String::new(), String::new(), key.clone(), &d).map(|s| (s, d.clone()));
+    let (like, kept) = match Setup::on(h, &json!({}), String::new(), String::new(), key.clone(), &d) { Ok(s) => { let (s, k) = s.seen(&d); (Ok((s, d.clone())), k) } Err(e) => (Err(e), 0.0) };
     let mark = match &like { Ok((s, _)) => format!("{}|{}|{}|{}|{}", sig(s, &d), d.n, d.t[0], s.split, s.i1), Err(_) => format!("{}|{}", key.id(), d.n) };
     let id_of = |t: &Starter| format!("{}|{mark}", t.0);
     let tried = h.state::<Tried>();
@@ -564,7 +619,7 @@ fn starters(h: &Arc<Host>, a: &Value) -> Res {
     }
     // whether holding this market costs funding at all (a spot market, Kuru's, never does)
     let funding = d.x.get("f").is_some_and(|f| f.iter().any(|v| v.is_finite() && *v != 0.0));
-    Ok(json!({ "market": key, "bars": bars, "days": days, "funding": funding, "list": out }))
+    Ok(json!({ "market": key, "bars": bars, "days": days, "kept": kept, "funding": funding, "list": out }))
 }
 
 // ---- a Python error in plain words
@@ -583,7 +638,7 @@ fn no_module(module: &str) -> (String, String) {
     if let Some((_, name)) = TESTERS.iter().find(|(m, _)| *m == top) {
         return (format!("This bot is written for {name}"), "Truefill runs its own kind of bot: a class with `on_bar`. To have an assistant rewrite this one, press Copy for AI in Docs and give it that page with your file.".to_string());
     }
-    (format!("There is no module {top}"), format!("Bots run in Truefill's own Python. It has the standard library and truefill, so a package you installed yourself is not found. If {top} is a file of yours, put {top}.py beside the bot."))
+    (format!("There is no module {top}"), format!("Bots run in Truefill's own Python. It has the standard library without its windows (tkinter), and truefill, so a package you installed yourself is not found. If {top} is a file of yours, put {top}.py beside the bot."))
 }
 
 /// Python's error with what it means: `title` (when it stopped), `short` (one line), `means` (what to know; code
@@ -592,7 +647,7 @@ fn no_module(module: &str) -> (String, String) {
 pub fn explain(e: &Value, file: &str, loads: bool) -> Value {
     let ty = e["type"].as_str().unwrap_or("Error");
     let msg = e["message"].as_str().unwrap_or("").trim();
-    let (first, hint) = match msg.lines().next().unwrap_or("").split_once("Did you mean") {
+    let (first, mut hint) = match msg.lines().next().unwrap_or("").split_once("Did you mean") {
         Some((a, b)) => (a.trim().trim_end_matches('.').to_string(), { let w = quoted(b, 0); if w.is_empty() { None } else { Some(format!("Did you mean {w}?")) } }),
         None => (msg.lines().next().unwrap_or("").to_string(), None),
     };
@@ -602,7 +657,7 @@ pub fn explain(e: &Value, file: &str, loads: bool) -> Value {
         "AttributeError" if first.contains("has no attribute") => {
             let (who, what) = (bare(q(0)), q(1).to_string());
             let means = if who == "Bar" && what.contains("fund") { "A bar holds prices and volume. Funding lives on the bot, as `self.funding.last`.".to_string() }
-                else if who == "Bar" { "A bar holds time, open, high, low, close and volume, and nothing else.".to_string() }
+                else if who == "Bar" { "A bar holds time, open, high, low, close, volume and index, and nothing else.".to_string() }
                 else { format!("The code asks {who} for {what}, and it has nothing by that name. Check the spelling.") };
             (format!("{who} has no attribute {what}"), means)
         }
@@ -617,9 +672,20 @@ pub fn explain(e: &Value, file: &str, loads: bool) -> Value {
         "TypeError" => (first.clone(), "A value of the wrong kind is used here, or a call is given the wrong things.".to_string()),
         "ValueError" => (first.clone(), "A value of the right kind is used here, but not one that is accepted.".to_string()),
         "RecursionError" => ("A function calls itself without end".to_string(), "Something on this line ends up calling itself again and again.".to_string()),
-        "LookupError" if first.contains("Maker") => ("This file has no maker bot".to_string(), "A maker bot is a class that extends Maker, for example class MyMaker(Maker).".to_string()),
-        "LookupError" if first.contains("has no") => ("This file has no bot".to_string(), "A bot is a class that extends Bot, for example class MyBot(Bot).".to_string()),
-        "Timeout" => ("The bot ran out of time".to_string(), msg.to_string()),
+        // a class that extends Bot and has neither method (`_idle` in python/truefill/_run.py): the rest of the message says what it has instead
+        "LookupError" if first.contains(" has no on_bar and no signal") => {
+            let (who, rest) = first.split_once(" has no on_bar and no signal, so it would never trade.").unwrap_or((first.as_str(), ""));
+            let rest = rest.trim();
+            if let Some((_, want)) = rest.split_once("did you mean ") { hint = Some(format!("Did you mean {want}")); }
+            else if rest.ends_with("here it is called on_bar.") { hint = Some(rest.to_string()); }
+            let also = if rest.starts_with("This file also has") { format!(" {rest}") } else { String::new() };
+            if rest.ends_with("did you mean signal?") { (format!("{who} has no signal"), "Write `signal(self)`: it returns 1 to be long, -1 to be short, 0 for neither.".to_string()) }
+            else { (format!("{who} has no on_bar"), format!("Write `on_bar(self, bar)`: it is called once for every bar.{also}")) }
+        }
+        "LookupError" if first.starts_with("this file has no Maker") => ("This file has no maker bot".to_string(), "A maker bot is a class that extends Maker, for example class MyMaker(Maker).".to_string()),
+        "LookupError" if first.starts_with("this file has no class called ") => (format!("T{}", &first[1..]), "It was renamed or taken out of the file.".to_string()),
+        "LookupError" if first.starts_with("this file has no Bot") => ("This file has no bot".to_string(), "A bot is a class that extends Bot, for example class MyBot(Bot).".to_string()),
+        "Timeout" => (if loads { "The bot ran out of time" } else { "The file took too long to load" }.to_string(), msg.to_string()),
         "Python" => ("Python did not start".to_string(), msg.to_string()),
         "Error" => ("The bot's process stopped".to_string(), msg.to_string()),
         _ => (if first.is_empty() { ty.to_string() } else { first.clone() }, String::new()),

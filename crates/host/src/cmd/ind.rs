@@ -368,7 +368,7 @@ fn own_list(h: &Arc<Host>) -> Res {
 fn own_read(h: &Arc<Host>, a: &Value) -> Res {
     let file = str_of(a, "file")?;
     let p = own_path(h, file)?;
-    let code = std::fs::read_to_string(&p).map_err(|_| missing(format!("there is no indicator file {file}")))?;
+    let code = super::bots::text_of(&p, "indicator")?;
     Ok(json!({ "file": p.file_name().and_then(|n| n.to_str()), "code": code }))
 }
 
@@ -441,7 +441,7 @@ fn ask(h: &Host, cmd: Value, path: &str) -> Result<Result<Value, Value>, Fail> {
     match h.workers.call(&cmd, LIMIT, None, &mut |_| {}) {
         Ok(a) if a["ok"] == true => Ok(Ok(a["result"].clone())),
         Ok(a) => Ok(Err(mistake(&a["error"], path))),
-        Err(e) if e.code == "timeout" => Ok(Err(json!({ "type": "Timeout", "message": format!("It did not finish in {} seconds, so it was stopped. A loop that never ends is the usual cause.", LIMIT.as_secs()), "line": null, "text": null }))),
+        Err(e) if e.code == "timeout" => Ok(Err(json!({ "type": "Timeout", "message": format!("It did not finish in {} seconds, so it was stopped. It is slow, or a loop never ends.", LIMIT.as_secs()), "line": null, "text": null }))),
         Err(e) if e.code == "crashed" => Ok(Err(json!({ "type": "Crash", "message": e.message, "line": null, "text": null }))),
         Err(e) => Err(e),
     }

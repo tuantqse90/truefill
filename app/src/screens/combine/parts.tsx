@@ -1,7 +1,8 @@
 // What the Combine screens share: the bar with the five ways to combine, the kit's figure, slider row and
-// choice row (dom.js `row`, `seg`), time marks for a canvas, and what a screen says when the host can not answer.
+// choice row (dom.js `row`, `seg`), the two lines about the unseen days, time marks for a canvas, and what a screen
+// says when the host can not answer.
 import { CSSProperties, ReactNode } from 'react';
-import { dday, money, p2, short, tfName } from '../../fmt';
+import { dday, money, p2, short, tfName, tone } from '../../fmt';
 import { A } from '../../router';
 import { Market, RpcError } from '../../rpc';
 import { B2, Icon, Note, tidy } from '../../ui';
@@ -14,13 +15,12 @@ export const usd = (v: number) => money(v, 0);
 /** A price in the header of a chart: two decimals for a coin worth a dollar or more. */
 export const px = (v: number) => { const a = Math.abs(v); return v.toFixed(a >= 1 ? 2 : a >= 0.01 ? 4 : 6); };
 export const title = (m: Market) => `${tidy(m.symbol)} ${tfName(m.tf)}`;
-/** "hours" on one hour bars, "bars" on any other. */
-export const barWord = (m: Market) => (m.tf === '1h' ? 'hours' : 'bars');
 
 export type Res = { net: number; n: number; win: number; dd: number };
 /** An account line thinned by the host: every `step`-th of `n` values, and the last one. */
 export type Thin = { step: number; n: number; y: number[]; last: number };
 export type Slide = { key: string; label: string; value: number; min: number; max: number; step: number };
+/** `split` is the first unseen bar, `i1` when no days are kept unseen: `days.search` is then the whole range. */
 export type Frame = { market: Market; n: number; i0: number; i1: number; split: number; cap: number; step: number; days: { all: number; search: number; unseen: number } };
 
 const TABS: [string, string, string][] = [['rules', 'Rules', 'combine'], ['sets', 'Ready made', 'combine/sets'], ['pairs', 'Pairs', 'combine/pairs'], ['vote', 'Vote', 'combine/vote'], ['stack', 'Stacked', 'combine/stacked']];
@@ -51,6 +51,19 @@ export function Fig({ v, l, c = 'var(--ink)', s = 30 }: { v: ReactNode; l: React
       <span style={{ display: 'block', marginTop: 5, fontSize: 13, color: 'var(--mid)', whiteSpace: 'nowrap' }}>{l}</span>
     </div>
   );
+}
+
+/** Under a large figure: the days it leaves out, in the words of the Code screen (`keptText` in bots/Code.tsx). Nothing when none are kept unseen. */
+export function Kept({ f, style }: { f: Frame; style?: CSSProperties }) {
+  if (f.split >= f.i1) return null;
+  const d = Math.round(f.days.unseen);
+  return <div style={{ fontSize: 12.5, lineHeight: 1.45, whiteSpace: 'nowrap', ...style }}>{f.days.unseen < 1 ? 'The newest bars are' : d === 1 ? 'The last day is' : `The last ${d} days are`} kept out of this figure.</div>;
+}
+
+/** What one choice made on the unseen days: beside it once it is made, never in a list and never what a list is ordered by. */
+export function Unseen({ r, style }: { r: Res | null; style?: CSSProperties }) {
+  if (!r) return null;
+  return <div style={{ fontSize: 13, lineHeight: 1.4, color: 'var(--mid)', whiteSpace: 'nowrap', ...style }}>Unseen days: {r.n ? <><span style={{ fontWeight: 650, color: tone(r.net) }}>{usd(r.net)}</span> in {r.n.toLocaleString('en-US')} {r.n === 1 ? 'trade' : 'trades'}</> : 'no trades'}</div>;
 }
 
 const sh = (q: number) => (Math.abs(q) >= 1e4 ? short(+q) : String(+(+q).toFixed(4)));

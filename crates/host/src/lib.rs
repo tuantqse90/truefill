@@ -20,7 +20,7 @@ pub use ctx::{bad, failed, missing, Config, Fail, Host, Key, Res};
 /// Answer one command. Never panics: a fault inside a command becomes an error answer.
 pub fn dispatch(host: &Arc<Host>, cmd: &str, args: Value) -> Value {
     let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cmd::route(host, cmd, &args)))
-        .unwrap_or_else(|_| Err(Fail::new("crashed", "Truefill hit a fault doing that. Nothing was lost.")));
+        .unwrap_or_else(|_| Err(Fail::new("crashed", "Truefill hit a fault doing that. Look whether it was done. If this comes again, close Truefill and open it.")));
     match out {
         Ok(v) => json!({ "ok": true, "result": v }),
         Err(e) => json!({ "ok": false, "error": e.json() }),

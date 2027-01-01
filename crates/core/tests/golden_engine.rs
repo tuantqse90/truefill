@@ -99,6 +99,25 @@ fn made(t: Vec<i64>, b: &[(f64, f64, f64, f64)]) -> Data {
 }
 fn long(share: f64) -> Act { Act::Open { side: 1, size: Size::Share(share), stop: None, take: None } }
 
+/// The engine's words say how a trade ended: a stop fills at its level inside the bar, a close of the bot at the open. True fill
+/// prices the one as a trigger and the other as an order at the market, and told them apart by the word alone, so a bot that
+/// closed with "Stop" was priced at a level that was long passed.
+#[test]
+fn a_bots_own_close_is_never_named_as_one_of_the_engines() {
+    let bar = |x: f64| (x, x, x, x);
+    let d = made((0..6).map(|i| i * 3_600_000).collect(), &[bar(100.0), bar(100.0), bar(100.0), bar(103.0), bar(103.0), bar(103.0)]);
+    let word = |why: &str| {
+        let r = engine::run(Market::of(&d, &[0.0; 6]), Cfg { fee: 0.0, ..Cfg::default() }, 1, 6, |i, sim| {
+            if i == 2 { sim.place(long(1.0)); }
+            if i == 3 { sim.place(Act::Close { why: why.into() }); }
+        });
+        assert_eq!((r.n, r.trades[0].out), (1, 103.0));
+        r.trades[0].why.clone()
+    };
+    assert_eq!(["Stop", "Take", "End", "Liquidated", "Turn", "By hand"].map(word), ["Own stop", "Own take", "Own end", "Own liquidated", "Own turn", "Own by hand"]);
+    assert_eq!(["Trail", "stop", "Stop 2", ""].map(word), ["Trail", "stop", "Stop 2", ""], "any other word stays as the bot gave it");
+}
+
 /// #846: a bot closed (or turned) at an open far beyond the price that leaves nothing, and the account ended at -$5,000.
 #[test]
 fn no_order_loses_more_than_the_account_has() {

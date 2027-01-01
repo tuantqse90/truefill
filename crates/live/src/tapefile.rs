@@ -70,6 +70,13 @@ impl Writer {
         Ok(Writer { path: path.to_path_buf(), file, buf: Vec::new(), since: Instant::now(), last_t, done: Recorded { bytes: good.max(MAGIC.len() as u64), ..done }, booked: Instant::now(), block: BLOCK })
     }
     pub fn path(&self) -> &Path { &self.path }
+    /// A recording whose file takes no write, for the tests (a full disk can not be had there).
+    #[cfg(test)]
+    pub(crate) fn refused(path: &Path) -> Writer {
+        let mut w = Writer::open(path).expect("the test's own file");
+        w.file = File::open(path).expect("the test's own file");
+        w
+    }
 
     /// Blocks of up to `n` events. A file written in one go (a day read from a venue's own files) takes large
     /// ones: a reader starts at a whole book anyway, and a day is then a few hundred blocks, not thousands.
@@ -276,7 +283,7 @@ mod tests {
         w.push(book(1_000, 100.0)).unwrap();
         w.push(Event::Level { t: 1_100, side: 1, price: 99.5, size: 4.0 }).unwrap();
         w.flush().unwrap();
-        w.push(Event::Trade { t: 2_000, price: 101.0, size: 1.0, side: 1 }).unwrap();
+        w.push(Event::Trade { t: 2_000, price: 101.0, size: 1.0, side: 1, hidden: false }).unwrap();
         w.push(book(3_000, 110.0)).unwrap();
         w.push(Event::Level { t: 3_500, side: -1, price: 111.0, size: 0.0 }).unwrap();
         assert_eq!(w.recorded().events, 5);
@@ -297,7 +304,7 @@ mod tests {
         // (the last event closed a block of its own: that block is the one lost, the whole book before it is kept)
         assert_eq!(read(&p, 0, i64::MAX).unwrap().len(), 4);
         let mut w = Writer::open(&p).unwrap();
-        w.push(Event::Trade { t: 4_000, price: 1.0, size: 1.0, side: -1 }).unwrap();
+        w.push(Event::Trade { t: 4_000, price: 1.0, size: 1.0, side: -1, hidden: false }).unwrap();
         drop(w);
         assert_eq!(read(&p, 0, i64::MAX).unwrap().len(), 5);
         let _ = std::fs::remove_file(&p);
@@ -329,8 +336,8 @@ mod tests {
         assert_eq!(n, 5);
         // more can be added to a closed file, and it closes in order again
         let mut w = Writer::open(&q).unwrap();
-        w.push(Event::Trade { t: 20_000, price: 1.0, size: 1.0, side: 1 }).unwrap();
-        w.push(Event::Trade { t: 20_500, price: 1.0, size: 1.0, side: 1 }).unwrap();
+        w.push(Event::Trade { t: 20_000, price: 1.0, size: 1.0, side: 1, hidden: false }).unwrap();
+        w.push(Event::Trade { t: 20_500, price: 1.0, size: 1.0, side: 1, hidden: false }).unwrap();
         drop(w);
         assert_eq!(info(&q).unwrap().to, 20_500);
         let _ = (std::fs::remove_file(&p), std::fs::remove_file(&q));

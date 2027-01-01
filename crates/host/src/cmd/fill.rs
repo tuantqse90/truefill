@@ -57,8 +57,9 @@ fn sizes(venue: &str) -> &'static [u64] {
 /// did, and a day of Kuru holds every trade in its true place.
 pub(super) fn book_first(venue: &str) -> bool { venue == "hyperliquid" }
 
-fn cfg(h: &Host, venue: &str, a: &Value) -> Cfg {
-    let fee = a["fee"].as_f64().or_else(|| super::app::settings(h)["fees"][venue].as_f64()).unwrap_or(0.00028);
+fn cfg(h: &Host, k: &Key, a: &Value) -> Cfg {
+    let venue = k.venue.as_str();
+    let fee = a["fee"].as_f64().or_else(|| super::app::taker_fee(h, venue, &k.symbol)).unwrap_or(0.00028);
     // a price limit only when asked for: `limit_bps` (the switch on the True fill screen, and the study), `limit_ref: "mid"` (the study)
     let limit = a["limit_bps"].as_f64().filter(|x| x.is_finite() && *x > 0.0).map(|b| tf::Limit { share: b / 1e4, mid: a["limit_ref"] == "mid" });
     Cfg { gap_ms: hole_ms(venue), book_first: book_first(venue), limit, ..Cfg::new(a["delay_ms"].as_u64().unwrap_or(delays(venue).0).min(60_000), fee) }
@@ -78,6 +79,8 @@ fn stem(file: &str) -> &str { file.trim_end_matches(".py") }
 /// A recording made before 0.1.5 lacks the quiet minutes, so running a test again on it gives almost the same figure;
 /// the market has to be recorded again, and the quoting screen says so beside the holes. True fill on Hyperliquid
 /// moved 42 of 27,462 orders by 1.2 bps at most: no reason to set aside every check.
+/// OKX and Binance have none for the mark on trades with hidden orders (0.1.8) either: it is in what a recording holds. A day
+/// loaded before has no mark, and running a test again on it gives the same figure.
 /// A change of how one kind of order is priced has no line either: it is looked for in the check itself ([`old_check`]).
 /// A line would also mark every quoting test of the venue, which has no such order.
 pub(super) const REPRICED: &[(&str, &str, &str)] = &[
@@ -98,6 +101,23 @@ pub(super) fn out_of_date(venue: &str, made_by: Option<&str>) -> Option<Value> {
     REPRICED.iter().rev()
         .find(|(v, since, _)| *v == venue && made.is_none_or(|m| version(since).is_some_and(|s| s > m)))
         .map(|(_, since, what)| json!({ "made_by": made_by, "since": since, "what": what }))
+}
+
+/// The first version where a book with one side has no price of its own, and the quoting rule takes its quotes back there
+/// (`truefill_core::tape::Book::middle`).
+const ONE_SIDED: &str = "0.1.8";
+
+/// Why a saved quoting test is not today's figure: its venue was priced anew ([`out_of_date`]), or it is from before [`ONE_SIDED`]
+/// and its market is one where the book is known to stand open: Kuru, or a test that ended in such a book (`apart`). A saved test
+/// does not hold how its book stood on the way, so on another venue a thin market can go unmarked. `bot`: a maker bot decided the
+/// quotes, which keeps them (unless it decides by its own profit); only what it holds is valued anew.
+pub(super) fn old_quotes(venue: &str, made_by: Option<&str>, apart: bool, bot: bool) -> Option<Value> {
+    if let Some(old) = out_of_date(venue, made_by) { return Some(old); }
+    if made_by == Some(super::update::VERSION) || !(venue == "kuru" || apart) { return None; }
+    if made_by.and_then(version).is_some_and(|m| version(ONE_SIDED).is_some_and(|s| s <= m)) { return None; }
+    let what = if bot { "Its profit was taken at the middle of the order book, also while its two sides stood far apart." }
+        else { "The rule quoted around the middle of the order book, also while its two sides stood far apart." };
+    Some(json!({ "made_by": made_by, "since": ONE_SIDED, "what": what, "apart": if bot { "bot" } else { "rule" } }))
 }
 
 /// The first version where a stop goes off at the first trade at its level, and where the close and the open of a bot that turns
@@ -188,7 +208,7 @@ fn state(h: &Arc<Host>, a: &Value) -> Res {
     // the stretch the board opens on: the newest 100 seconds on record
     let window = parts(&rec).last().map(|&(from, to)| json!({ "t0": (to - 100_000).max(from), "t1": to }));
     Ok(json!({
-        "market": k, "recording": rec, "delay_ms": delay, "hold_ms": hold, "fee": cfg(h, &k.venue, a).taker_fee,
+        "market": k, "recording": rec, "delay_ms": delay, "hold_ms": hold, "fee": cfg(h, &k, a).taker_fee,
         // the venue publishes its own book of past days: `live.past` lists them
         "past": live::publishes(&k.venue), "past_from": live::past_from(&k.venue),
         // the book can be recorded here as it happens
@@ -206,13 +226,13 @@ struct Held {
     last: Mutex<Option<(String, i64, i64, Arc<Vec<Event>>)>>,
 }
 
-fn events(h: &Arc<Host>, k: &Key, t0: i64, t1: i64) -> Arc<Vec<Event>> {
+fn events(h: &Arc<Host>, k: &Key, t0: i64, t1: i64) -> Result<Arc<Vec<Event>>, Fail> {
     let held = h.state::<Held>();
     let id = format!("{}/{}", k.venue, k.symbol);
-    if let Some((i, a, b, ev)) = held.last.lock().unwrap().as_ref() { if *i == id && *a == t0 && *b == t1 { return ev.clone(); } }
-    let ev = Arc::new(live::events(h, &Mk { venue: k.venue.clone(), symbol: k.symbol.clone() }, t0, t1));
+    if let Some((i, a, b, ev)) = held.last.lock().unwrap().as_ref() { if *i == id && *a == t0 && *b == t1 { return Ok(ev.clone()); } }
+    let ev = Arc::new(live::events(h, &Mk { venue: k.venue.clone(), symbol: k.symbol.clone() }, t0, t1)?);
     *held.last.lock().unwrap() = Some((id, t0, t1, ev.clone()));
-    ev
+    Ok(ev)
 }
 
 fn span(a: &Value) -> Result<(i64, i64), Fail> {
@@ -231,7 +251,7 @@ fn stage(h: &Arc<Host>, a: &Value) -> Res {
     let (t0, t1) = span(a)?;
     let cols = a["cols"].as_u64().unwrap_or(360).clamp(20, 800) as usize;
     let rows = a["rows"].as_u64().unwrap_or(140).clamp(20, 400) as usize;
-    let ev = events(h, &k, t0 - LEAD_MS, t1);
+    let ev = events(h, &k, t0 - LEAD_MS, t1)?;
     if ev.is_empty() { return Ok(json!({ "empty": true, "t0": t0, "t1": t1 })); }
     let s = tf::stage(&ev, t0, t1, cols, rows);
     let cells = cells(&s.depth);
@@ -263,8 +283,8 @@ fn click(h: &Arc<Host>, a: &Value) -> Res {
     let (t0, t1) = span(a)?;
     let (side, usd) = order(a)?;
     let t = a["t"].as_i64().ok_or_else(|| bad("t is the moment of the order"))?;
-    let ev = events(h, &k, t0 - LEAD_MS, t1);
-    Ok(match tf::click(&ev, t, side, usd, &cfg(h, &k.venue, a)) {
+    let ev = events(h, &k, t0 - LEAD_MS, t1)?;
+    Ok(match tf::click(&ev, t, side, usd, &cfg(h, &k, a)) {
         Ok(c) => json!({ "t": t, "side": side, "usd": usd, "fill": c }),
         Err(e) => json!({ "t": t, "side": side, "usd": usd, "fill": null, "why": e, "message": e.to_string() }),
     })
@@ -277,8 +297,8 @@ fn costs(h: &Arc<Host>, a: &Value) -> Res {
     let (t0, t1) = span(a)?;
     let (side, usd) = order(a)?;
     let n = a["n"].as_i64().unwrap_or(180).clamp(10, 600);
-    let ev = events(h, &k, t0 - LEAD_MS, t1);
-    let c = cfg(h, &k.venue, a);
+    let ev = events(h, &k, t0 - LEAD_MS, t1)?;
+    let c = cfg(h, &k, a);
     let list: Vec<(i64, Option<f64>)> = tf::costs(&ev, side, usd, &c, ((t1 - t0) / n).max(1)).into_iter().filter(|x| x.0 >= t0).collect();
     let priced: Vec<(i64, f64)> = list.iter().filter_map(|x| x.1.map(|b| (x.0, b))).collect();
     let worst = priced.iter().copied().max_by(|a, b| a.1.total_cmp(&b.1));
@@ -318,6 +338,14 @@ fn without(n: usize, candles: f64, true_net: f64) -> Value {
     json!({ "n": n, "share": FAR, "candles": candles, "true_net": true_net, "kept": (candles > 0.0).then(|| true_net / candles) })
 }
 
+/// How many of the priced trades opened on the days the test keeps unseen, or null when it keeps none. Recordings are mostly of
+/// the newest days: a price limit or a bot chosen by this figure is chosen by those days, and the screen says so.
+fn of_unseen(rows: &[Value], test: &Value) -> Value {
+    if test["split"].as_u64() >= test["i1"].as_u64() { return Value::Null; }
+    let from = test["t_split"].as_i64();
+    json!(rows.iter().filter(|v| v["t_in"].as_i64() >= from).count())
+}
+
 /// What stands beside a trade without a price. An exit its price limit refused was tried until the recording ended.
 fn unpriced(s: &tf::Skip) -> String {
     match (s.at, s.why) { ("exit", tf::FillError::Limit) => "No order to close it was filled inside the price limit before the recording ended.".into(), _ => s.why.to_string() }
@@ -330,16 +358,22 @@ fn start(h: &Arc<Host>, a: &Value) -> Res {
     let k = key(h, a)?;
     let rec = recording(h, &k)?;
     let stretches = parts(&rec);
-    if stretches.is_empty() { return Err(bad(format!("There is no recording of {} yet. Record its order book first.", k.symbol))); }
-    let c = cfg(h, &k.venue, a);
+    if stretches.is_empty() { return Err(bad(format!("There is no recording of {} yet. Record its order book, or read a past day, first.", k.symbol))); }
+    let c = cfg(h, &k, a);
     let a = a.clone();
     let id = h.jobs.start(h, "fill", json!({ "file": file, "market": k }), move |h, job| {
         let say = |phase: &str, more: Value| { let mut p = json!({ "phase": phase }); if let (Some(o), Value::Object(m)) = (p.as_object_mut(), more) { o.extend(m); } job.progress(p); };
 
         // 1. candles up to now: a trade can only be checked when its bars are on this Mac
         say("candles", json!({}));
+        let mut behind = Value::Null;
         if let (Some(v), Some(info)) = (truefill_data::venue(&k.venue), h.store.info(&k.venue, &k.symbol, &k.tf)) {
-            let _ = truefill_data::download(&h.store, v.as_ref(), &k.symbol, &k.tf, info.last, now_ms(), &mut |_| {}, &job.cancel);
+            if let Err(e) = truefill_data::download(&h.store, v.as_ref(), &k.symbol, &k.tf, info.last, now_ms(), &mut |_| {}, &job.cancel) {
+                // the check runs on the candles that are here, and says so when a closed one of the recorded time is missing
+                let one = truefill_data::step_ms(&k.tf).unwrap_or(3_600_000);
+                let end = h.store.info(&k.venue, &k.symbol, &k.tf).map_or(info.last, |i| i.last) + one;
+                if end + one <= stretches[stretches.len() - 1].1.min(now_ms()) { behind = json!({ "to": end, "why": e.to_string() }); }
+            }
         }
 
         // 2. the candle test
@@ -398,12 +432,18 @@ fn start(h: &Arc<Host>, a: &Value) -> Res {
         let kept = if candles > 0.0 { Some(true_net / candles) } else { None };
         let out = json!({
             "t": now_ms(), "file": file, "market": k, "params": r["params"], "delay_ms": c.delay_ms, "fee": c.taker_fee,
+            // the account it was made on: the Report counts it for a test on the same one only
+            "cap": setup.0.cap, "lev": setup.0.lev, "funding": setup.0.funding,
             // the price limit every order had, or null
             "limit_bps": c.limit.map(|l| (l.share * 1e6).round() / 100.0), "limit_ref": c.limit.map(|l| if l.mid { "mid" } else { "trade" }),
-            "from": first, "to": last, "trades": trades.len(), "inside": inside.len(), "covered": rows.len(), "skipped": skips.len(),
+            "from": first, "to": last, "trades": trades.len(), "inside": inside.len(), "covered": rows.len(), "skipped": skips.len(), "unseen": of_unseen(&rows, &r),
             "candles": candles, "true_net": true_net, "kept": kept, "delay": delay, "stop": stop, "book": book,
             "far": without(away, near, near_true),
             "rows": rows, "skips": skips, "days": days,
+            // recordings that could not be read: what they hold is left out
+            "unread": src.unread(),
+            // candles that could not be brought up to now: where they end, and why. Trades after that are not in the check
+            "behind": behind,
             // the Truefill that made it: a Kuru result made before 0.1.4 used a book that showed the next change (#846)
             "made_by": super::update::VERSION,
         });
@@ -422,6 +462,17 @@ fn start(h: &Arc<Host>, a: &Value) -> Res {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #899: the words "from the unseen days" stand beside the figure exactly when a priced trade opened on one of them.
+    #[test]
+    fn true_fill_counts_its_trades_of_the_unseen_days() {
+        let rows = [json!({ "t_in": 100 }), json!({ "t_in": 199 }), json!({ "t_in": 200 }), json!({ "t_in": 350 })];
+        let test = |split: u64| json!({ "split": split, "i1": 40, "t_split": 200 });
+        assert_eq!(of_unseen(&rows, &test(20)), json!(2));
+        assert_eq!(of_unseen(&rows[..2], &test(20)), json!(0), "all of them opened before");
+        // nothing kept unseen: `t_split` is then the bar after the range, or none
+        assert_eq!(of_unseen(&rows, &test(40)), Value::Null);
+    }
 
     #[test]
     fn a_result_is_out_of_date_only_where_a_later_version_priced_its_venue_anew() {

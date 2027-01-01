@@ -12,6 +12,7 @@ import { Market, rpc, useEvents, useRpc } from '../../rpc';
 import { Btn, Coin, Grow, Icon, Note, Panel, Seg, tidy } from '../../ui';
 import { Depth } from './Depth';
 import { Navigator } from './Navigator';
+import { noRegion, trouble } from '../data/kit';
 import { IndicatorsPanel } from '../ind/Panel';
 import { START, useFigures } from '../ind/shared';
 import { closeTab, openMarket, tabsOf } from './open';
@@ -24,7 +25,7 @@ type List = { venue: string; markets: Row[]; why: string | null };
 type BarsAnswer = { n: number; total: number; step: number; t: number[]; o: number[]; h: number[]; l: number[]; c: number[]; v: number[] };
 type IndAnswer = { id: string; label: string; own: boolean; range: [number, number] | null; levels: number[]; unit: string; plots: any[]; value: (number | null)[]; error?: { message: string } };
 type Spec = { id: string; p?: Record<string, number | string>; hide?: boolean };
-type TestAnswer = { bot?: { file: string; name: string }; all?: { net: number; trades: Trade[]; note?: string | null }; error?: { type: string; message: string; line: number | null } };
+type TestAnswer = { bot?: { file: string; name: string }; all?: { net: number; trades: Trade[]; note?: string | null }; span?: { unseen: number }; error?: { type: string; message: string; line: number | null } };
 
 const TFS = ['1m', '5m', '15m', '1h', '4h', '1d'];
 /** When each market's candles were last asked to catch up, so a venue that does not answer is not asked in a loop. */
@@ -96,7 +97,7 @@ export default function Main({ query }: { params: Params; query: URLSearchParams
   const d: Bars | null = useMemo(() => (bars.data ? { n: bars.data.n, t: bars.data.t, o: nums(bars.data.o), h: nums(bars.data.h), l: nums(bars.data.l), c: nums(bars.data.c), v: nums(bars.data.v) } : null), [bars.data]);
   const items: (Item & IndAnswer)[] = useMemo(() => (inds.data || []).filter((x) => !x.error).map((x) => ({ ...x, own: x.own, rg: x.range, lv: x.levels, e: fixPlots(x.plots) })), [inds.data]);
   const trades = useMemo(() => (test.data?.all?.trades || []), [test.data]);
-  const run: BotRun = { loading: test.loading, file: bot, name: test.data?.bot?.name || (bot ? bot.replace(/\.py$/, '') : null), trades, error: test.data?.error || (test.error ? { type: 'Error', message: test.error.message, line: null } : null), net: test.data?.all?.net ?? null, note: test.data?.all?.note };
+  const run: BotRun = { loading: test.loading, file: bot, name: test.data?.bot?.name || (bot ? bot.replace(/\.py$/, '') : null), trades, error: test.data?.error || (test.error ? { type: 'Error', message: test.error.message, line: null } : null), net: test.data?.all?.net ?? null, unseen: test.data?.span?.unseen, note: test.data?.all?.note };
   const legend = useRef<HTMLDivElement>(null);
   const row = (venue === m.venue ? list.data : mine.data)?.markets.find((r) => r.symbol === m.symbol);
   // the last stored close stands in only when the venue's list has answered, or can not: it may be hours old
@@ -110,7 +111,7 @@ export default function Main({ query }: { params: Params; query: URLSearchParams
     <Panel title="Market Watch" style={R} right={<button type="button" aria-label="Find a market" onClick={() => open('search')} style={{ border: 0, background: 'transparent', color: 'var(--low)', padding: 0, display: 'grid' }}><Icon n="search" s={14} /></button>}>
       <div style={{ padding: '7px 8px 3px' }}><Seg list={venues.map((v) => [v.id, v.name] as [string, string])} value={venue} onChange={setVenue} h={28} fill label="Venue" /></div>
       <div className="scroll" style={{ flex: 1 }}>
-        {list.error && !list.data ? <Note title="This venue did not answer">{list.error.message}</Note> : !list.data ? <div style={{ padding: '12px 12px', fontSize: 12.5, color: 'var(--low)' }}>Asking {venues.find((x) => x.id === venue)?.name || 'the venue'}</div> : (list.data?.markets || []).slice().sort((a, b) => (b.volume_24h || 0) - (a.volume_24h || 0)).slice(0, 80).map((r) => (
+        {list.error && !list.data ? <Note title={trouble(venues.find((x) => x.id === venue)?.name || 'The venue', list.error)}>{noRegion(list.error) ? 'Pick another venue.' : list.error.message}</Note> : !list.data ? <div style={{ padding: '12px 12px', fontSize: 12.5, color: 'var(--low)' }}>Asking {venues.find((x) => x.id === venue)?.name || 'the venue'}</div> : (list.data?.markets || []).slice().sort((a, b) => (b.volume_24h || 0) - (a.volume_24h || 0)).slice(0, 80).map((r) => (
           <button key={r.symbol} type="button" className="row-hover" onClick={() => pick(r.symbol)} style={{ width: '100%', display: 'grid', gridTemplateColumns: '18px minmax(0,1fr) auto 58px', gap: 7, alignItems: 'center', height: 25, padding: '0 10px', border: 0, background: r.symbol === m.symbol && venue === m.venue ? 'var(--sel)' : 'transparent', color: 'var(--ink)', fontSize: 12, textAlign: 'left' }}>
             <Coin s={r.symbol} z={14} />
             <span title={r.symbol} style={{ fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{tidy(r.symbol)}</span>
@@ -163,7 +164,9 @@ export default function Main({ query }: { params: Params; query: URLSearchParams
             </div>
           ) : null}
         </div>
-        {bars.error ? (
+        {bars.error?.code === 'not_found' && m.venue === 'file' ? (
+          <Note title={`${m.symbol} has no ${tfName(m.tf)} candles`}>This market came from a file. A shorter timeframe can not be made from a longer one: import a file with {tfName(m.tf)} candles on Data.</Note>
+        ) : bars.error ? (
           <Note title={bars.error.code === 'not_found' ? `${m.symbol} ${tfName(m.tf)} is not on ${HERE} yet` : 'The chart could not be read'} action={<Btn kind="main" href={`#/data/add?${new URLSearchParams({ venue: m.venue, symbol: m.symbol, tf: m.tf })}`}>Get the data</Btn>}>{bars.error.code === 'not_found' ? 'Download its candles once and it opens at once from then on.' : bars.error.message}</Note>
         ) : d ? (
           <StackChart bars={d} items={items} start={jump.view || { n: Math.min(250, Math.max(30, d.n)), to: d.n + 9 }} resetKey={m.venue + m.symbol + m.tf + jump.key}

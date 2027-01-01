@@ -6,7 +6,7 @@
 //! from the start) plus `at`, `share`, `left_s`, `ahead` and `items` (one entry per market and timeframe).
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -63,6 +63,77 @@ pub fn call(h: &Arc<Host>, verb: &str, a: &Value) -> Res {
     }
 }
 
+/// Funding an older version read in another way (a stock's dividend on Binance, left out before 0.1.8) is asked for once more soon after the
+/// app starts: a test on it would be wrong and not say so. The app and the development bridge start this once; it ends when nothing is left.
+pub fn watch(h: &Arc<Host>) {
+    let weak = Arc::downgrade(h);
+    let _ = std::thread::Builder::new().name("truefill-funding".into()).spawn(move || {
+        // looked at before anything else can put one of them right (a chart that opens on its market): the bell tells of it all the same
+        let Some(mut left) = weak.upgrade().map(|h| short_funding(&h, &data::venue)) else { return };
+        let mut wait = Duration::from_secs(4);
+        while !left.is_empty() {
+            std::thread::sleep(wait);
+            let Some(h) = weak.upgrade() else { break };
+            right_funding(&h, &data::venue, &mut left);
+            wait = Duration::from_secs(600);
+        }
+    });
+}
+
+/// A market whose funding an older version read in another way, with its payments as they were then.
+pub type Short = (String, String, Vec<(i64, f64)>);
+type Venues<'a> = &'a dyn Fn(&str) -> Option<Box<dyn data::Venue>>;
+
+/// The list of [`short_funding`] while it is being worked off: the app may be closed when half of a market's payments are right.
+const SHORT: &str = "data/.funding-before";
+
+fn keep_short(h: &Host, left: &[Short]) {
+    if left.is_empty() { let _ = std::fs::remove_file(h.path(SHORT)); } else { let _ = h.write(SHORT, &left); }
+}
+
+pub fn short_funding(h: &Host, venue: Venues) -> Vec<Short> {
+    let markets: std::collections::BTreeSet<(String, String)> = h.store.held().into_iter().map(|x| (x.venue, x.symbol)).collect();
+    // begun and not told yet at the last start: as those payments were then
+    let mut left: Vec<Short> = h.read(SHORT).unwrap_or_default();
+    left.retain(|x| markets.contains(&(x.0.clone(), x.1.clone())));
+    for (id, symbol) in markets {
+        let Some(v) = venue(&id) else { continue };
+        if left.iter().any(|x| x.0 == id && x.1 == symbol) || !data::funding_is_old(&h.store, v.as_ref(), &symbol).unwrap_or(false) { continue; }
+        let mut had = h.store.funding(&id, &symbol).unwrap_or_default();
+        had.retain(|e| e.0 >= v.funding_way().1);
+        left.push((id, symbol, had));
+    }
+    keep_short(h, &left);
+    left
+}
+
+/// One round of [`watch`]. What stays in `left` is asked again later: its venue was away or had trouble. A market the venue refuses or does not
+/// have any more is left out until the next start.
+pub fn right_funding(h: &Arc<Host>, venue: Venues, left: &mut Vec<Short>) {
+    let (mut away, mut changed) = (std::collections::BTreeSet::new(), Vec::new());
+    left.retain(|(id, symbol, had)| {
+        let Some(v) = venue(id) else { return false };
+        if away.contains(id) || super::paper::run::switched_off(id) { return true; }
+        let stays = match data::mend_funding(&h.store, v.as_ref(), symbol, &AtomicBool::new(false)) {
+            Ok(_) => false,
+            Err(data::Error::Http { status, .. }) if status < 500 => false,
+            Err(data::Error::Unknown(_)) => false,
+            Err(data::Error::Shape(_) | data::Error::Io(_)) => true,
+            Err(_) => { away.insert(id.clone()); true }
+        };
+        // told once nothing more is asked for this market, also when only a part of it could be put right. A payment that was there has
+        // another figure: one that was missing altogether is not what this is about
+        let now = h.store.funding(id, symbol).unwrap_or_default();
+        if !stays && had.iter().any(|e| now.binary_search_by_key(&e.0, |x| x.0).is_ok_and(|k| now[k].1 != e.1)) { changed.push(symbol.clone()); }
+        stays
+    });
+    keep_short(h, left);
+    if !changed.is_empty() {
+        let text = "A stock pays its dividend with the funding, and dividends were missing. Run a test again: a saved one keeps its old figure.";
+        h.emit("notify", json!({ "kind": "file", "tone": "yel", "icon": "check", "title": format!("Funding put right: {}", changed.join(", ")), "text": text, "link": "data" }));
+    }
+}
+
 /// The sample's version, kept in `data/.seeded`. 2 (11 Dec 2026): every bar's funding is the payment charged at its
 /// close, the 19 hours the first packing left at zero are the venue's, and the last bar is the finished candle.
 const SAMPLE_VERSION: &str = "2";
@@ -73,7 +144,14 @@ pub fn seed(h: &Arc<Host>) {
     let _ = h.store.refile_hour_stamps();
     for d in h.store.mend() {
         let name = format!("{} {}, {}", d.symbol, d.tf, venue_name(&d.venue));
-        let text = if d.kept == 0 { "Download it again on Data.".to_string() } else { format!("The first {} candles are still here. Update it on Data to get the other {} again.", d.kept, d.lost) };
+        // candles from a file have no venue to come from again; a market with nothing left has no row on Data to press
+        let file = d.venue == super::import::VENUE;
+        let text = match (d.kept, file) {
+            (0, true) => "Import its file again on Data.".to_string(),
+            (0, false) => "Download it again with Add data.".to_string(),
+            (kept, true) => format!("The first {kept} candles are still here. Import its file again to get the other {}.", d.lost),
+            (kept, false) => format!("The first {kept} candles are still here. Bring it up to date on Data to get the other {} again.", d.lost),
+        };
         h.emit("notify", json!({ "kind": "file", "tone": "dn", "icon": "warn", "title": format!("A candle file could not be read: {name}"), "text": text, "link": "data" }));
     }
     let mark = h.path("data/.seeded");
@@ -124,6 +202,8 @@ pub fn heard<T>(h: &Host, venue: &str, r: Result<T, data::Error>) -> Result<T, d
         Ok(_) => note(h, venue, "ok", String::new()),
         Err(data::Error::Banned { .. }) => note(h, venue, "banned", r.as_ref().err().map(|e| e.to_string()).unwrap_or_default()),
         Err(data::Error::Offline(_)) => note(h, venue, "offline", r.as_ref().err().map(|e| e.to_string()).unwrap_or_default()),
+        // 451: every call of this computer ends like this. Any other status is about the one thing asked for
+        Err(data::Error::Http { status: 451, .. }) => note(h, venue, "region", r.as_ref().err().map(|e| e.to_string()).unwrap_or_default()),
         Err(_) => {}
     }
     r
@@ -143,7 +223,8 @@ fn fail_of(e: data::Error) -> Fail {
 fn banned(venue: &str, until_ms: i64) -> Fail { fail_of(data::Error::Banned { venue: venue.to_string(), until_ms }) }
 
 /// Every venue: its timeframes, how far back it serves each (`reach`, ms, `null` = a market's whole life), what the
-/// last call to it said, and when its ban ends if it blocked this computer.
+/// last call to it said, when its ban ends if it blocked this computer, and where its past order books come from
+/// (`past`: `files`, `chain`, or `null` when it gives none: True fill then waits for a book recorded here).
 fn venues(h: &Host) -> Value {
     let s = h.state::<Health>();
     let seen = lock(&s.0);
@@ -155,7 +236,8 @@ fn venues(h: &Host) -> Value {
         // how far back each timeframe goes: the venue's rule, and never further than the venue is old
         let age = (now_ms() - pace(v.id()).opened).max(0);
         let reach: serde_json::Map<String, Value> = v.timeframes().iter().map(|tf| (tf.to_string(), json!(v.reach(tf).map(|r| r.min(age))))).collect();
-        json!({ "id": v.id(), "name": v.name(), "timeframes": v.timeframes(), "state": state, "checked": x.map(|x| x.2), "why": why.filter(|w| !w.is_empty()), "banned_until": until, "reach": reach })
+        json!({ "id": v.id(), "name": v.name(), "timeframes": v.timeframes(), "state": state, "checked": x.map(|x| x.2), "why": why.filter(|w| !w.is_empty()), "banned_until": until, "reach": reach,
+            "past": super::live::past_from(v.id()) })
     }).collect())
 }
 
@@ -925,8 +1007,11 @@ fn overview(h: &Host) -> Value {
         sizes[3] += bytes;
         rows.push(json!({ "kind": "book", "venue": venue, "venue_name": venue_name(&venue), "symbol": symbol, "name": names.get(&symbol).cloned().unwrap_or_else(|| symbol.clone()),
             "first": from, "last": to, "end": to, "bytes": bytes, "count": r["events"], "on": r["on"], "state": r["state"], "seconds": parts.iter().map(|p| (p.1 - p.0) / 1000).sum::<i64>(),
-            // whether the book can be recorded from here as it happens (`live::records`)
-            "live": super::live::records(&venue),
+            // it is on and nothing is being written: since when, and why (`live::recordings`)
+            "stuck": r["stuck"],
+            // whether the book can be recorded from here as it happens (`live::records`), and whether any of this was: the
+            // rest is past days read from the venue
+            "live": super::live::records(&venue), "own": r["parts"].as_array().is_some_and(|l| l.iter().any(|p| p["kind"] == "live")),
             // the time between two stretches was not recorded: drawn as empty, it is not a fault
             "gaps": parts.windows(2).take(GAPS_DRAWN).map(|w| json!([w[0].1, w[1].0, true])).collect::<Vec<_>>(), "gaps_n": parts.len().saturating_sub(1) }));
     }
@@ -989,6 +1074,26 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         Host::open(Config { root, python: PathBuf::from("python3"), pythonpath: None }).unwrap()
     }
+    /// The walk of 28 Dec 2026: a venue that refuses the region kept the grey mark of one not asked yet.
+    #[test]
+    fn a_venue_says_when_it_refuses_the_region_and_which_have_past_books() {
+        let h = host("region");
+        let of = |id: &str| venues(&h).as_array().unwrap().iter().find(|v| v["id"] == id).unwrap().clone();
+        let http = |status: u16| Err::<(), _>(data::Error::Http { status, url_path: "/fapi/v1/klines".into() });
+        // a refusal of one question says nothing about the venue
+        assert!(heard(&h, "binance", http(400)).is_err());
+        assert_eq!((of("binance")["state"].as_str(), of("binance")["why"].is_null()), (Some("unknown"), true));
+        assert!(heard(&h, "binance", http(451)).is_err());
+        assert_eq!(of("binance")["state"], "region");
+        assert!(of("binance")["why"].as_str().unwrap().starts_with("The venue does not serve this region"));
+        assert_eq!(of("lighter")["state"], "unknown", "the others are as they were");
+        assert!(heard(&h, "binance", Ok(())).is_ok());
+        assert_eq!(of("binance")["state"], "ok");
+        // what True fill and Set up offer: the venues whose past days can be loaded
+        let past: Vec<Value> = venues(&h).as_array().unwrap().iter().filter(|v| !v["past"].is_null()).map(|v| v["id"].clone()).collect();
+        assert_eq!(past, [json!("okx"), json!("kuru")]);
+        assert!(past.iter().all(|id| super::super::live::publishes(id.as_str().unwrap())));
+    }
     #[test]
     fn a_damaged_candle_file_is_kept_aside_and_said_once() {
         let h = host("mend");
@@ -1005,18 +1110,69 @@ mod tests {
         seed(&h);
         seed(&h);
         assert_eq!(files("title"), ["A candle file could not be read: SOL 1h, Lighter"]);
-        assert_eq!(files("text"), [format!("The first 100 candles are still here. Update it on Data to get the other {} again.", n - 100)]);
+        assert_eq!(files("text"), [format!("The first 100 candles are still here. Bring it up to date on Data to get the other {} again.", n - 100)]);
         assert_eq!((h.data(&sol_key()).unwrap().n, std::fs::read(&file).unwrap().len()), (100, 100 * 48));
         let aside = std::fs::read_dir(file.parent().unwrap()).unwrap().flatten().find(|e| e.file_name().to_string_lossy().starts_with("1h.bars.damaged-")).expect("the file as it was");
         assert_eq!(std::fs::read(aside.path()).unwrap(), bad);
         // nothing of it can be read: the market is gone from the list, and the bell says what to do
         std::fs::write(&file, vec![0xffu8; 4800]).unwrap();
         seed(&h);
-        assert!(!file.exists() && files("text").iter().any(|t| t == "Download it again on Data."));
+        assert!(!file.exists() && files("text").iter().any(|t| t == "Download it again with Add data."));
         // a write that stopped inside one candle loses nothing a person would miss
         std::fs::write(&file, &whole[..whole.len() - 7]).unwrap();
         seed(&h);
         assert_eq!((files("title").len(), h.data(&sol_key()).unwrap().n), (2, n - 1));
+        done(&h);
+    }
+
+    /// A stock on Binance whose dividend an older version left out: put right by itself after the start, and said once.
+    #[test]
+    fn funding_an_older_version_left_short_is_put_right_after_the_start() {
+        struct Stock { away: bool, status: u16 }
+        impl data::Venue for Stock {
+            fn id(&self) -> &'static str { "binance" }
+            fn name(&self) -> &'static str { "Binance" }
+            fn timeframes(&self) -> &'static [&'static str] { &["1h"] }
+            fn markets(&self) -> Result<Vec<data::Market>, data::Error> { Ok(Vec::new()) }
+            fn candles(&self, _: &str, _: &str, _: i64, _: i64, _: &mut dyn FnMut(&[Bar]) -> bool) -> Result<(), data::Error> { panic!("no candle is asked for") }
+            fn funding(&self, symbol: &str, from: i64, to: i64) -> Result<Vec<(i64, f64)>, data::Error> {
+                if self.away || (self.status == 1 && symbol == "SPYUSDT" && to > T + 20 * HOUR) { return Err(data::Error::Offline("off".into())); }
+                if self.status > 1 { return Err(data::Error::Http { status: self.status, url_path: "/fapi/v1/fundingRate".into() }); }
+                Ok(paid(symbol, 0.0025 - 0.3262).into_iter().filter(|e| e.0 >= from && e.0 <= to).collect())
+            }
+            fn reach(&self, _: &str) -> Option<i64> { None }
+            fn funding_way(&self) -> (u32, i64) { (2, 0) }
+            fn funding_span(&self) -> i64 { 20 * HOUR }
+        }
+        const T: i64 = 1_797_552_000_000;
+        fn paid(symbol: &str, second: f64) -> Vec<(i64, f64)> { (0..5).map(|k| (T + k * 8 * HOUR - 60_000, if k == 2 && symbol == "SPYUSDT" { second } else { 0.001 })).collect() }
+        let h = host("dividend");
+        for symbol in ["BTCUSDT", "SPYUSDT"] {
+            h.store.merge("binance", symbol, "1h", &(0..40).map(|k| Fake::bar(T + k * HOUR)).collect::<Vec<_>>()).unwrap();
+            h.store.merge_funding("binance", symbol, &paid(symbol, 0.0025)).unwrap();
+        }
+        let said = || h.notes(None)["list"].as_array().unwrap().iter().filter_map(|n| n["title"].as_str()).filter(|t| t.starts_with("Funding put right")).map(String::from).collect::<Vec<_>>();
+        let of = |away: bool, status: u16| move |id: &str| (id == "binance").then(|| Box::new(Stock { away, status }) as Box<dyn data::Venue>);
+        let mut left = short_funding(&h, &of(true, 0));
+        assert_eq!(left.iter().map(|x| x.1.as_str()).collect::<Vec<_>>(), ["BTCUSDT", "SPYUSDT"]);
+        // away, and then trouble on the venue's side: asked again later, nothing said
+        for bad in [of(true, 0), of(false, 502)] { right_funding(&h, &bad, &mut left); }
+        assert_eq!((left.len(), h.store.funding("binance", "SPYUSDT").unwrap(), said().len()), (2, paid("SPYUSDT", 0.0025), 0));
+        // the network drops after the part with the dividend is in: still said once all of it is
+        right_funding(&h, &of(false, 1), &mut left);
+        assert_eq!((left.len(), h.store.funding("binance", "SPYUSDT").unwrap(), said().len()), (1, paid("SPYUSDT", 0.0025 - 0.3262), 0));
+        // and also when the app was closed in between: the payments of then are kept beside the data until it is told
+        let mut left = short_funding(&h, &of(true, 0));
+        assert_eq!(left, [("binance".to_string(), "SPYUSDT".to_string(), paid("SPYUSDT", 0.0025))]);
+        right_funding(&h, &of(false, 0), &mut left);
+        assert_eq!((left.len(), said()), (0, vec!["Funding put right: SPYUSDT".to_string()]), "the coin had nothing to put right");
+        assert!(short_funding(&h, &of(true, 0)).is_empty() && !h.path(SHORT).exists(), "nothing is asked any more");
+        // one the venue refuses is left alone until the next start
+        h.store.merge("binance", "GONEUSDT", "1h", &[Fake::bar(T)]).unwrap();
+        h.store.merge_funding("binance", "GONEUSDT", &paid("GONEUSDT", 0.0)).unwrap();
+        let mut left = short_funding(&h, &of(true, 0));
+        right_funding(&h, &of(false, 400), &mut left);
+        assert_eq!((left.len(), short_funding(&h, &of(true, 0)).len()), (0, 1));
         done(&h);
     }
 
@@ -1067,7 +1223,7 @@ mod tests {
     #[test]
     fn a_venue_found_away_a_moment_ago_is_answered_from_the_list_kept_here() {
         let h = host("away");
-        let sol = data::Market { venue: "lighter".into(), symbol: "SOL".into(), name: "SOL".into(), price: 57.0, change_24h: 0.0, volume_24h: 1e6, funding: 0.0, open_interest: 1e6, taker_fee: 0.0003, price_decimals: 3, size_decimals: 2 };
+        let sol = data::Market { venue: "lighter".into(), symbol: "SOL".into(), name: "SOL".into(), price: 57.0, change_24h: 0.0, volume_24h: 1e6, funding: 0.0, open_interest: 1e6, taker_fee: 0.0003, price_decimals: 3, size_decimals: 2, stock: None };
         note(&h, "lighter", "offline", "No answer from the network".into());
         // nothing kept yet: the reason at once
         let e = list_from(&h, &json!({ "venue": "lighter" }), &Fake::new()).unwrap_err();
@@ -1090,7 +1246,7 @@ mod tests {
         assert_eq!(e.code, "offline");
         assert!(e.message.starts_with("No answer from the network"), "{}", e.message);
         // with a list kept from before, that list is still the answer and the failure rides along
-        h.store.save_markets("lighter", &[data::Market { venue: "lighter".into(), symbol: "SOL".into(), name: "SOL".into(), price: 57.0, change_24h: 0.0, volume_24h: 1e6, funding: 0.0, open_interest: 1e6, taker_fee: 0.0003, price_decimals: 3, size_decimals: 2 }]);
+        h.store.save_markets("lighter", &[data::Market { venue: "lighter".into(), symbol: "SOL".into(), name: "SOL".into(), price: 57.0, change_24h: 0.0, volume_24h: 1e6, funding: 0.0, open_interest: 1e6, taker_fee: 0.0003, price_decimals: 3, size_decimals: 2, stock: None }]);
         let l = list_from(&h, &json!({ "venue": "lighter", "refresh": true }), &off).unwrap();
         assert_eq!((l["fresh"].as_bool(), l["problem"]["code"].as_str(), l["markets"][0]["symbol"].as_str()), (Some(false), Some("offline"), Some("SOL")));
         assert_eq!(l["markets"][0]["held"], json!(["1h"]));

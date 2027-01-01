@@ -14,8 +14,8 @@
 //! * Spot: no funding. Fees are rates in parts of 10,000,000 (1 bp = 1,000), charged in USDC. The market's own
 //!   `makerFeePps()` and `takerFeePps()` (100,000 each, 1%, on all ten) are caps; what an account pays is the market's
 //!   AccountCore's `effectiveSpotMakerFeePps` / `effectiveSpotTakerFeePps` for it, which for an account with no tier of
-//!   its own is the default: 1 bp on a resting order, 2 bps on a taking one ([`Kuru::fees`], read 18 Dec 2026; Kuru's
-//!   published tier 0). The trade logs' `effectiveTakerFeePps` (3,000 blocks of four markets) were 350, 950 and
+//!   its own is the default: 1.5 bps on a resting order, 4.5 bps on a taking one ([`Kuru::fees`], read 31 Dec 2026), and
+//!   1 and 2 bps up to block 133,092,924 (22 Dec 2026, 19:04:28 UTC). The trade logs' `effectiveTakerFeePps` (3,000 blocks of four markets) were 350, 950 and
 //!   2,000: 0.35, 0.95 and 2 bps (checked against the USDC two transactions moved), and the resting orders' own maker
 //!   fee (`BookUpdatesPacked`, bytes 36 to 38) was 0 on 12,424 of 12,425 orders: the makers there have tiers of their
 //!   own. Before 18 Dec 2026 this file read those logs as ten times as much (9.5 bps).
@@ -40,16 +40,13 @@ const API: &str = "https://api.mainnet.kuru.io/api/v1/markets";
 const API_PATH: &str = "/api/v1/markets";
 /// Candles in one answer of Kuru's API.
 const PAGE: i64 = 5_000;
-/// What a taking order of an account with no tier of its own pays (`defaultSpotTakerFeePps`, see above): the market
-/// list's taker fee, and the app's default for Kuru.
-const TAKER_FEE: f64 = 0.0002;
 /// Fee rates are parts of this.
 const PPS: f64 = 10_000_000.0;
 /// The fees read from the chain are asked again after this long.
 const FEES_MS: i64 = 3_600_000;
 
 /// Least time between two POSTs to the RPC; a "too many" that names no time stops the calls for ten seconds.
-static PACE: Limiter = Limiter::holding("kuru", 100, 10_000);
+static PACE: Limiter = Limiter::holding("monad", 100, 10_000);
 /// The same for Kuru's own API.
 static DATA: Limiter = Limiter::holding("kuru", 200, 10_000);
 
@@ -121,6 +118,10 @@ static FEES: Mutex<Option<HashMap<&'static str, Fees>>> = Mutex::new(None);
 pub struct Kuru;
 
 impl Kuru {
+    /// What a taking order of an account with no tier of its own pays (`defaultSpotTakerFeePps`, see above): the market
+    /// list's taker fee, and the app's default for Kuru.
+    pub const TAKER_FEE: f64 = 0.00045;
+
     pub fn new() -> Kuru {
         Kuru
     }
@@ -157,7 +158,7 @@ fn rpc_once(calls: &[(&str, Value)]) -> Result<Vec<Value>, Error> {
     let body = Value::Array(list).to_string();
     patient(
         || {
-            let raw = PACE.call(&Req { url: RPC, body: Some(&body), cost: 0.0, gap_ms: 0 }, || Ok(()), |reply| PACE.body(reply, "/"))?;
+            let raw = PACE.call(&Req { url: RPC, body: Some(&body), cost: 0.0, gap_ms: 0 }, || Ok(()), |reply| PACE.body(reply, crate::error::CHAIN))?;
             let answers = match json_of(&raw)? {
                 Value::Array(a) => a,
                 one => return Err(refused(&one["error"])),
@@ -188,7 +189,7 @@ fn refused(e: &Value) -> Error {
     let low = said.to_lowercase();
     if low.contains("limit") && !low.contains("range") || low.contains("too many") || low.contains("rate") {
         PACE.hold(10_000);
-        return Error::Limited { venue: "kuru".into(), wait_ms: 10_000 };
+        return Error::Limited { venue: "monad".into(), wait_ms: 10_000 };
     }
     if e["code"].as_i64() == Some(-32603) || low.starts_with("internal error") {
         return Error::Offline(format!("Monad's RPC failed a call ({said})"));
@@ -452,9 +453,10 @@ impl Venue for Kuru {
                 volume_24h: l.volume_usd,
                 funding: f64::NAN,
                 open_interest: f64::NAN,
-                taker_fee: TAKER_FEE,
+                taker_fee: Kuru::TAKER_FEE,
                 price_decimals: decimals(l.price_precision as u128, l.tick as u128),
                 size_decimals: decimals(l.size_precision as u128, 1),
+                stock: None,
             });
         }
         busiest_first(&mut out);

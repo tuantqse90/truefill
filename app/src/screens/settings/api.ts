@@ -5,6 +5,8 @@ export type Local = {
   tests: { count: number; bytes: number };
   paper: { count: number };
   data: { markets: number; bytes: number };
+  /** the order book recordings, a folder of their own */
+  recordings?: { bytes: number };
   other_bytes: number;
   bytes: number;
 };

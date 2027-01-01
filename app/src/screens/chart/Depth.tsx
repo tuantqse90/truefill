@@ -4,7 +4,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { R } from '../../app';
 import { VENUE } from '../../bot';
-import { fix, p2 } from '../../fmt';
+import { fix, p2, recording } from '../../fmt';
 import { Market, rpc } from '../../rpc';
 import { Panel } from '../../ui';
 import { Now, nowOf } from './now';
@@ -46,7 +46,7 @@ export function Depth({ m, pd: told, sd, last, onNow }: { m: Market; /** null = 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
 
-  const rec = !!book?.recording;
+  const rec = !!book?.recording, at = recording({ on: rec, state: book?.state });
   const record = async () => { try { await rpc('live.record', { market, on: !rec }); setBook((b) => (b ? { ...b, recording: rec ? null : { from: 0, to: 0, events: 0, bytes: 0 } } : b)); } catch (e) { setFail((e as Error).message); } };
   // without the venue's word for it, as fine as the finest price in the book
   for (const l of [...(book?.asks || []), ...(book?.bids || [])]) seen.current = Math.max(seen.current, places(l.price));
@@ -68,9 +68,9 @@ export function Depth({ m, pd: told, sd, last, onNow }: { m: Market; /** null = 
 
   return (
     <Panel title="Depth" style={R} right={fail ? null : (
-      <button type="button" aria-pressed={rec} onClick={() => void record()} title={rec ? 'Stop recording this order book' : 'Record this order book, so true fill can replay it'}
+      <button type="button" aria-pressed={rec} onClick={() => void record()} title={rec ? `Stop recording this order book.${at.title ? ` ${at.title}` : ''}` : 'Record this order book, so true fill can replay it'}
         style={{ display: 'flex', alignItems: 'center', gap: 6, height: 22, padding: '0 8px', border: '1px solid var(--ln)', borderRadius: 6, background: 'transparent', color: rec ? 'var(--ink)' : 'var(--low)', fontSize: 11.5, fontWeight: 500 }}>
-        <span aria-hidden="true" style={{ width: 7, height: 7, borderRadius: 4, background: rec ? 'var(--tr)' : 'var(--low)' }} />{rec ? 'Recording' : 'Record'}
+        <span aria-hidden="true" style={{ width: 7, height: 7, borderRadius: 4, background: at.dot ? 'var(--tr)' : 'var(--low)' }} />{rec ? 'Recording' : 'Record'}
       </button>)}>
       {fail ? quiet(fail)
         : !has ? quiet(book?.state === 'offline' ? `${venue} can not be reached. Trying again.` : `Connecting to ${venue}`)

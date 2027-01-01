@@ -86,7 +86,7 @@ export default function Account() {
   if (!data.bots.length) {
     return (
       <Note title="No bot runs on paper yet" action={<><B2 kind="main" icon="plus" to="bots">Add a bot</B2><B2 icon="layers" to="quote">Market making</B2></>}>
-        Open a bot and press Run on paper. It trades the venue's live bars with pretend money, the same way its test did. Or test a quoting rule on a market's order book in Market making. No order is ever sent to a venue.
+        Open a bot and press Run on paper. It trades the venue's live bars with pretend money, by the rules of a test and with the fee from Settings. Or test a quoting rule on a market's order book in Market making. No order is ever sent to a venue.
       </Note>
     );
   }
@@ -111,7 +111,7 @@ export default function Account() {
         {stat('24 hours', total.day)}
         {stat(total.since !== null && data.now > total.since ? span(data.now - total.since) : 'Since the start', total.net)}
         <div style={{ position: 'absolute', top: 16, right: 20, display: 'flex', gap: 8 }}>
-          {alive ? <B2 icon="stop" onClick={() => setAsk({ what: 'stopall' })} disabled={!!busy}>Stop all</B2> : idle ? <B2 icon="play" onClick={() => void act('all', 'paper.again', { all: true })} disabled={!!busy}>Start all</B2> : null}
+          {alive ? <B2 icon="stop" onClick={() => setAsk({ what: 'stopall' })} disabled={!!busy}>Stop all</B2> : idle ? <B2 icon="play" title="One whose candles or paper money are gone stays stopped. Start it by itself to read why." onClick={() => void act('all', 'paper.again', { all: true })} disabled={!!busy}>Start all</B2> : null}
           <B2 icon="layers" to="quote">Market making</B2>
           <B2 kind="main" icon="plus" to="bots">Add a bot</B2>
         </div>
@@ -188,7 +188,7 @@ export default function Account() {
         {closed.length ? closed.map((t, k) => (
           <A key={k} to={'paper/' + t.id} className="row-hover" style={row(DONE)}>
             {who(t.id, t.symbol, false)}{side(t.side)}<span style={right}>{fix(t.q, 3)}</span><span style={right}>{px(t.entry)}</span><span style={right}>{px(t.exit)}</span>
-            <span style={{ color: 'var(--mid)', paddingLeft: 28 }}>{t.why === 'Stop' ? 'Its stop' : t.why === 'Take' ? 'Its take' : t.why === 'Stopped' ? 'The bot was stopped' : t.why === 'By hand' ? 'You, by hand' : 'The bot'}</span>
+            <span style={{ color: 'var(--mid)', paddingLeft: 28 }}>{t.why === 'Stop' ? 'Its stop' : t.why === 'Take' ? 'Its take' : t.why === 'Stopped' ? 'The bot was stopped' : t.why === 'By hand' ? 'You, by hand' : t.why === 'Liquidated' ? 'Liquidation' : 'The bot'}</span>
             <span style={{ color: 'var(--mid)' }}>{dtime(t.t_out)}</span>
             <span style={{ ...right, fontWeight: 650, fontSize: 15, color: tone(t.net) }}>{money(t.net, 2)}</span>
           </A>
@@ -221,11 +221,11 @@ export default function Account() {
         </Panel>
       </main>
       {ask?.what === 'stopall' ? (
-        <Confirm title="Stop every bot?" yes="Stop all" onNo={() => setAsk(null)} onYes={async () => { setAsk(null); await act('all', 'paper.stop', { all: true }); }}>Each one closes what it holds at the last close and takes no more bars in. You can start them again.</Confirm>
+        <Confirm title="Stop every bot?" yes="Stop all" onNo={() => setAsk(null)} onYes={async () => { setAsk(null); await act('all', 'paper.stop', { all: true }); }}>{bots.some((b) => b.behind && !b.stopping) ? 'A bot that missed bars takes them in first. ' : ''}Each one closes what it holds at the last close and takes no more bars in. You can start them again.</Confirm>
       ) : ask?.what === 'stop' ? (
-        <Confirm title={`Stop ${ask.bot.name}?`} yes="Stop bot" onNo={() => setAsk(null)} onYes={async () => { const id = ask.bot.id; setAsk(null); await act(id, 'paper.stop', { id }); }}>It closes what it holds at the last close and takes no more bars in. You can start it again.</Confirm>
+        <Confirm title={`Stop ${ask.bot.name}?`} yes="Stop bot" onNo={() => setAsk(null)} onYes={async () => { const id = ask.bot.id; setAsk(null); await act(id, 'paper.stop', { id }); }}>{ask.bot.stopping ? 'It stops now, without the bars it missed. What it holds is closed at the last close.' : ask.bot.behind ? 'It takes in the bars it missed first, then closes what it holds at the last close.' : 'It closes what it holds at the last close and takes no more bars in.'} You can start it again.</Confirm>
       ) : ask?.what === 'delete' ? (
-        <Confirm title={`Delete ${ask.bot.name}?`} yes="Delete" onNo={() => setAsk(null)} onYes={async () => { const id = ask.bot.id; setAsk(null); await act(id, 'paper.delete', { id }); }}>Its trades and its history leave the paper account. This can not be undone.</Confirm>
+        <Confirm title={`Delete ${ask.bot.name}?`} yes="Delete" onNo={() => setAsk(null)} onYes={async () => { const id = ask.bot.id; setAsk(null); await act(id, 'paper.delete', { id }); }}>Its trades, its history and its copy of the code are deleted. This can not be undone. A page it has on getchord.xyz stays: take it down first, under Publish.</Confirm>
       ) : null}
     </>
   );

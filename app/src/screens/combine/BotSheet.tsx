@@ -5,7 +5,7 @@ import { botPath } from '../../bot';
 import { go } from '../../router';
 import { Market, rpc, RpcError, useRpc } from '../../rpc';
 import { B2, Icon, useDebounced } from '../../ui';
-import { Fig, usd } from './parts';
+import { Fig, Kept, Unseen, usd } from './parts';
 import type { Run, Spec } from './Rules';
 
 type Made = { code: string; class: string; file: string; market: Market };
@@ -50,9 +50,9 @@ export default function BotSheet({ market, mode, rules, name, onName, run, onClo
           <button type="button" aria-label="Close" onClick={onClose} style={{ width: 32, height: 32, border: 0, borderRadius: 8, display: 'grid', placeItems: 'center', background: 'var(--rai)', color: 'var(--mid)' }}><Icon n="x" s={14} /></button>
         </header>
         <div style={{ display: 'flex', gap: 44, padding: '0 24px 18px', flex: 'none' }}>
-          <Fig v={run ? usd(run.all.net) : ''} c={run ? tone(run.all.net) : undefined} l={run ? `${Math.round(run.days.all)} days` : 'All days'} />
-          <Fig v={run ? (run.unseen ? usd(run.unseen.net) : 'none') : ''} c={run && run.unseen ? tone(run.unseen.net) : undefined} l={run ? `Last ${Math.round(run.days.unseen)} days, unseen` : 'Last days, unseen'} />
-          <Fig v={run ? String(run.all.n) : ''} l="Trades" />
+          <Fig v={run ? usd(run.search.net) : ''} c={run ? tone(run.search.net) : undefined} l={run ? `${Math.round(run.days.search)} days` : 'Days'} />
+          <Fig v={run ? String(run.search.n) : ''} l="Trades" />
+          {run ? <div style={{ alignSelf: 'flex-end' }}><Kept f={run} style={{ fontSize: 13, color: 'var(--mid)' }} />{run.search.n ? <Unseen r={run.unseen} style={{ marginTop: 3 }} /> : null}</div> : null}
         </div>
         <pre className="sel scroll" style={{ margin: 0, flex: '1 1 auto', background: 'var(--well)', borderTop: '1px solid var(--ln)', borderBottom: '1px solid var(--ln)', padding: '18px 24px', font: '14px/23px var(--mono)', whiteSpace: 'pre', overflow: 'auto', minHeight: 340 }}>
           {b ? paint(b.code.replace(/\n$/, '')) : made.error ? <span style={{ color: 'var(--mid)', font: '500 14px/23px var(--font)' }}>{made.error.message}</span> : null}

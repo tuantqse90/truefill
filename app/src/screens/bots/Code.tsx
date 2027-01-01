@@ -13,12 +13,13 @@ import { B2, Card, Grow, Icon, Note, Panel, Sp } from '../../ui';
 import { CodeEditor, Num } from '../../ui/CodeEditor';
 import { useLibrary } from '../../ui/library';
 import { usePasted } from '../../ui/theirs';
-import { About, BotRow, Changed, Market, Trouble, troubleLine, marketName } from './parts';
+import { daysText } from '../test/common';
+import { About, BotRow, Changed, keptText, Market, Trouble, troubleLine, marketName } from './parts';
 import { HERE } from '../../ui/os';
 
 type Trade = { t_in: number; t_out: number; side: number; inp: number; out: number; why: string; net: number };
 type Figures = { net: number; n: number; eq: number[] };
-type Good = { market: Market; bars: number; days: number; net: number; n: number; dd: number; sharpe: number; win: number; eq: number[]; trades: Trade[]; log: [number, string][]; printed: string; note?: string | null; saved: Figures | null; against: number | null; changed: Changed; error?: undefined };
+type Good = { market: Market; bars: number; days: number; kept: number; net: number; n: number; dd: number; sharpe: number; win: number; eq: number[]; trades: Trade[]; log: [number, string][]; printed: string; note?: string | null; saved: Figures | null; against: number | null; changed: Changed; error?: undefined };
 type Bad = { market: Market; error: Trouble; printed: string | null; saved: Figures | null; changed: Changed };
 type Read = { file: string; code: string; about: About; changed: Changed };
 type Template = { id: string; title: string };
@@ -79,9 +80,10 @@ function Result({ r, dim }: { r: Good; dim?: boolean }) {
   return (
     <div style={{ opacity: dim ? 0.4 : 1 }}>
       <div style={{ padding: '16px 18px 0' }}>
-        <div style={{ fontSize: 13, color: 'var(--mid)' }}>{dim ? 'The last result that ran' : `Net profit, ${Math.round(r.days)} days`}</div>
+        <div style={{ fontSize: 13, color: 'var(--mid)' }}>{dim ? 'The last result that ran' : `Net profit, ${daysText(r.days)}`}</div>
         <div style={{ fontSize: text.length > 9 ? 48 : text.length > 7 ? 60 : 72, lineHeight: 0.98, fontWeight: 650, letterSpacing: '-.04em', whiteSpace: 'nowrap', color: tone(r.net), marginTop: dim ? 6 : 0 }}>{text}</div>
         {r.against === null || dim ? null : <div style={{ fontSize: 14, fontWeight: 600, marginTop: 8, color: same ? 'var(--mid)' : tone(r.against) }}>{same ? 'Same as saved' : `${money(r.against, 0)} against saved`}</div>}
+        {r.kept > 0 && !dim ? <div style={{ fontSize: 12.5, lineHeight: 1.45, color: 'var(--mid)', marginTop: 6 }}>{keptText(r.kept)} kept out of this figure. Report shows them.</div> : null}
       </div>
       {dim ? null : <div style={{ height: 176, padding: '10px 4px 0 18px', boxSizing: 'content-box' }}><Equity now={r.eq} was={r.saved ? r.saved.eq : null} up={r.net >= 0} /></div>}
       <div style={{ display: 'flex', justifyContent: 'space-between', padding: '12px 18px 14px' }}>{stat('Worst drop', pct(r.dd, 1, false))}{stat('Sharpe', r.sharpe === null || r.sharpe === undefined ? 'n/a' : r.sharpe.toFixed(2))}{stat('Trades', String(r.n))}{stat('Won', pct(r.win, 0, false))}</div>
@@ -89,7 +91,7 @@ function Result({ r, dim }: { r: Good; dim?: boolean }) {
   );
 }
 
-const CELLS = '78px 24px 58px 58px minmax(0,1fr) 62px';
+const CELLS = '78px 32px 58px 58px minmax(0,1fr) 62px';
 function Trades({ list, note }: { list: Trade[]; note?: string | null }) {
   if (!list.length) return <Note title="No trades">{note}</Note>;
   const cell = (right = true): CSSProperties => ({ textAlign: right ? 'right' : 'left', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' });
@@ -100,7 +102,7 @@ function Trades({ list, note }: { list: Trade[]; note?: string | null }) {
       </div>
       {list.map((t, i) => (
         <div key={i} style={{ display: 'grid', gridTemplateColumns: CELLS, gap: 7, alignItems: 'center', height: 25, padding: '0 12px', borderTop: '1px solid var(--grid)' }}>
-          <span style={cell(false)}>{dtime(t.t_out)}</span><Sp c={t.side > 0 ? 'var(--up)' : 'var(--dn)'}>{t.side > 0 ? 'Buy' : 'Sell'}</Sp>
+          <span style={cell(false)}>{dtime(t.t_out)}</span><Sp c={t.side > 0 ? 'var(--up)' : 'var(--dn)'}>{t.side > 0 ? 'Long' : 'Short'}</Sp>
           <span style={cell()}>{price(t.inp)}</span><span style={cell()}>{price(t.out)}</span><span style={{ ...cell(false), color: 'var(--mid)' }}>{t.why}</span><Sp c={tone(t.net)} w={600} style={cell()}>{money(t.net, Math.abs(t.net) < 1000 ? 2 : 0)}</Sp>
         </div>
       ))}
@@ -117,6 +119,10 @@ function Log({ log, printed }: { log: [number, string][]; printed: string }) {
     </div>
   );
 }
+
+/** What a closing screen had to write, by file, until it is written. A write that failed (a full disk) has no screen left to say so:
+ *  the next opening puts the text back, as long as the file is still the one it changed. */
+const unwritten = new Map<string, { was: string; text: string }>();
 
 export default function Code({ params }: { params: Params; query: URLSearchParams }) {
   return <Editor key={params.file} file={params.file} />;
@@ -189,25 +195,31 @@ function Editor({ file }: { file: string }) {
     } finally { S.busy = false; if (S.live) setRun(null); }
   }, [S, file, show, told]);
 
-  // open the file: it becomes the saved version the result is compared with
+  // open the file: it becomes the saved version the result is compared with, unless an earlier change was never kept
   useEffect(() => {
     let mine = true;
     S.live = true; S.ready = false;
     (async () => {
       try {
         const r = await rpc<Read>('bots.read', { file });
-        await rpc('bots.keep', { file });
+        const k = await rpc<{ changed: Changed }>('bots.keep', { file, open: true });
         if (!mine) return;
-        S.text = S.written = r.code; S.ready = true;
-        setDoc({ code: r.code, n: 0 }); setChanged(null); told(r.about, r.code);
-        void cycle();
+        const left = unwritten.get(file);
+        unwritten.delete(file);
+        S.written = r.code; S.text = left && left.was === r.code ? left.text : r.code; S.ready = true;
+        setDoc({ code: S.text, n: 0 }); setChanged(k.changed); told(r.about, r.code);
+        void cycle(); // writes a text that was put back, and says so when it fails again
       } catch (e) { if (mine) setGone(e instanceof RpcError ? e : new RpcError('bridge', String(e))); }
     })();
     return () => {
       mine = false; S.live = false; clearTimeout(S.timer); clearTimeout(S.grace);
       // nothing typed is lost when the screen closes, and a test nobody waits for is stopped
       const text = held.current ?? S.text;
-      if (S.ready && text !== S.written) { S.written = text; void rpc('bots.write', { file, code: text }).catch(() => {}); }
+      if (S.ready && text !== S.written) {
+        const it = { was: S.written, text };
+        unwritten.set(file, it); S.written = text;
+        void rpc('bots.write', { file, code: text }).then(() => { if (unwritten.get(file) === it) unwritten.delete(file); }, () => {});
+      }
       if (S.busy && Date.now() - S.since > 1000) void rpc('bots.stop', { file }).catch(() => {});
     };
   }, [S, file, cycle, told]);
@@ -269,6 +281,8 @@ function Editor({ file }: { file: string }) {
   // the bar on top and the list on the left hear when the bot's name or its trouble changes
   const err = bad ? bad.error : null, wrong = !!err, reloadBot = bot.reload, reloadFiles = files.reload, first = useRef(true);
   useEffect(() => { if (first.current) { first.current = false; return; } void reloadBot(); reloadFiles(); }, [wrong, name, reloadBot, reloadFiles]);
+  // too slow for this screen, which waits 30 seconds: the Report waits 30 minutes, so the way there stays open
+  const late = err?.type === 'Timeout';
   const problem = useMemo(() => (err && err.here && err.line ? { line: err.line, message: err.short || err.message } : null), [err]);
 
   if (gone) return <Note title={gone.code === 'not_found' ? `There is no bot file ${file}` : 'The file could not be opened'} action={<B2 to="bots" icon="back">All bots</B2>}>{gone.code === 'not_found' ? undefined : gone.message}</Note>;
@@ -310,7 +324,7 @@ function Editor({ file }: { file: string }) {
         <B2 h={26} kind="ghost" icon="book" to="docs" title="Everything a bot may use. F1 on a word looks it up." style={{ padding: '0 8px' }}>Docs</B2>
       </header>
       <div style={{ height: 46, flex: 'none', display: 'flex', alignItems: 'center', gap: 10, padding: '0 8px 0 16px', borderBottom: '1px solid var(--ln)', fontSize: 13 }}>
-        {changed ? <><span style={{ fontWeight: 600 }}>Changed since saved</span><Sp c="var(--up)" w={600}>+{changed.added}</Sp><Sp c="var(--dn)" w={600}>-{changed.removed}</Sp><Grow /><B2 h={30} onClick={() => void undo()}>Undo</B2><B2 kind="ink" icon="check" h={30} onClick={() => void keep()}>Keep</B2></>
+        {changed ? <><span style={{ fontWeight: 600 }}>Changed since saved</span><Sp c="var(--up)" w={600}>+{changed.added}</Sp><Sp c="var(--dn)" w={600}>-{changed.removed}</Sp><Grow /><B2 h={30} title="Go back to the saved version" onClick={() => void undo()}>Undo</B2><B2 kind="ink" icon="check" h={30} title="Make this the saved version. Until then the earlier one stays, also when you close this screen." onClick={() => void keep()}>Keep</B2></>
           : <span style={{ fontWeight: 600, color: 'var(--mid)' }}>{doc ? 'Saved' : ''}</span>}
       </div>
       <div {...box} style={{ flex: 1, minHeight: 0, background: 'var(--well)' }}>
@@ -340,7 +354,7 @@ function Editor({ file }: { file: string }) {
           <div style={{ fontSize: 84, lineHeight: 1, fontWeight: 650, letterSpacing: '-.05em', margin: '6px 0 14px', whiteSpace: 'nowrap' }}>{err.here && err.line ? `Line ${err.line}` : 'Stopped'}</div>
           <div style={{ fontSize: 15, lineHeight: 1.5 }}>{words(err.means || err.short)}</div>
           {err.hint ? <div style={{ fontSize: 15, lineHeight: 1.5, marginTop: 6, fontWeight: 600 }}>{err.hint}</div> : null}
-          {err.type === 'Timeout' ? null : (
+          {late ? <div style={{ fontSize: 15, lineHeight: 1.5, marginTop: 6, fontWeight: 600 }}>The Report gives it 30 minutes.</div> : (
             <div style={{ marginTop: 16, background: 'var(--well)', borderRadius: 10, padding: '12px 14px', font: '500 12.5px/1.6 var(--mono)', color: 'var(--mid)', overflowWrap: 'anywhere' }}>
               {err.line ? <>{(err.file || file).split('/').pop()}, line {err.line}{err.function && !err.function.startsWith('<') ? `, ${err.function}` : ''}<br /></> : null}{err.type}: {err.message}
             </div>
@@ -361,7 +375,7 @@ function Editor({ file }: { file: string }) {
 
   return (
     <>
-      <BotBar file={file} on="Code" meta={bot.meta} onMarket={(m) => void market(m)} next={next} right={wrong ? <span aria-disabled="true" title="The code has to run first" style={nextStyle}><Icon n="chart" s={15} />{next[0]}</span> : undefined} />
+      <BotBar file={file} on="Code" meta={bot.meta} onMarket={(m) => void market(m)} next={next} right={wrong && !late ? <span aria-disabled="true" title="The code has to run first" style={nextStyle}><Icon n="chart" s={15} />{next[0]}</span> : undefined} />
       {ask}
       <main style={{ ...GRID, gridTemplateColumns: '200px minmax(0,1fr) 384px' }}>
         {left}

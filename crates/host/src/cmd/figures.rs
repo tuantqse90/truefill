@@ -146,7 +146,7 @@ impl<'a> Why<'a> {
         if giver == "binance" && self.off { return Some(format!("{name}'s figures are not available in this version.")); }
         if self.tf == "1m" && thirty_days(x.id) { return Some(format!("{name} has it every 5 minutes, not every minute.")); }
         if self.coming { return Some("The figures are on their way.".into()); }
-        let Some(asked) = &self.asked else { return Some("No figures yet. Update this market on Data.".into()) };
+        let Some(asked) = &self.asked else { return Some("No figures yet. Bring this market up to date on Data.".into()) };
         Some(match asked.none.get(giver) {
             Some(NoFigures::NoMarket) => format!("{name} has no perpetual of {coin}."),
             Some(NoFigures::OtherCoin) => format!("{coin} trades at another price on {name}: it is another coin."),
@@ -200,7 +200,7 @@ mod tests {
     }
     /// The venue's list as it is kept on this Mac: read from here, so nothing is asked of anybody.
     fn lists(h: &Host, venue: &str, symbols: &[&str]) {
-        let of = |s: &&str| Market { venue: venue.into(), symbol: s.to_string(), name: s.to_string(), price: 50.0, change_24h: 0.0, volume_24h: 1e6, funding: 0.0, open_interest: 1e6, taker_fee: 0.0005, price_decimals: 2, size_decimals: 2 };
+        let of = |s: &&str| Market { venue: venue.into(), symbol: s.to_string(), name: s.to_string(), price: 50.0, change_24h: 0.0, volume_24h: 1e6, funding: 0.0, open_interest: 1e6, taker_fee: 0.0005, price_decimals: 2, size_decimals: 2, stock: None };
         h.store.save_markets(venue, &symbols.iter().map(of).collect::<Vec<_>>());
     }
 
@@ -257,11 +257,11 @@ mod tests {
     fn every_reason_is_said_and_goes_when_the_figures_come() {
         let (h, k) = (host("words"), key("okx", "SOL-USDT-SWAP", "1h"));
         fill(&h, &k);
-        assert_eq!(said(&h, &k, "oi"), "No figures yet. Update this market on Data.");
+        assert_eq!(said(&h, &k, "oi"), "No figures yet. Bring this market up to date on Data.");
         assert!(tile(&h, &k, "rsi")["none"].is_null() && tile(&h, &k, "rsi")["whose"].is_null(), "one that reads candles says nothing of it");
         // the bot that opens the dataset is told the same, by the name of the call
         let meta = |h: &Arc<Host>| dataset::from_bytes(&std::fs::read(h.dataset(&k).unwrap()).unwrap()).unwrap().1;
-        assert_eq!(meta(&h)["none"]["open_interest"], "No figures yet. Update this market on Data.");
+        assert_eq!(meta(&h)["none"]["open_interest"], "No figures yet. Bring this market up to date on Data.");
         assert_eq!(meta(&h)["none"].as_object().unwrap().len(), 11);
 
         lists(&h, "binance", &["BTCUSDT"]);
@@ -314,7 +314,7 @@ mod tests {
         fill(&h, &minute);
         assert_eq!(said(&h, &own, "vgap"), "This market is on Hyperliquid itself, so there is no gap to show.");
         assert_eq!(said(&h, &minute, "ls"), "Binance has it every 5 minutes, not every minute.");
-        assert_eq!(said(&h, &minute, "taker"), "No figures yet. Update this market on Data.");
+        assert_eq!(said(&h, &minute, "taker"), "No figures yet. Bring this market up to date on Data.");
         done(&h);
     }
 

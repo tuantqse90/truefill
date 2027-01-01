@@ -289,6 +289,8 @@ fn parse_markets(instruments: &Value, tickers: Option<&Value>, funding: Option<&
             price_decimals: num(&r["tickSz"]).map(decimals_of).unwrap_or(0),
             // an order moves by `lotSz` contracts
             size_decimals: num(&r["lotSz"]).map(|lot| decimals_of(lot * contract)).unwrap_or(0),
+            // 1 is crypto, 3 stocks and funds
+            stock: r["instCategory"].as_str().filter(|c| !c.is_empty()).map(|c| c == "3"),
         });
     }
     busiest_first(&mut out);
@@ -543,8 +545,8 @@ mod tests {
     #[test]
     fn markets_from_the_venue_answers() {
         let instruments = json!([
-            { "instId": "SOL-USDT-SWAP", "instType": "SWAP", "ctType": "linear", "settleCcy": "USDT", "state": "live", "ctVal": "1", "ctMult": "1", "ctValCcy": "SOL", "tickSz": "0.01", "lotSz": "0.01" },
-            { "instId": "BTC-USDT-SWAP", "instType": "SWAP", "ctType": "linear", "settleCcy": "USDT", "state": "live", "ctVal": "0.01", "ctMult": "1", "ctValCcy": "BTC", "tickSz": "0.1", "lotSz": "0.01" },
+            { "instId": "SOL-USDT-SWAP", "instType": "SWAP", "instCategory": "1", "ctType": "linear", "settleCcy": "USDT", "state": "live", "ctVal": "1", "ctMult": "1", "ctValCcy": "SOL", "tickSz": "0.01", "lotSz": "0.01" },
+            { "instId": "BTC-USDT-SWAP", "instType": "SWAP", "instCategory": "3", "ctType": "linear", "settleCcy": "USDT", "state": "live", "ctVal": "0.01", "ctMult": "1", "ctValCcy": "BTC", "tickSz": "0.1", "lotSz": "0.01" },
             { "instId": "PEPE-USDT-SWAP", "instType": "SWAP", "ctType": "linear", "settleCcy": "USDT", "state": "live", "ctVal": "10000000", "ctMult": "1", "ctValCcy": "PEPE", "tickSz": "0.000000001", "lotSz": "0.1" },
             { "instId": "BTC-USD-SWAP", "instType": "SWAP", "ctType": "inverse", "settleCcy": "BTC", "state": "live", "ctVal": "100", "ctMult": "1", "ctValCcy": "USD", "tickSz": "0.1", "lotSz": "1" },
             { "instId": "OLD-USDT-SWAP", "instType": "SWAP", "ctType": "linear", "settleCcy": "USDT", "state": "suspend", "ctVal": "1", "ctMult": "1", "ctValCcy": "OLD", "tickSz": "0.1", "lotSz": "1" } ]);
@@ -568,6 +570,7 @@ mod tests {
         // 0.1 contract of ten million coins is a million coins: no decimals; and a period of 4 hours
         assert_eq!((pepe.price_decimals, pepe.size_decimals), (9, 0));
         assert!((pepe.funding - 0.01 / 4.0).abs() < 1e-15 && pepe.price.is_nan());
+        assert_eq!((sol.stock, btc.stock, pepe.stock), (Some(false), Some(true), None), "a stock where the list says 3, not known where it says nothing");
         assert!(parse_markets(&json!({ "x": 1 }), None, None, None).is_err());
         assert_eq!((decimals_of(0.0001), decimals_of(0.01), decimals_of(1.0), decimals_of(100.0), decimals_of(0.0), decimals_of(0.01 * 0.01)), (4, 2, 0, 0, 0, 4));
 

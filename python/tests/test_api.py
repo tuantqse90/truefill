@@ -6,6 +6,7 @@ is held to the library here. Run: .venv/bin/python python/tests/test_api.py
 
 import inspect
 import json
+import math
 import os
 import re
 import subprocess
@@ -13,7 +14,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, os.path.dirname(__file__))
-from common import ROOT, sol  # noqa: E402
+from common import ROOT, close, golden, sol  # noqa: E402
 
 import truefill as tf  # noqa: E402
 
@@ -176,6 +177,16 @@ try:
         if int(tf.above(tf.price("close"), tf.ema(100))) != int(c[i - 1] > tf.ema(100).last) or tf.cross_up(tf.rsi(14), 30) != (tf.rsi(14)[-1] > 30 >= tf.rsi(14)[-2]):
             bad.append(i)
     check("a level, its mirror and the usual levels are what the docs say", not bad, str(bad[:6]))
+    # the average of `busy` is the one asked for: Combine writes it when the person moved it, and the bot has to trade on those bars
+    vol, bad, apart = s.column("volume"), [], 0
+    for i in spots:
+        s.seek(i)
+        want = lambda n: vol[i - 1] > 1.5 * sum(float(vol[k]) for k in range(i - n, i)) / n
+        got = [int(tf.busy(1.5, n)) == 2 for n in (5, 20, 100)]
+        apart += len(set(got)) > 1
+        if got != [bool(want(n)) for n in (5, 20, 100)] or (int(tf.busy(1.5)) == 2) != got[1]:
+            bad.append(i)
+    check("busy compares with the average it is given, 20 bars without one", not bad and apart > 0, f"{bad[:6]} {apart}")
     bad = []
     for i in spots:
         s.seek(i)
@@ -404,6 +415,13 @@ class Grid(Bot):
         check(f"{' '.join(more)} is refused with the reason", c == 2 and says in err and not out, str((c, out, err)))
     check("a fee given as the share it is still works", cmd(GRID, "--fee", "0.0005")[0] == 0)
     check("with --to nothing is said of the last days", "last 100 days" not in cmd(GRID, "--to", "7200")[1])
+    # the unseen days: said where any bar of them is in the figure, in the JSON as in the lines
+    LEAVE = " in this figure. The app keeps them unseen while you tune: leave them out with --to 7200."
+    for more, says in [([], "The last 100 days are" + LEAVE), (["--to", "9599"], "The last 100 days are" + LEAVE), (["--to", "8400"], "50 of the last 100 days are" + LEAVE), (["--to", "7224"], "1 of the last 100 days is" + LEAVE),
+                       (["--to", "7201"], "0.1 of the last 100 days are" + LEAVE), (["--to", "7200"], None), (["--from", "9561"], None)]:
+        lines, x = cmd(GRID, *more)[1].splitlines(), json.loads(cmd(GRID, *more, "--json")[1])
+        check(f"{' '.join(more) or 'the whole file'}: {says or 'no word of unseen days'}", "unseen_note" in x and x["unseen_note"] == says and [ln for ln in lines if "unseen" in ln] == ([says] if says else []), str((lines, x.get("unseen_note"))))
+    check("a test without a trade has no figure to say it of", json.loads(cmd(quiet, "--json")[1])["unseen_note"] is None)
     HELP = GRID.replace("class Grid(Bot):", "class Base(Bot):\n    def size(self):\n        return 0.1\n\nclass Grid(Base):")
     c, out, err = cmd(HELP)
     check("a class that only helps the bot is not offered as a second bot", c == 0 and "Grid  -$1,130.60" in out and "--name" not in out, str((c, out, err)))
@@ -481,6 +499,155 @@ class Facts(Bot):
     said = [x for sec in tf.api()["guide"] for b in sec["blocks"] for x in b.get("list", []) if "can not take the name" in x][0]
     refused = [n for n in ("cash", "equity", "position", "entry", "bars_held", "bar_minutes", "funding", "buy", "sell", "close", "log", "signal", "on_bar") if no(n)]
     check("the names a Param may not take are the ones the guide lists", len(refused) == 13 and all(f"`{n}`" in said for n in refused) and made("stop", tf.Param("2%")) and made("take", tf.Param("4%")), str(refused))
+
+# 5. a bot can not see the future: not in its __init__ either, where people who come from another tester work things out first
+c, told = s.column("close").tolist(), {"later": []}
+
+
+class Early(tf.Bot):
+    def __init__(self, **p):
+        super().__init__(**p)
+        self.price = tf.price("close")
+        told.update(last=self.price.last, bars=len(self.price.tolist()), highest=max(self.price.tolist()))
+
+    def on_bar(self, bar):
+        told["later"].append(self.price.last == bar.close)
+
+
+tf.test(Early, s)
+check("__init__ sees the bars before the test begins and no later one", (told["last"], told["bars"], told["highest"]) == (c[298], 299, max(c[:299])), f"{told['last']} {told['bars']}")
+check("a series kept there goes on with the bars", len(told["later"]) == s.bars - 300 and all(told["later"]))
+tf.test(Early, s, i0=5000)
+check("a later start sees up to there", told["last"] == c[4998])
+
+
+class Peeks(tf.Bot):
+    def __init__(self, **p):
+        super().__init__(**p)
+        self.turns = tf.zigzag(4)
+
+    def on_bar(self, bar):
+        pass
+
+
+ok, said = raises(lambda: tf.test(Peeks, s), ValueError, "a bot can not use it")
+check("an indicator that redraws is refused in __init__ too", ok, said)
+held = tf._use(s)
+tf.zigzag(4)
+tf._use(held)
+ok, said = raises(lambda: tf.test(os.path.join(ROOT, "python", "tests", "bots", "peeks.py"), s), ValueError, "a bot can not use it")
+check("and when it was drawn on these bars before", ok, said)
+check("after a test the whole data is there again", len(s.column("close").tolist()) == s.bars)
+
+
+class Keeps(tf.Bot):
+    old = None
+
+    def on_bar(self, bar):
+        if self.old is not None:
+            told["later"].append((self.old.index, self.old.close) == (bar.index - 1, c[bar.index - 1]) and self.old.low <= self.old.close)
+        self.old = bar
+
+
+told["later"] = []
+tf.test(Keeps, s)
+check("a bar kept on self stays that bar", len(told["later"]) == s.bars - 301 and all(told["later"]), f"{sum(told['later'])} of {len(told['later'])}")
+
+# every combination of a search is the test of the same numbers: nothing one run left in a list is there for the next
+HAS, holds = os.path.join(ROOT, "python", "tests", "bots", "remembers.py"), [10, 20, 30]
+rows, alone = tf.optimise(HAS, s, {"hold": holds}), [tf.test(HAS, s, {"hold": h}) for h in holds]
+check("a list of the class or of the file starts empty for each combination", [(r["net"], r["n"]) for r in rows] == [(r["net"], r["n"]) for r in alone] and all(r["n"] > 1 for r in alone),
+      f'{[r["n"] for r in rows]} and {[r["n"] for r in alone]}')
+
+
+class Lists(tf.Bot):
+    seen = []
+
+    def on_bar(self, bar):
+        if self.seen and bar.close > max(self.seen):
+            self.buy(self.cash)
+        self.seen.append(bar.close)
+
+
+one, two = tf.test(Lists, s), tf.test(Lists, s)
+check("a class tested twice gives the same test", one["n"] > 0 and one == two and Lists.seen == [], f'{one["n"]} and {two["n"]}')
+
+# a bot file that writes to the list by the class's name and reads it through self, the other way round, and one whose list stands in a
+# class of a file beside it: each is the same bot, in a test and in every combination of a search
+lists = tempfile.mkdtemp()
+with open(os.path.join(lists, "keeps_seen.py"), "w") as f:
+    f.write("from truefill import Bot\n\n\nclass Base(Bot):\n    seen = []\n")
+ways = {}
+for way, base, put, get in (("self", "Bot", "self", "self"), ("name", "Bot", "Mine", "self"), ("read_by_name", "Bot", "self", "Mine"), ("beside", "Base", "self", "self")):
+    p = os.path.join(lists, f"list_{way}.py")
+    with open(p, "w") as f:
+        f.write("from truefill import Bot, Param\n" + ("from keeps_seen import Base\n" if base == "Base" else "") + f"\n\nclass Mine({base}):\n    n = Param(20, 5, 60)\n" + ("    seen = []\n" if base == "Bot" else "")
+                + f"\n    def on_bar(self, bar):\n        {put}.seen.append(bar.close)\n        if len({get}.seen) == self.n:\n            self.buy(self.cash)\n        elif len({get}.seen) == 700:\n            self.close()\n")
+    ways[way] = [(r["net"], r["n"]) for r in (tf.test(p, s), tf.test(p, s), *tf.optimise(p, s, {"n": [20, 30, 40]}))]
+check("a list of the class is one list under both its names, and new for every test", all(v == ways["self"] for v in ways.values()) and ways["self"][0] == ways["self"][1] == ways["self"][2] and all(x[1] > 0 for x in ways["self"]),
+      str({k: [x[1] for x in v] for k, v in ways.items()}))
+
+# 5a. the unseen days: nothing is left out by itself, and `unseen_days` splits the bars the way the app does (`Setup::on` in cmd/test.rs)
+MA, cut, g = os.path.join(ROOT, "bots", "ma_cross.py"), s.bars - 2400, golden("macross.json")
+six = lambda x: {k: x[k] for k in ("net", "n", "dd", "win", "pf", "sharpe")}
+whole, early, late, r = tf.test(MA, s), tf.test(MA, s, i1=cut), tf.test(MA, s, i0=cut), tf.test(MA, s, unseen_days=100)
+check("without unseen_days a report has the keys it had, and every bar", (whole["i0"], whole["i1"]) == (300, s.bars) and whole == tf.test(MA, s, unseen_days=0)
+      and set(whole) == {"net", "dd", "sharpe", "pf", "win", "fees", "fund", "n", "i0", "i1", "cap", "trades", "eq", "dn", "orders", "params", "log", "bot", "others", "fee", "note"}, str(sorted(whole)))
+check("a report names the fee it used", whole.get("fee") == 0.00028 and tf.test(MA, s, fee=0.00045).get("fee") == 0.00045)
+check("unseen_days: the report of the days before and the figures of the last days, each as if run alone", r == {**early, "unseen": six(late), "unseen_stopped": None, "unseen_days": 100.0} and r["i1"] == cut and late["n"] > 20)
+check("the two parts are the design's, which the app is held to", g["split"] == cut and all(close(x[k], g["runs"][w][k]) for x, w in ((r, "plain_search"), (r["unseen"], "plain_unseen")) for k in ("net", "n", "dd", "win", "pf", "sharpe")),
+      f'{r["net"]:.2f} and {r["unseen"]["net"]:.2f}')
+GRID2 = {"fast": [10, 15, 30], "slow": [100, 140]}
+rows, plain = tf.optimise(MA, s, {k: iter(v) for k, v in GRID2.items()}, unseen_days=100), tf.optimise(MA, s, GRID2)
+want = {(x[0], x[1]): x[2:] for x in g["grid"]}
+check("without unseen_days a row has the keys it had", len(plain) == 6 and all(set(x) == {"params", "net", "n", "dd", "sharpe", "win", "pf"} for x in plain) and close(plain[3]["net"], whole["net"]))
+check("optimise with unseen_days: a row for each combination, the two parts of each", [{k: v for k, v in x.items() if k not in ("unseen", "unseen_stopped")} for x in rows] == tf.optimise(MA, s, GRID2, i1=cut) and all(x["unseen_stopped"] is None for x in rows)
+      and [x["unseen"] for x in rows] == [six(x) for x in tf.optimise(MA, s, GRID2, i0=cut)] and rows[3]["unseen"] == six(late), str(rows[:1]))
+check("and they are the design's", all(close(a, b) for x in rows if (x["params"]["fast"], x["params"]["slow"]) in want for a, b in zip((x["net"], x["n"], x["unseen"]["net"], x["unseen"]["n"]), want[(x["params"]["fast"], x["params"]["slow"])]))
+      and sum((x["params"]["fast"], x["params"]["slow"]) in want for x in rows) >= 4)
+# other candles on the unseen days: nothing before them moves
+s.seek(s.bars)
+cols = {k: s.column(k).tolist() for k in ("time", "open", "high", "low", "close", "volume")}
+bent = {k: v if k in ("time", "volume") else [x * (1 + 0.2 * math.sin(i / 60)) if i >= cut else x for i, x in enumerate(v)] for k, v in cols.items()}
+one, two = (tf.Session.from_columns(*c.values()) for c in (cols, bent))
+a1, a2, b1, b2 = tf.test(MA, one, unseen_days=100), tf.test(MA, two, unseen_days=100), tf.optimise(MA, one, GRID2, unseen_days=100), tf.optimise(MA, two, GRID2, unseen_days=100)
+bare = lambda x: {k: v for k, v in x.items() if k != "unseen"}
+check("other candles on the unseen days change only their own figures", bare(a1) == bare(a2) and a1["unseen"] != a2["unseen"] and list(map(bare, b1)) == list(map(bare, b2)) and all(x["unseen"] != y["unseen"] for x, y in zip(b1, b2)))
+# the rule at its edges: half the range, none under 40 bars, one bar alone, the days of a longer bar
+got = [(x["i1"], x["unseen_days"], x["unseen"] is None) for x in (tf.test(MA, s, i1=1300, unseen_days=100), tf.test(MA, s, i1=339, unseen_days=100), tf.test(MA, s, i1=340, unseen_days=100), tf.test(MA, s, unseen_days=0.04), tf.test(MA, four, unseen_days=100))]
+check("never more than half the range, none under 40 bars, and days are days on every timeframe", got == [(800, 500 / 24, False), (339, 0.0, True), (320, 20 / 24, False), (s.bars - 1, 1 / 24, True), (four.bars - 600, 100.0, False)], str(got))
+check("optimise says None where no days are kept", [x["unseen"] for x in tf.optimise(MA, s, GRID2, i1=339, unseen_days=100)] == [None] * 6)
+seen = []
+tf.test(MA, s, unseen_days=100, on_progress=lambda done, *x: seen.append(done))
+turns = []
+tf.optimise(MA, s, GRID2, unseen_days=100, on_progress=turns.append)
+# a bot that stops only in the unseen days: what the search found stays, and those days say why they have no figure
+s.seek(s.bars)
+day0, code = int(s.column("time").tolist()[cut]), open(MA).read()
+def stops(when):
+    p = os.path.join(tempfile.mkdtemp(), "stops.py")
+    with open(p, "w") as f:
+        f.write(code.replace("        fast = ema(self.fast)\n", f"        if {when}:\n            raise ValueError('no such day')\n        fast = ema(self.fast)\n", 1))
+    return p
+late_only, one_only, early_too = stops(f"bar.time >= {day0}"), stops(f"bar.time >= {day0} and self.fast == 15"), stops("bar.time > 0")
+x, y, z = tf.test(late_only, s, unseen_days=100), tf.optimise(late_only, s, GRID2, unseen_days=100), tf.optimise(one_only, s, GRID2, unseen_days=100)
+check("a test that stops only in the unseen days keeps its report and says why", (x["net"], x["n"], x["unseen"], x["unseen_stopped"], x["unseen_days"]) == (early["net"], early["n"], None, "ValueError: no such day", 100.0), str(x["unseen_stopped"]))
+check("a search that stops only there keeps its rows and says why", [(v["params"], v["net"], v["unseen"], v["unseen_stopped"]) for v in y] == [(v["params"], v["net"], None, "ValueError: no such day") for v in rows], str(y[:1]))
+check("the combinations that did not stop there have their figures", [v["unseen"] for v in z] == [None if v["params"]["fast"] == 15 else v["unseen"] for v in rows]
+      and [v["unseen_stopped"] is None for v in z] == [v["params"]["fast"] != 15 for v in rows], str(z[2:4]))
+for what, f in (("test", lambda: tf.test(early_too, s, unseen_days=100)), ("optimise", lambda: tf.optimise(early_too, s, GRID2, unseen_days=100)), ("optimise without unseen_days", lambda: tf.optimise(late_only, s, GRID2))):
+    check(f"{what}: a bot that stops in the figure's own days is still an error", *raises(f, ValueError, "no such day"))
+wordy = stops(f"bar.time >= {day0}")
+text = open(wordy).read().replace("'no such day'", "'x' * 5000")
+with open(wordy, "w") as f:
+    f.write(text)
+long = [v["unseen_stopped"] for v in tf.optimise(wordy, s, GRID2, unseen_days=100)]
+check("a long reason is cut: a search keeps one for each row", len(long) == 6 and all(len(v) == 300 and v.startswith("ValueError: xxx") and v.endswith("…") for v in long), str(long[:1])[:90])
+def enough(done, *more):
+    if done > cut - 300:
+        raise RuntimeError("enough")
+check("who stops the test from on_progress stops it, in the unseen days too", *raises(lambda: tf.test(MA, s, unseen_days=100, on_progress=enough), RuntimeError, "enough"))
+check("the progress goes on from the first part to the second", seen == sorted(seen) and seen[-1] > 9000 and turns == sorted(turns) and turns[0] == 0 and turns[-1] > 80, str((seen[-1], turns)))
 
 # 5b. every maker bot of the guide quotes and fills on a made-up book, the same whether the events come whole or in pieces
 

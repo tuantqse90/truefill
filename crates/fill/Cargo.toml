@@ -1,6 +1,6 @@
 [package]
 name = "truefill-fill"
-version = "0.1.7"
+version = "0.1.8"
 edition.workspace = true
 rust-version.workspace = true
 license = "Apache-2.0"
@@ -12,13 +12,13 @@ truefill-core = { path = "../core" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 
-# The order book exchange simulator (Apache 2.0), pinned to one commit. `sim.rs` is the only file that names it.
+# The order book exchange simulator (Apache 2.0), pinned to one commit: its version 0.17.0. `sim.rs` is the only file that names it.
 # Its name must not reach anything a user reads (licence section 6): no message, no field, no serialised value.
-monte-simulator = { git = "https://github.com/monad-xyz/monte", rev = "9ddc6c6178cbfe1e326aa21d6eea076683a7981a" }
-monte-core = { git = "https://github.com/monad-xyz/monte", rev = "9ddc6c6178cbfe1e326aa21d6eea076683a7981a" }
-monte-engine = { git = "https://github.com/monad-xyz/monte", rev = "9ddc6c6178cbfe1e326aa21d6eea076683a7981a" }
-monte-execution = { git = "https://github.com/monad-xyz/monte", rev = "9ddc6c6178cbfe1e326aa21d6eea076683a7981a" }
-monte-feed = { git = "https://github.com/monad-xyz/monte", rev = "9ddc6c6178cbfe1e326aa21d6eea076683a7981a" }
+monte-simulator = { git = "https://github.com/monad-xyz/monte", rev = "bede0a44f5a3ad7d3cd94b4fbd58d1d8ccb7d1e1" }
+monte-core = { git = "https://github.com/monad-xyz/monte", rev = "bede0a44f5a3ad7d3cd94b4fbd58d1d8ccb7d1e1" }
+monte-engine = { git = "https://github.com/monad-xyz/monte", rev = "bede0a44f5a3ad7d3cd94b4fbd58d1d8ccb7d1e1" }
+monte-execution = { git = "https://github.com/monad-xyz/monte", rev = "bede0a44f5a3ad7d3cd94b4fbd58d1d8ccb7d1e1" }
+monte-feed = { git = "https://github.com/monad-xyz/monte", rev = "bede0a44f5a3ad7d3cd94b4fbd58d1d8ccb7d1e1" }
 
 [dev-dependencies]
 # Only to read the gzip recordings the tests run on.

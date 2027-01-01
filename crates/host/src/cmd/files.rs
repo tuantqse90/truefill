@@ -54,6 +54,7 @@ fn local(h: &Host) -> Value {
     let (_, tests_bytes) = weigh(&h.path("tests"), 0);
     let (paper, _) = count(&h.path("paper"), |n| n.ends_with(".json"));
     let (_, data_bytes) = weigh(&h.path("data"), 0);
+    let (_, tapes_bytes) = weigh(&h.path("tapes"), 0);
     let (_, all) = weigh(&h.path(""), 0);
     json!({
         "folder": h.cfg.root.display().to_string(),
@@ -61,13 +62,15 @@ fn local(h: &Host) -> Value {
         "tests": { "count": tests, "bytes": tests_bytes },
         "paper": { "count": paper },
         "data": { "markets": markets(h), "bytes": data_bytes },
-        "other_bytes": all.saturating_sub(bots_bytes + tests_bytes + data_bytes),
+        "recordings": { "bytes": tapes_bytes },
+        "other_bytes": all.saturating_sub(bots_bytes + tests_bytes + data_bytes + tapes_bytes),
         "bytes": all,
     })
 }
 
-/// The folders an export takes whole, and what is left where it is: market data and the book's recordings (they
-/// download again and are large), the cache, earlier exports, and what an account of 0.1.4 or older left behind.
+/// The folders an export takes (the files in them, no folder below them), and what is left where it is: market data and
+/// the book's recordings (they are large, and most recordings can not be loaded again: README.txt says so), the rules of
+/// Combine, the cache, earlier exports, and what an account of 0.1.4 or older left behind.
 const EXPORTED: [&str; 8] = ["bots", "indicators", "tests", "optimise", "fills", "paper", "quotes", "brought"];
 
 /// `files.export`: the person's own work in one zip under `exports/`: bots, own indicators, tests, optimise
@@ -84,7 +87,7 @@ fn export(h: &Arc<Host>) -> Res {
     for f in ["settings.json", "alerts.json", "crossings.json"] { if let Ok(b) = std::fs::read(h.path(f)) { files.push((f.into(), b)); } }
     let kept = files.len();
     files.push(("journal.csv".into(), super::paper::journal_csv(h).into_bytes()));
-    files.push(("README.txt".into(), format!("Truefill export, {} files.\n\nbots/        your bots (Python)\nindicators/  your own indicators (Python)\ntests/       saved tests\noptimise/    the last optimise run of each bot\nfills/       the last true fill check of each bot\npaper/       paper bots: their state and the code each one runs\nquotes/      market making: tests on recordings and the quote bots on paper\nbrought/     trades of other testers and their prices on the real book\nsettings.json\nalerts.json  the Tell me at 80% alerts that are on\ncrossings.json  the Tell me when alerts: a price crossing a line or an indicator\njournal.csv  every entry and exit of the paper bots, oldest first\n\nMarket data and order book recordings are not here: they download again.\nTo bring it back, copy the folders into Truefill's data folder (Your files, Every file, Open in {}).\n", kept, if cfg!(target_os = "macos") { "Finder" } else if cfg!(windows) { "File Explorer" } else { "the file manager" }).into_bytes()));
+    files.push(("README.txt".into(), format!("Truefill export, {} files.\n\nbots/        your bots (Python)\nindicators/  your own indicators (Python)\ntests/       saved tests\noptimise/    the last optimise run of each bot\nfills/       the last true fill check of each bot\npaper/       paper bots: their state and the code each one runs\nquotes/      market making: tests on recordings and the quote bots on paper\nbrought/     trades of other testers and their prices on the real book\nsettings.json\nalerts.json  the Tell me at 80% alerts that are on\ncrossings.json  the Tell me when alerts: a price crossing a line or an indicator\njournal.csv  every entry and exit of the paper bots, oldest first\n\nNot here: candles, order book recordings, a folder of helper files beside a bot, and the rules of Combine.\nCandles of a venue download again. Candles you imported and most recordings can not be loaded again.\nTo move to another computer, copy Truefill's whole data folder instead of this zip.\n\nTo bring it back, copy the folders into Truefill's data folder (Your files, Every file, Open in {}).\n", kept, if cfg!(target_os = "macos") { "Finder" } else if cfg!(windows) { "File Explorer" } else { "the file manager" }).into_bytes()));
     let now = now_ms();
     let (y, m, d, hh, mm) = super::test::civil(now);
     let zip = crate::zip::pack(&files, (y, m, d, hh, mm)).map_err(|e| failed(format!("The export could not be packed: {e}.")))?;

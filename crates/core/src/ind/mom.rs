@@ -49,7 +49,7 @@ pub fn register(r: &mut Registry) {
     r.add("mom", "osma", "MACD histogram", "osma", mp(), |d, p| {
         let (m, g) = macd(d, p);
         vec![hs(sub(&m, &g))]
-    }, "MACD minus its signal. Crosses zero before price turns.", Opts::new().own().mid(0.0));
+    }, "MACD minus its signal. Crosses zero when MACD crosses its signal.", Opts::new().own().mid(0.0));
     r.add("mom", "cci", "Commodity channel", "cci", vec![pn(14.0)], |d, p| {
         let n = p.u("n");
         let t = typ(d);

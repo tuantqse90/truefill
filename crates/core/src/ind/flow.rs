@@ -139,7 +139,7 @@ pub fn register(r: &mut Registry) {
             if a && b { 'u' } else if !a && !b { 'l' } else if a { 'v' } else { 'd' }
         };
         vec![hs(m.clone()).cf(d.n, col)]
-    }, "How far price moves for each unit traded.", Opts::new().own().no_vote());
+    }, "How far price moves for each million units traded.", Opts::new().own().no_vote());
     r.add("flow", "cmf", "Chaikin money flow", "cmf", vec![pn(20.0)], |d, p| {
         vec![ar(div(&sum(&m2(&clv(d), &d.v, |x, v, _| x * v), p.u("n")), &sum(&d.v, p.u("n")))).c("ud")]
     }, "Over zero, buyers close the bars.", Opts::new().own().lv(&[0.0]).mid(0.0));
@@ -157,7 +157,7 @@ pub fn register(r: &mut Registry) {
         let (o, s) = vw(d, |i| if i as i64 >= a { Some(1) } else { None });
         let m = if a >= 0 { vec![(a as usize, d.l[a as usize], 1)] } else { vec![] };
         vec![lnc(m2(&o, &s, |x, y, _| x + y), "l", 1.0), lnc(m2(&o, &s, |x, y, _| x - y), "l", 1.0), lnc(o, "y", 2.0), mks(m)]
-    }, "VWAP from the bar you choose, like a big low.", Opts::new().vt(|d, e, i| sign(d.c[i] - e[2].at(i))).val(|_, e, i| e[2].at(i)));
+    }, "VWAP over the last bars you set. The start moves with each bar.", Opts::new().vt(|d, e, i| sign(d.c[i] - e[2].at(i))).val(|_, e, i| e[2].at(i)));
     r.add("flow", "vp", "Volume profile", "volume_profile", vec![pf("n", "Bars", 160.0, 20.0, 800.0, 1.0), pf("r", "Rows", 40.0, 12.0, 80.0, 2.0)],
         |d, p| profile(d, p.u("n"), p.u("r")), "Volume at each price. Yellow is the busiest price.", Opts::new().no_vote().val(|_, e, _| e[1].zs[0].0));
     r.add("flow", "pvt", "Price volume trend", "pvt", vec![], |d, _| {
@@ -166,7 +166,7 @@ pub fn register(r: &mut Registry) {
     r.add("flow", "emv", "Ease of movement", "emv", vec![pn(14.0)], |d, p| {
         let m = med(d);
         vec![ar(sma(&mk(d.n, |i| if i > 0 { (m[i] - m[i - 1]) * (d.h[i] - d.l[i]) / (d.v[i] / 1e5) } else { f64::NAN }), p.u("n"))).c("ud")]
-    }, "High when price moves without much volume.", Opts::new().own().lv(&[0.0]).mid(0.0));
+    }, "High when price rises on little volume, low when it falls on little.", Opts::new().own().lv(&[0.0]).mid(0.0));
     r.add("flow", "nvi", "Negative volume", "nvi", vec![pf("n", "Average", 100.0, 10.0, 255.0, 1.0)], |d, p| vi_plots(d, p, -1.0),
         "Only counts quiet bars, where patient money trades.", Opts::new().own().vt(vi_vote));
     r.add("flow", "pvi", "Positive volume", "pvi", vec![pf("n", "Average", 100.0, 10.0, 255.0, 1.0)], |d, p| vi_plots(d, p, 1.0),

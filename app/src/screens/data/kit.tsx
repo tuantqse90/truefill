@@ -1,13 +1,13 @@
 // What the three Data screens share: the host's answers as types, the sheet that lies over the Data screen, the
 // kit's choice button (`opt` in the design's v2b.py), and the way a download is followed.
 import { CSSProperties, ReactNode, useCallback, useEffect, useRef, useState } from 'react';
-import { dtime, span } from '../../fmt';
+import { dtime, span, Stuck } from '../../fmt';
 import { A } from '../../router';
 import { follow, Job, Market, rpc, RpcError } from '../../rpc';
 import { Icon } from '../../ui';
 
 export type Problem = { code: string; message: string; detail?: { venue?: string; until_ms?: number; items?: Item[] } | null; t?: number };
-export type Venue = { id: string; name: string; timeframes: string[]; state: 'ok' | 'offline' | 'banned' | 'unknown'; checked: number | null; why: string | null; banned_until: number | null; reach: Record<string, number | null> };
+export type Venue = { id: string; name: string; timeframes: string[]; state: 'ok' | 'offline' | 'banned' | 'region' | 'unknown'; checked: number | null; why: string | null; banned_until: number | null; reach: Record<string, number | null> };
 /** One market on one timeframe inside a download. */
 export type Item = { market: Market; name?: string; venue_name?: string; state: 'waiting' | 'running' | 'done' | 'failed' | 'stopped'; done: number; total: number; phase: 'candles' | 'funding'; share: number; bars_new?: number; funding_new?: number; bars?: number; gaps?: number; error?: Problem | null };
 export type Progress = { done: number; total: number; phase: 'waiting' | 'candles' | 'funding'; at: number; ahead: number; share: number; left_s: number | null; bars_new: number; items: Item[] };
@@ -23,9 +23,10 @@ export type Row = {
   kind: 'candles' | 'funding' | 'perp' | 'book'; venue: string; venue_name: string; symbol: string; name: string; first: number; last: number; end: number; bytes: number;
   tf?: string; bars?: number; updated_ms?: number; gaps?: [number, number, boolean][]; gaps_n?: number; gaps_open?: number; missing?: number; missing_open?: number; behind?: number;
   job?: RowJob | null; error?: Problem | null; count?: number; series?: string[];
-  /** An order book recording: whether it is being recorded, the feed's state, seconds recorded, whether the venue can be
-   *  recorded here at all (false: its days are read once they are over, from True fill's Past days). */
-  on?: boolean; state?: string | null; seconds?: number; live?: boolean;
+  /** An order book recording: whether it is on, the feed's state, since when nothing is written though it is on, seconds
+   *  recorded, whether the venue can be recorded here at all, and whether any of it was recorded here (false: past days
+   *  read from the venue). */
+  on?: boolean; state?: string | null; stuck?: Stuck | null; seconds?: number; live?: boolean; own?: boolean;
 };
 export type Overview = {
   now: number; folder: string; bytes: number; kinds: { kind: Row['kind']; bytes: number; share: number }[];
@@ -41,15 +42,20 @@ export const num = (n: number) => Math.round(n).toLocaleString('en-US');
 export const plural = (n: number, one: string, many = one + 's') => `${num(n)} ${n === 1 ? one : many}`;
 /** "about 40 s", "about 3 min": how long something still takes. */
 export function about(s: number) { return 'about ' + (s < 55 ? `${Math.max(5, Math.ceil(s / 5) * 5)} s` : span(Math.max(60, s) * 1000)); }
+/** The HTTP status a venue answered with, as the host's sentence names it (`crates/data/src/error.rs`), 0 when it names none. */
+const status = (p: { message?: string }) => +(/it answered (\d{3})\b/.exec(p.message || '')?.[1] || 0);
+/** The venue does not serve this country: asking again does not help. */
+export const noRegion = (p: { code: string; message?: string }) => p.code === 'region' || (p.code === 'venue' && status(p) === 451);
 /** What to say when a venue did not do what was asked: a short title, by the host's code. */
 export function trouble(venue: string, p: { code: string; message?: string; detail?: unknown }) {
   const until = (p.detail as { until_ms?: number } | null | undefined)?.until_ms;
   if (p.code === 'offline') return `${venue} can not be reached`;
-  if (p.code === 'banned') return `${venue} blocked this computer${until ? ` until ${dtime(until)} UTC` : ''}`;
+  // the time is often Truefill's own: a venue does not always name one
+  if (p.code === 'banned') return `${venue} refuses calls from here${until ? `, paused until ${dtime(until)} UTC` : ''}`;
+  if (noRegion(p)) return `${venue} does not serve your region`;
   if (p.code === 'limited') return `${venue} asks to slow down`;
-  if (p.code === 'venue') return `${venue} refused the request`;
-  // 28 and 112: no room left, on a Mac or Linux and on Windows
-  if (p.code === 'io') return /os error (28|112)\b/.test(p.message || '') ? 'The disk is full' : 'The data folder could not be written';
+  if (p.code === 'venue') { const s = status(p); return s >= 500 ? `${venue} has trouble` : s ? `${venue} refused the request` : `${venue} gave no usable answer`; }
+  if (p.code === 'io') return /disk is full/i.test(p.message || '') ? 'The disk is full' : 'The data folder could not be read or written';
   return 'That did not work';
 }
 

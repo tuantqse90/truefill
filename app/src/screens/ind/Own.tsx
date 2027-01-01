@@ -171,7 +171,7 @@ export default function Own({ query }: { params: Params; query: URLSearchParams 
               <div role="status" style={{ minHeight: 40, flex: 'none', display: 'flex', alignItems: 'center', gap: 10, padding: '0 16px', borderTop: '1px solid var(--ln)', fontSize: 13, boxSizing: 'border-box' }}>
                 {slow ? <><Icon n="clock" s={14} c="var(--mid)" /><span style={{ color: 'var(--mid)' }}>Running</span></>
                   : bad ? <><Icon n="warn" s={14} c="var(--dn)" /><span className="sel" style={{ padding: '8px 0', lineHeight: 1.35 }}>{bad.line ? `Line ${bad.line}: ` : ''}{bad.message}</span></>
-                  : ans?.ok ? <><Icon n="check" s={14} c="var(--up)" w={2.2} />Works on every market and timeframe</> : null}
+                  : ans?.ok ? <><Icon n="check" s={14} c="var(--up)" w={2.2} />Works on {marketName(m)}</> : null}
               </div>
             </Card>
             <div style={{ minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -189,7 +189,7 @@ export default function Own({ query }: { params: Params; query: URLSearchParams 
                   {af ? <>
                     <Fig v={String(af.times)} label={`${af.times === 1 ? 'time' : 'times'} in ${af.days} days`} />
                     {af.measured ? <><Fig v={Math.round((af.higher || 0) * 100) + '%'} label="higher a day later" /><Fig v={pct(af.move || 0)} label="average move" c={(af.move || 0) >= 0 ? 'var(--up)' : 'var(--dn)'} /></>
-                      : !af.times ? <span style={{ fontSize: 13, color: 'var(--mid)', maxWidth: 300, lineHeight: 1.4 }}>Write mark(self, out) to mark bars, and what price did after them is counted here.</span> : null}
+                      : !af.times && !/\bdef\s+mark\s*\(/.test(code || '') ? <span style={{ fontSize: 13, color: 'var(--mid)', maxWidth: 300, lineHeight: 1.4 }}>Write mark(self, out) to mark bars, and what price did after them is counted here.</span> : null}
                   </> : null}
                 </div>
               </Card>

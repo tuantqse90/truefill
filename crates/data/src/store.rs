@@ -4,6 +4,8 @@
 //! {root}/markets/{venue}/list.json                the last market list of the venue, with its time
 //! {root}/markets/{venue}/{symbol}/{tf}.bars       48-byte records: time ms, open, high, low, close, volume (coins)
 //! {root}/markets/{venue}/{symbol}/funding.bin     16-byte records: time ms, percent
+//! {root}/markets/{venue}/{symbol}/funding.way     which reading of the venue's funding that is (no file: the first)
+//! {root}/markets/{venue}/{symbol}/funding.from    from which candle on the venue was asked for all of it (no file: not to its end)
 //! {root}/markets/{venue}/{symbol}/x_{key}.bin     16-byte records: time ms, value (an extra series: f2, ...)
 //! {root}/markets/{venue}/{symbol}/x_{key}{tf}.bin the same for a figure kept a timeframe at a time (oi1h, buy5m, ...)
 //! {root}/markets/{venue}/{symbol}/figures_{tf}.json  what was asked of the venues those figures come from ([`Asked`])
@@ -274,6 +276,21 @@ impl Store {
             gaps: gaps_in(&times, step), funding, series: self.series_names(venue, symbol), updated_ms })
     }
 
+    /// Up to when the bars [`Store::data`] gives are whole: one that ends later was still forming when it was saved. For a timeframe with a
+    /// file of its own that is when the file was written, for one built from a shorter one the end of its last whole bar.
+    pub fn whole_to(&self, venue: &str, symbol: &str, tf: &str) -> Option<i64> {
+        let saved = |tf: &str| -> Option<i64> {
+            let at = fs::metadata(self.bars_file(venue, symbol, tf).ok()?).ok()?.modified().ok()?;
+            Some(at.duration_since(UNIX_EPOCH).ok()?.as_millis() as i64)
+        };
+        if let Some(at) = saved(tf) { return Some(at); }
+        let step = step_ms(tf)?;
+        TIMEFRAMES.iter().rev().filter_map(|x| Some((*x, step_ms(x)?))).filter(|(_, s)| *s < step && step % s == 0).find_map(|(x, s)| {
+            let last = self.bars(venue, symbol, x).ok()?.last()?.t;
+            Some(if last + s <= saved(x)? { last + s } else { last })
+        })
+    }
+
     /// A number that changes when anything [`Store::data`] reads for this market changes on disk: the bars of this
     /// timeframe, the market's funding, its extra series. 0 when the timeframe has no file of its own (it is built
     /// from a shorter one), which a caller takes as "read it again".
@@ -432,6 +449,38 @@ impl Store {
             }
         }
         Ok(moved)
+    }
+
+    /// In which of the client's ways ([`crate::Venue::funding_way`]) the funding on disk was read. No note of it is the first.
+    pub(crate) fn funding_way(&self, venue: &str, symbol: &str) -> Result<u32, Error> {
+        let path = self.market_dir(venue, symbol)?.join("funding.way");
+        Ok(fs::read_to_string(path).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(1))
+    }
+
+    pub(crate) fn note_funding_way(&self, venue: &str, symbol: &str, way: u32) -> Result<(), Error> {
+        let path = self.market_dir(venue, symbol)?.join("funding.way");
+        let _w = lock(&WRITE);
+        // a market with no folder has nothing on disk that was read in any way
+        if !path.parent().is_some_and(|d| d.is_dir()) { return Ok(()); }
+        write_atomic(&path, way.to_string().as_bytes()).map_err(|e| self.io(&path, e))
+    }
+
+    /// From which time on the venue has been asked for all the funding of a market's candles. None while a download is under way, after
+    /// one that did not come to its end, and for a store of 0.1.7 or older.
+    pub fn funding_from(&self, venue: &str, symbol: &str) -> Result<Option<i64>, Error> {
+        let path = self.market_dir(venue, symbol)?.join("funding.from");
+        Ok(fs::read_to_string(path).ok().and_then(|s| s.trim().parse().ok()))
+    }
+
+    pub fn note_funding_from(&self, venue: &str, symbol: &str, from: Option<i64>) -> Result<(), Error> {
+        let path = self.market_dir(venue, symbol)?.join("funding.from");
+        let _w = lock(&WRITE);
+        match from {
+            // a market with no folder has no candles either
+            Some(_) if !path.parent().is_some_and(|d| d.is_dir()) => Ok(()),
+            Some(t) => write_atomic(&path, t.to_string().as_bytes()).map_err(|e| self.io(&path, e)),
+            None => match fs::remove_file(&path) { Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(self.io(&path, e)), _ => Ok(()) },
+        }
     }
 
     /// The funding events of a market, sorted by time. Empty when there are none.

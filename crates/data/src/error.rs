@@ -7,13 +7,18 @@ use serde::Serialize;
 use crate::net::now_ms;
 use crate::venue_name;
 
+/// What is said when a write finds no room. The host says the same of its own files (`ctx.rs`), and the screens look for its first words.
+pub const DISK_FULL: &str = "The disk is full, so this was not saved. Make room and try again.";
+/// Where Kuru's book and fees are read: not at Kuru. Stands as the `url_path` of a refusal there.
+pub(crate) const CHAIN: &str = "Monad's public RPC, where Kuru's book is read,";
+
 /// An error of this crate. `Display` is a sentence fit to show to the person using the app.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "kind", content = "detail", rename_all = "snake_case")]
 pub enum Error {
     /// The venue answered with a status that is not a success. `url_path` is the path alone: no host, no query.
     Http { status: u16, url_path: String },
-    /// The venue blocked this computer's address. No call goes out before `until_ms`.
+    /// The venue refuses this computer's address (a block, too many calls, or its firewall). No call goes out before `until_ms`.
     Banned { venue: String, until_ms: i64 },
     /// The venue asked to slow down. Calls are refused here for `wait_ms` more.
     Limited { venue: String, wait_ms: i64 },
@@ -30,14 +35,19 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Error::Http { status, url_path } if url_path == CHAIN && *status >= 500 => write!(f, "{CHAIN} has trouble (it answered {status}). Try again later."),
+            Error::Http { status, url_path } if url_path == CHAIN => write!(f, "{CHAIN} refused the request (it answered {status})."),
             Error::Http { status: 451, url_path } => write!(f, "The venue does not serve this region (it answered 451 to {url_path})."),
             Error::Http { status, url_path } if *status >= 500 => write!(f, "The venue has trouble on its side (it answered {status} to {url_path}). Try again later."),
             Error::Http { status, url_path } => write!(f, "The venue refused the request (it answered {status} to {url_path})."),
-            Error::Banned { venue, until_ms } => write!(f, "{} blocked this computer's address for asking too much. No call is made until {} UTC ({}).",
+            // a block, a "slow down" or a firewall, and the time is Truefill's own when the venue names none
+            Error::Banned { venue, until_ms } => write!(f, "{} refuses calls from this computer's address for now. Truefill asks nothing until {} UTC ({}).",
                 venue_name(venue), utc(*until_ms), span(*until_ms - now_ms())),
             Error::Limited { venue, wait_ms } => write!(f, "{} asks to slow down. Try again in {}.", venue_name(venue), span(*wait_ms)),
             Error::Offline(why) => write!(f, "No answer from the network: {why}."),
             Error::Shape(why) => write!(f, "The venue's answer is not in the shape expected: {why}."),
+            // no room left: on a Mac or Linux, and on Windows
+            Error::Io(why) if why.contains("(os error 28)") || why.contains("(os error 112)") => f.write_str(DISK_FULL),
             Error::Io(why) => write!(f, "The data folder could not be read or written: {why}."),
             Error::Unknown(why) => write!(f, "{why}"),
         }
@@ -98,7 +108,12 @@ mod tests {
         assert_eq!(e.to_string(), "Lighter asks to slow down. Try again in 40 seconds.");
         let e = Error::Banned { venue: "binance".into(), until_ms: now_ms() + 5 * 60_000 };
         let s = e.to_string();
-        assert!(s.starts_with("Binance blocked this computer's address") && s.contains("UTC (5 minutes)"), "{s}");
+        assert!(s.starts_with("Binance refuses calls from this computer's address") && s.contains("UTC (5 minutes)"), "{s}");
+        let e = Error::Limited { venue: "monad".into(), wait_ms: 10_000 };
+        assert_eq!(e.to_string(), "Monad's public RPC, where Kuru's book is read, asks to slow down. Try again in 10 seconds.");
+        let e = Error::Http { status: 503, url_path: CHAIN.into() };
+        assert_eq!(e.to_string(), "Monad's public RPC, where Kuru's book is read, has trouble (it answered 503). Try again later.");
+        assert_eq!(Error::Io("markets/lighter/SOL/1h.bars: No space left on device (os error 28)".into()).to_string(), DISK_FULL);
         assert_eq!((span(1), span(1000), span(89_000), span(3_600_000), span(3 * 86_400_000)), ("1 second".into(), "1 second".into(), "89 seconds".into(), "60 minutes".into(), "3 days".into()));
         let j = serde_json::to_value(Error::Banned { venue: "binance".into(), until_ms: 5 }).unwrap();
         assert_eq!(j["kind"], "banned");

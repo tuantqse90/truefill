@@ -10,7 +10,7 @@ fn host(name: &str) -> (Arc<Host>, PathBuf) {
     let _ = std::fs::remove_dir_all(&root);
     let h = Host::open(crate::ctx::Config { root: root.clone(), python: "python3".into(), pythonpath: None }).unwrap();
     // OKX's list as it is kept on disk: nothing here goes out
-    let m = |s: &str| truefill_data::Market { venue: VENUE.into(), symbol: s.into(), name: s.into(), price: 1.0, change_24h: 0.0, volume_24h: 0.0, funding: 0.0, open_interest: 0.0, taker_fee: 0.0005, price_decimals: 2, size_decimals: 2 };
+    let m = |s: &str| truefill_data::Market { venue: VENUE.into(), symbol: s.into(), name: s.into(), price: 1.0, change_24h: 0.0, volume_24h: 0.0, funding: 0.0, open_interest: 0.0, taker_fee: 0.0005, price_decimals: 2, size_decimals: 2, stock: None };
     h.store.save_markets(VENUE, &[m("SOL-USDT-SWAP"), m("BTC-USDT-SWAP"), m("PEPE-USDT-SWAP")]);
     (h, root)
 }
@@ -134,7 +134,70 @@ fn prices_are_shown_beside_the_test_and_dropped_when_the_market_changes() {
     assert_eq!(r["made_by"], json!(["0.1.5"]));
     // a trade without a book has a reason and no figure
     assert_eq!((r["rows"][1]["none"].as_str(), r["rows"][1].get("true")), (Some("No book for that day"), None));
+    // and an order the book could not hold, or a hole in it, is no day without a book
+    for (e, want) in [(FillError::Thin, (1, 0)), (FillError::Turn, (1, 0)), (FillError::Gap, (0, 1)), (FillError::Outside, (0, 1)), (FillError::NoBook, (0, 1)), (FillError::Crossed, (0, 1))] {
+        x.none = vec![(1, sentence(Unpriced::Failed(e, 0.0)))];
+        save(&h, &x).unwrap();
+        let r = ok(&h, "bring.view", json!({ "id": id }))["result"].clone();
+        assert_eq!((r["thin"].as_u64(), r["gap"].as_u64()), (Some(want.0), Some(want.1)), "{r}");
+    }
     assert!(ok(&h, "bring.set", json!({ "id": id, "okx": "BTC-USDT-SWAP" }))["result"].is_null());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_share_kept_is_of_a_profit_that_can_be_compared() {
+    let (h, root) = host("fits");
+    // one bitcoin, 60,000 to 60,600, and a real fill that leaves $540 of it: the file's profit before its charge, after it, and neither
+    let show = |rows: &str, net: f64| {
+        let id = ok(&h, "bring.read", json!({ "name": "BTC.csv", "text": format!("entry_time,exit_time,entry_price,exit_price,size,side,commission,profit\n2026-12-01 01:00,2026-12-01 03:00,60000,60600,1,long,{rows}\n") }))["id"].as_str().unwrap().to_string();
+        let mut x: Head = h.read(&head_file(&id)).unwrap();
+        x.got = vec![Got { i: 0, net, delay: 0.0, stop: 0.0, book: 0.0, entry: 60_000.0, exit: 60_600.0, t_exit: T0, second: 0.0, full: true, made_by: "0.1.8".into() }];
+        save(&h, &x).unwrap();
+        (ok(&h, "bring.view", json!({ "id": id })), x)
+    };
+    let (v, _) = show("-60,600", 540.0);
+    assert_eq!((v["result"]["mine"].as_f64(), v["result"]["kept"].as_f64(), v["note"].as_str(), v["unfit"].is_null()), (Some(540.0), Some(1.0), Some("The profit in the file is before its fees, so they are taken off."), true), "{v}");
+    let (v, mut x) = show("60,540", 540.0);
+    assert_eq!((v["result"]["mine"].as_f64(), v["result"]["kept"].as_f64(), v["note"].is_null(), v["unfit"].is_null()), (Some(540.0), Some(1.0), true, true), "{v}");
+    // neither: the figure stands, no share of it does, and the reason is given
+    let (v, _) = show("60,400", 540.0);
+    assert!(v["result"]["net"] == 540.0 && v["result"]["kept"].is_null() && v["unfit"].as_str().unwrap().contains("neither before its fees nor after them"), "{v}");
+    // a profit a hundred times what the size makes of the move
+    let (v, _) = show("0,60000", 540.0);
+    assert!(v["result"]["kept"].is_null() && v["unfit"] == "The sizes in this file do not look like coins: $60,000 of profit in the file, $600 by its sizes.", "{v}");
+    // a list an older version kept with the charge as money received: seen when it is opened
+    let mut l: List = h.read(&list_file(&x.id)).unwrap();
+    (l.markets[0].trades[0].fee, l.markets[0].trades[0].net, x.fee) = (-60.0, 600.0, Some(-60.0 / 120_600.0));
+    h.write(&list_file(&x.id), &l).unwrap();
+    save(&h, &x).unwrap();
+    let v = ok(&h, "bring.view", json!({ "id": x.id }));
+    assert!(v["result"]["kept"].is_null() && v["unfit"].is_string(), "{v}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_list_says_if_it_has_funding() {
+    let (h, root) = host("funded");
+    let funded = |head: &str, cell: &str| ok(&h, "bring.read", json!({ "name": "SOL.csv", "text": format!("entry_time,exit_time,entry_price,exit_price,size,side{head}\n2026-12-01 01:00,2026-12-01 03:00,100,102,2,long{cell}\n") }))["funded"].as_bool();
+    assert_eq!((funded("", ""), funded(",funding", ",0.1"), funded(",funding", ",0")), (Some(false), Some(true), Some(false)));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_list_without_fees_whose_profits_are_not_its_prices_has_no_share_kept() {
+    let (h, root) = host("apart");
+    // two trades of $4 and -$2 by their prices, no fee in the file: profits that are the prices, then ones something was taken off
+    for (pnl, apart) in [([4.0, -2.0], false), ([4.004, -2.004], false), ([3.8, -2.2], true), ([4.0, -2.5], true)] {
+        let text = format!("entry_time,exit_time,entry_price,exit_price,size,side,pnl\n2026-12-01 01:00,2026-12-01 03:00,100,102,2,long,{}\n2026-12-02 01:00,2026-12-02 03:00,102,101,2,long,{}\n", pnl[0], pnl[1]);
+        let id = ok(&h, "bring.read", json!({ "name": "SOL.csv", "text": text }))["id"].as_str().unwrap().to_string();
+        let mut x: Head = h.read(&head_file(&id)).unwrap();
+        x.got = vec![Got { i: 0, net: 3.5, delay: -0.1, stop: 0.0, book: -0.4, entry: 100.1, exit: 101.9, t_exit: T0, second: 0.0, full: true, made_by: "0.1.8".into() }];
+        save(&h, &x).unwrap();
+        let v = ok(&h, "bring.view", json!({ "id": id }));
+        // the figure stays, and is not measured against the file's
+        assert_eq!((v["fee"].is_null(), v["unfit"].is_string(), v["result"]["net"].as_f64(), v["result"]["kept"].is_null()), (true, apart, Some(3.5), apart), "{pnl:?} {v}");
+    }
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -434,7 +497,10 @@ fn a_row_without_a_price_stands_in_line_only_where_its_exit_is_known() {
 fn what_can_not_be_priced_is_said_in_a_sentence() {
     let (h, root) = host("shut");
     let x = |s: Found| shut(&h, &Head { step: Some(HOUR), source: Some(s), ..Head::default() });
-    assert!(x(Found::No).unwrap().contains("Too few entries match"));
+    assert!(x(Found::No).unwrap().contains("Too few entries match") && !x(Found::No).unwrap().contains("clock"));
+    // a clock the person or the file named is the only one that was tried
+    let clocked = |x: Head| shut(&h, &Head { step: Some(HOUR), source: Some(Found::No), ..x }).unwrap().contains("its times are on another clock");
+    assert!(clocked(Head { zone_by: Some("you".into()), ..Head::default() }) && clocked(Head { zoned: true, ..Head::default() }) && !clocked(Head { zone_by: Some("prices".into()), ..Head::default() }));
     assert!(x(Found::Few).unwrap().contains("at least 8 separate entries"));
     assert!(x(Found::Mixed(found("binance", false))).unwrap().contains("The prices are Binance's"));
     assert_eq!((x(Found::Yes(found("okx", false))), shut(&h, &Head::default())), (None, None));

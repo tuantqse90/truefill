@@ -273,7 +273,7 @@ mod tests {
             let m = mid(t);
             // the book is written whole every second here, which a recording may do; every 60th one opens a stretch
             out.push(Event::Book { t, bids: vec![(m - 0.1, 50.0)], asks: vec![(m + 0.1, 50.0)] });
-            if s % 10 == 5 { out.push(Event::Trade { t: t + 1, price: m - 0.1, size: 1.0, side: -1 }); }
+            if s % 10 == 5 { out.push(Event::Trade { t: t + 1, price: m - 0.1, size: 1.0, side: -1, hidden: false }); }
         }
         out
     }
@@ -322,7 +322,7 @@ mod tests {
                 let t = D + k * 1_000;
                 let m = 100.0 - s * far(t);
                 p.push(Event::Book { t, bids: vec![(m - 0.01, 50.0), (m - 2.0, 50.0)], asks: vec![(m + 0.01, 50.0), (m + 2.0, 50.0)] });
-                if t == at { p.push(Event::Trade { t: t + 500, price: 100.0 - s, size: 0.1, side: -side }); }
+                if t == at { p.push(Event::Trade { t: t + 500, price: 100.0 - s, size: 0.1, side: -side, hidden: false }); }
             }
             p.end();
             let (priced, unpriced) = p.close();
@@ -377,7 +377,7 @@ mod tests {
                     let t = D + k * 1_000;
                     let away = |x: f64| { let d = if x == -s { 1.3 } else { 0.1 }; vec![(100.0 + x * d, 1.0), (100.0 + x * (d + 0.2), 1.0), (100.0 + x * (d + 0.4), 50.0)] };
                     v.push(Event::Book { t, bids: away(-1.0), asks: away(1.0) });
-                    for (at, reach) in [(5_400, 1.05), (6_000, 1.25)] { if k == at { v.push(Event::Trade { t: t + 500, price: 100.0 - s * reach, size: 0.1, side: -side }); } }
+                    for (at, reach) in [(5_400, 1.05), (6_000, 1.25)] { if k == at { v.push(Event::Trade { t: t + 500, price: 100.0 - s * reach, size: 0.1, side: -side, hidden: false }); } }
                 }
                 v
             };

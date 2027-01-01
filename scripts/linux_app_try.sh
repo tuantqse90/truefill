@@ -7,7 +7,9 @@
 # 1. the .deb, installed as a person would, and the AppImage: --self-check with the app's own Python has to give the golden figure
 # 2. the window of each on a display in memory: it is still open after 25 seconds, and a picture of it is kept
 # 3. a second start of the AppImage ends by itself: it brings the first one's window to the front
+# 4. both are the command line too: `test` on the sample's candles, named from the folder the person is in, without a display
 set -eu
+HERE=$(cd "$(dirname "$0")/.." && pwd)
 B=$(cd "$1" && pwd); mkdir -p "$2"; SHOTS=$(cd "$2" && pwd)
 one() { [ "$#" = 1 ] && [ -f "$1" ] || { echo "not one file: $*" >&2; exit 1; }; echo "$1"; }
 DEB=$(one "$B"/deb/*.deb); IMG=$(one "$B"/appimage/*.AppImage)
@@ -28,6 +30,12 @@ assert "/usr/lib/Truefill/python/" in r["python"], "not the app's own Python: " 
 P
 }
 
+command_line() { # <name> <program>
+  ( cd "$W/mine" && env -u DISPLAY -u WAYLAND_DISPLAY "$2" test ma_cross.py --data SOL_1H.csv ) > "$W/out" 2> "$W/err" || { cat "$W/out" "$W/err" >&2; echo "$1: test does not run from the command line" >&2; exit 1; }
+  grep -qF 'MaCross  +$5,181.41  118 trades' "$W/out" || { cat "$W/out" >&2; echo "$1: another figure from the command line" >&2; exit 1; }
+  echo "$1: the command line gives +\$5,181.41 in 118 trades"
+}
+
 window() { # <name> <program>
   mkdir "$W/$1"
   TRUEFILL_ROOT="$W/$1" xvfb-run -a -s "-screen 0 1600x1000x24" dbus-run-session -- sh -euc '
@@ -45,6 +53,10 @@ window() { # <name> <program>
 sudo apt-get install -y "$DEB" > /dev/null
 check deb /usr/bin/truefill-app
 check appimage "$IMG"
+mkdir "$W/mine"; cp "$HERE/bots/ma_cross.py" "$W/mine/"
+/usr/lib/Truefill/python/bin/python3 -I "$HERE/scripts/sample_csv.py" "$HERE/crates/host/assets/sample_sol_lighter_1h.tfd" "$W/mine/SOL_1H.csv"
+command_line deb /usr/bin/truefill-app
+command_line appimage "$IMG"
 window deb /usr/bin/truefill-app
 AGAIN=1 window appimage "$IMG"
 sudo apt-get remove -y "$(dpkg-deb -f "$DEB" Package)" > /dev/null

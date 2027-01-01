@@ -219,7 +219,7 @@ impl<'a> Sim<'a> {
         }
         for a in queue {
             match a {
-                Act::Close { why } => { if self.pos != 0 { self.close(o, i, &why); } }
+                Act::Close { why } => { if self.pos != 0 { self.close(o, i, &own(why)); } }
                 Act::Open { side, size, stop, take } => {
                     if side == 0 { continue; }
                     self.orders.asked += 1;
@@ -331,6 +331,10 @@ pub fn sharpe(eq: &[f64], t: &[i64]) -> f64 {
     let s = (d.iter().map(|(r, f)| (r - m * f) * (r - m * f)).sum::<f64>() / days).sqrt();
     if s > 0.0 { m / s * 365f64.sqrt() } else { 0.0 }
 }
+
+/// The word of a bot's own close. The engine's words say how a trade ended (at its level, inside the bar), and whatever reads them
+/// takes them for that: a bot that says "Stop" gets "Own stop".
+fn own(why: String) -> String { if matches!(why.as_str(), "Stop" | "Take" | "End" | "Liquidated" | "Turn" | "By hand") { format!("Own {}", why.to_lowercase()) } else { why } }
 
 #[allow(clippy::too_many_arguments)]
 fn stats(cash: f64, cfg: &Cfg, sharpe: f64, trades: Vec<Trade>, eq: Vec<f64>, dn: Vec<f64>, dd: f64, fees: f64, fund: f64, i0: usize, i1: usize, orders: Orders) -> Report {

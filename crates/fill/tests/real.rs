@@ -139,7 +139,7 @@ fn hyperliquid_trades_from_the_raw_recording() {
             got.extend(ev);
         }
         assert_eq!(got.len(), sent);
-        assert!(got.iter().all(|e| matches!(e, Event::Trade { price, size, side, t } if *price > 0.0 && *size > 0.0 && side.abs() == 1 && *t > 1_700_000_000_000)));
+        assert!(got.iter().all(|e| matches!(e, Event::Trade { price, size, side, t, .. } if *price > 0.0 && *size > 0.0 && side.abs() == 1 && *t > 1_700_000_000_000)));
         let buys = got.iter().filter(|e| matches!(e, Event::Trade { side: 1, .. })).count();
         println!("Hyperliquid {coin}, raw recording: {} trades read ({buys} buys, {} sells)", got.len(), got.len() - buys);
         if coin != "SOL" { assert!(!got.is_empty()); }
@@ -200,7 +200,13 @@ fn venue_messages_by_shape() {
     let change: Value = serde_json::from_str(r#"{"channel":"order_book:2","order_book":{"code":0,"asks":[{"price":"56.769","size":"0.000"}],"bids":[{"price":"56.768","size":"34.280"}],"nonce":9,"begin_nonce":7},"timestamp":1796979355310,"type":"update/order_book"}"#).unwrap();
     assert_eq!(venue::lighter(&change, 2), [Event::Level { t: 1796979355310, side: -1, price: 56.769, size: 0.0 }, Event::Level { t: 1796979355310, side: 1, price: 56.768, size: 34.28 }]);
     let trades: Value = serde_json::from_str(r#"{"channel":"trade:2","liquidation_trades":[{"market_id":2,"size":"0.5","price":"56.700","is_maker_ask":false,"timestamp":1796979355400}],"trades":[{"market_id":2,"size":"0.994","price":"56.769","is_maker_ask":true,"timestamp":1796979355348}],"type":"update/trade"}"#).unwrap();
-    assert_eq!(venue::lighter(&trades, 2), [Event::Trade { t: 1796979355348, price: 56.769, size: 0.994, side: 1 }, Event::Trade { t: 1796979355400, price: 56.7, size: 0.5, side: -1 }]);
+    assert_eq!(venue::lighter(&trades, 2), [Event::Trade { t: 1796979355348, price: 56.769, size: 0.994, side: 1, hidden: false }, Event::Trade { t: 1796979355400, price: 56.7, size: 0.5, side: -1, hidden: false }]);
+    // several trades of one moment: the newest stands first and the liquidation in both lists. They come out as they happened, each once
+    let sweep: Value = serde_json::from_str(r#"{"channel":"trade:2","type":"update/trade",
+        "trades":[{"trade_id":13,"market_id":2,"size":"0.2","price":"56.700","is_maker_ask":false,"timestamp":1796979355400},{"trade_id":12,"market_id":2,"size":"0.5","price":"56.710","is_maker_ask":false,"timestamp":1796979355400},{"trade_id":11,"market_id":2,"size":"3","price":"56.710","is_maker_ask":false,"timestamp":1796979355400}],
+        "liquidation_trades":[{"trade_id":12,"market_id":2,"size":"0.5","price":"56.710","is_maker_ask":false,"timestamp":1796979355400}]}"#).unwrap();
+    let sold = |price: f64, size: f64| Event::Trade { t: 1796979355400, price, size, side: -1, hidden: false };
+    assert_eq!(venue::lighter(&sweep, 2), [sold(56.71, 3.0), sold(56.71, 0.5), sold(56.7, 0.2)]);
     let mut old = trades.clone();
     old["type"] = "subscribed/trade".into();
     assert!(venue::lighter(&old, 2).is_empty() && venue::lighter(&trades, 0).is_empty());
@@ -213,7 +219,7 @@ fn venue_messages_by_shape() {
     assert_eq!(venue::hyperliquid(&book["data"], "SOL"), want);
     assert!(venue::hyperliquid(&book, "ETH").is_empty());
     let trades: Value = serde_json::from_str(r#"{"channel":"trades","data":[{"coin":"SOL","side":"A","px":"57.321","sz":"0.22","time":1796990126047,"tid":1},{"coin":"SOL","side":"B","px":"57.344","sz":"0.21","time":1796990147015,"tid":2},{"coin":"ETH","side":"B","px":"1441.0","sz":"1","time":1796990147015,"tid":3}]}"#).unwrap();
-    let want = [Event::Trade { t: 1796990126047, price: 57.321, size: 0.22, side: -1 }, Event::Trade { t: 1796990147015, price: 57.344, size: 0.21, side: 1 }];
+    let want = [Event::Trade { t: 1796990126047, price: 57.321, size: 0.22, side: -1, hidden: false }, Event::Trade { t: 1796990147015, price: 57.344, size: 0.21, side: 1, hidden: false }];
     assert_eq!(venue::hyperliquid(&trades, "SOL"), want);
     assert_eq!(venue::hyperliquid(&trades["data"], "SOL"), want);
     assert!(venue::hyperliquid(&serde_json::json!({"channel": "subscriptionResponse", "data": {"method": "subscribe"}}), "SOL").is_empty());
@@ -221,14 +227,14 @@ fn venue_messages_by_shape() {
     // A session in replay order: by the venue's time, a trade before the book event of the same moment, and
     // nothing from before the first whole book.
     let session = vec![
-        Event::Trade { t: 900, price: 1.0, size: 1.0, side: 1 },
+        Event::Trade { t: 900, price: 1.0, size: 1.0, side: 1, hidden: false },
         Event::Level { t: 950, side: 1, price: 1.0, size: 1.0 },
         Event::Book { t: 1_000, bids: vec![(1.0, 1.0)], asks: vec![(2.0, 1.0)] },
         Event::Level { t: 1_100, side: 1, price: 1.0, size: 2.0 },
         Event::Level { t: 1_100, side: -1, price: 2.0, size: 2.0 },
-        Event::Trade { t: 1_100, price: 2.0, size: 0.5, side: 1 },
-        Event::Trade { t: 1_050, price: 2.0, size: 0.1, side: 1 },
-        Event::Trade { t: 1_000, price: 2.0, size: 0.2, side: 1 },
+        Event::Trade { t: 1_100, price: 2.0, size: 0.5, side: 1, hidden: false },
+        Event::Trade { t: 1_050, price: 2.0, size: 0.1, side: 1, hidden: false },
+        Event::Trade { t: 1_000, price: 2.0, size: 0.2, side: 1, hidden: false },
     ];
     let kinds: Vec<(i64, char)> = venue::tape(session).iter().map(|e| (e.t(), match e { Event::Book { .. } => 'B', Event::Level { side: 1, .. } => 'b', Event::Level { .. } => 'a', Event::Trade { .. } => 'T' })).collect();
     assert_eq!(kinds, [(1_000, 'B'), (1_050, 'T'), (1_100, 'T'), (1_100, 'b'), (1_100, 'a')]);
@@ -249,7 +255,7 @@ fn twenty_made_up_seconds() {
 
     // Every 100 ms, both sides, three sizes: the venue's fill against a hand walk of the recorded book.
     let cfg = Cfg::new(0, 0.00028);
-    let trades: Vec<(i64, f64, f64, i8)> = ev.iter().filter_map(|e| match e { Event::Trade { t, price, size, side } => Some((*t, *price, *size, *side)), _ => None }).collect();
+    let trades: Vec<(i64, f64, f64, i8)> = ev.iter().filter_map(|e| match e { Event::Trade { t, price, size, side, .. } => Some((*t, *price, *size, *side)), _ => None }).collect();
     let (mut same, mut worse) = (0, 0);
     for t in (c.from..=c.to).step_by(100) {
         for side in [1i8, -1] {

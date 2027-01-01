@@ -20,8 +20,13 @@ export type Quoted = {
   from: number; to: number; covered_ms: number; bid_ms: number; ask_ms: number; bid_share: number | null; ask_share: number | null;
   fills_n: number; maker_n: number; bought: number; sold: number; volume: number; inv: number; cash: number; fees: number; edge: number;
   mid: number | null; inv_usd: number | null; pnl: number | null; moves: number | null; pnl_bps: number | null; markouts: Markout[];
+  /** How long the book's two sides stood too far apart for a middle (or one was empty), its share, how often that began. Null: made before
+   * 0.1.8, when the middle was taken whatever the spread. `still`: of that time, how long the rule had no quote resting or on its way. */
+  apart_ms: number | null; apart_share: number | null; apart_n: number; still_ms: number; still_share: number | null;
   /** The book's spread at the end (bps of the mid), and the profit with what is held valued at the touch it would close on. */
   spread_bps: number | null; touch: number | null; pnl_touch: number | null;
+  /** Fills that came from the other side of the book moving to the quote or past it, not from a trade: the most it can be. Null or missing: made before 0.1.8. */
+  no_trade_n?: number | null;
   /** Times the quotes were looked at: by the rule, or a maker bot asked. */
   looks?: number;
   orders: number; cancels: number; refused: number; holes: number; tick: number | null; tick_from: 'book' | 'set' | null;
@@ -41,6 +46,8 @@ export type Run = {
   old?: Old | null;
   /** The Truefill that made it (none: 0.1.3 or older). */
   made_by?: string | null;
+  /** a test: recordings that could not be read (their file names) */
+  unread?: string[];
 };
 export type RunRow = {
   id: string; kind: 'test' | 'live'; market: Mk; t: number; on: boolean; stopped: number | null; line: string | null; rule: Rule; bot?: string | null; error?: string | null;
@@ -55,6 +62,8 @@ export type QuoteState = {
   maker_fee?: number; fee_from?: 'venue' | 'chain' | 'unknown'; fee_note?: string; taker_fee?: number; gap_ms?: number; live?: boolean; past?: boolean; past_from?: 'files' | 'chain' | null;
   /** The maker bots of the bots folder. */
   makers?: Maker[];
+  /** How many tests are kept: the next one after that takes the place of the oldest. Live bots are not counted. */
+  keep_tests?: number;
 };
 /** A test at work: the time reached in the recording, its share of the stretch, and the figures so far. */
 export type Prog = { t: number | null; share: number | null; fills: number; inv: number; pnl: number | null };

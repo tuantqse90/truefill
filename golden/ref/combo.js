@@ -12,12 +12,12 @@ const CB = (() => {
   const join = (V, n, mode) => { const p = V.filter((v) => !v.gate).length; return p ? RB.most(V, n, mode === 'Most' ? Math.floor(p / 2) + 1 : p) : new Int8Array(n); };
   const S = [
     ['Trend with money behind it', [['cross'], ['obv']], 'Two averages pick the side. On balance volume has to agree.'],
-    ['Breakout on heavy volume', [['donch'], ['volu', 'busy', 1.5]], 'Price leaves its range while volume is 1.5 times normal.'],
-    ['Trailing stop in a trend', [['chand'], ['cross']], 'The stop flips, and the slow trend already points there.'],
+    ['Donchian and heavy volume', [['donch'], ['volu', 'busy', 1.5]], 'Price is in the upper or lower half of its range while volume is 1.5 times normal.'],
+    ['Trailing stop in a trend', [['chand'], ['cross']], 'The stop and the slow trend point the same way.'],
     ['Two kinds of momentum', [['tsi'], ['cross']], 'A quick measure and a slow one say the same.'],
-    ['Stretched twice', [['bbp', 'dip', 0.05], ['rsi', 'dip', 30]], 'Outside the Bollinger band and RSI is low. Buys the fall.'],
+    ['Stretched twice', [['bbp', 'dip', 0.05], ['rsi', 'dip', 30]], 'At the edge of the Bollinger band and RSI is stretched too. Buys the fall, sells the rise.'],
     ['Supertrend, confirmed', [['super'], ['rsi', 'over', 50], ['volu', 'busy', 1.5]], 'Trend, momentum and volume together.'],
-    ['Buy the dip in a trend', [['cross'], ['rsi', 'dip', 40]], 'The trend is up and RSI has cooled off.'],
+    ['Buy the dip in a trend', [['cross'], ['rsi', 'dip', 40]], 'The trend is up and RSI has cooled off, or the other way round.'],
     ['Bill Williams pair', [['alli'], ['ao']], 'Alligator is open and Awesome agrees.'],
     ['Triple screen', [['macd'], ['stoch', 'dip', 20], ['ema', 'side', 0, { n: 200 }]], 'Long trend, then momentum, then a dip.'],
     ['Trend, only when strong', [['cross'], ['adx', 'gate', 25]], 'The filter every course teaches.'],

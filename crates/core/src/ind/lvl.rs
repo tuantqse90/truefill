@@ -128,7 +128,7 @@ pub fn register(r: &mut Registry) {
             if b { m.push((i, d.l[i], 1)); }
         }
         vec![mks(m)]
-    }, "Marks every high and low with lower neighbours.", Opts::new().no_vote().val(|_, e, _| e[0].m.last().map(|x| x.1).unwrap_or(f64::NAN)));
+    }, "Marks highs with lower neighbours and lows with higher ones.", Opts::new().no_vote().val(|_, e, _| e[0].m.last().map(|x| x.1).unwrap_or(f64::NAN)));
     z(r, "zz", "ZigZag", "zigzag", vec![pf("n", "Turn, %", 4.0, 0.5, 15.0, 0.5)], |d, p| {
         let t = zig(d, p.f("n"));
         vec![sgs(t.windows(2).map(|w| (w[0].0 as f64, w[0].1, w[1].0 as f64, w[1].1, "y".to_string(), 2.0)).collect())]

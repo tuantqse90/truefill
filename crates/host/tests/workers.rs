@@ -196,7 +196,7 @@ fn a_second_start_finds_every_candle() {
         let a = dispatch(&h, "market.bars", json!({ "market": { "venue": "kuru", "symbol": "MON", "tf": "1m" } }));
         assert_eq!(a["result"]["n"], 500, "{a}");
         let a = dispatch(&h, "market.bars", json!({ "market": { "venue": "kuru", "symbol": "WETH", "tf": "1m" } }));
-        assert_eq!(a["error"]["message"], "WETH 1m on Kuru is not on this Mac yet");
+        assert_eq!(a["error"]["message"], format!("WETH 1m on Kuru is not on {} yet", truefill_host::ctx::HERE));
         h.workers.stop();
     }
     let _ = std::fs::remove_dir_all(root);

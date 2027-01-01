@@ -8,11 +8,12 @@ import { A, go } from '../../router';
 import { rpc, RpcError, useRpc } from '../../rpc';
 import { B2, baseOf, Coin, Confirm, Grow, Icon } from '../../ui';
 import { agreed, THEIRS } from '../../ui/theirs';
-import { Market, sameMarket, Spark } from './parts';
+import { daysText } from '../test/common';
+import { keptText, Market, sameMarket, Spark } from './parts';
 
 type Held = { venue: string; symbol: string; tf: string; bars: number };
 type Starter = { id: string; class: string; title: string; group?: string; doc?: string; net: number | null; n: number | null; spark: number[] | null; error: string | null };
-type Starters = { market: Market; bars: number | null; days: number | null; funding?: boolean; list: Starter[] };
+type Starters = { market: Market; bars: number | null; days: number | null; kept?: number; funding?: boolean; list: Starter[] };
 type Template = { id: string; class: string; title: string; group?: string; doc?: string };
 /** The tabs over the starters, in the order the host lists its groups. */
 const GROUPS = ['All', 'Trend', 'Breakout', 'Reversal', 'Momentum', 'Funding', 'Other'];
@@ -124,7 +125,7 @@ export default function NewBot() {
       </div>
       <div style={{ flex: 'none', display: 'flex', alignItems: 'center', gap: 8, paddingTop: 8 }}>
         <span style={{ fontSize: 22, fontWeight: 650, letterSpacing: '-.025em' }}>Start from one that runs</span>
-        <span style={{ color: tested.error ? 'var(--dn)' : 'var(--mid)', fontSize: 14, marginLeft: 6 }}>{tested.error ? tested.error.message : market && days !== null ? `${baseOf(market.symbol)}, ${Math.round(days)} days, ${tested.data?.funding === false ? 'fees paid' : 'fees and funding paid'}` : ''}</span>
+        <span style={{ color: tested.error ? 'var(--dn)' : 'var(--mid)', fontSize: 14, marginLeft: 6 }}>{tested.error ? tested.error.message : market && days !== null ? `${baseOf(market.symbol)}, ${daysText(days)}, ${tested.data?.funding === false ? 'fees paid' : 'fees and funding paid'}${tested.data?.kept ? `. ${keptText(tested.data.kept)} kept out` : ''}` : market && tested.loading ? `Testing each one on ${baseOf(market.symbol)}` : ''}</span>
         <Grow />
         <input ref={file} type="file" accept=".py,text/x-python,text/plain" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; void opened(f); }} />
         <B2 icon="file" onClick={() => file.current?.click()}>Open a .py file</B2>

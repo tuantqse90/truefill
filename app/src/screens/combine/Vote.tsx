@@ -13,7 +13,7 @@ import { openMarket } from '../chart/open';
 import { marks, px, Screen, Trouble } from './parts';
 
 type Voter = { id: string; name: string; group: string; out: boolean; v: number[] };
-type Follow = { from: number; n: number; up: number; move: number; unseen_n: number; unseen_move: number };
+type Follow = { from: number; n: number; up: number; move: number };
 type Answer = {
   market: Market; tf: string; hours: number; from: number; n: number; total: number; step: number; t: number[]; o: number[]; h: number[]; l: number[]; c: number[];
   voters: Voter[]; share: number[]; up: number[]; down: number[]; follow: Follow[]; later: number; days: number; unseen_days: number;
@@ -49,15 +49,15 @@ export default function Vote({ query }: { params: Params; query: URLSearchParams
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [qv, qs]);
   const vote = useRpc<Answer>('combine.vote', { market: m, tf, out }, [tf, out.join(','), m.venue, m.symbol]);
-  const [a, setA] = useState<Answer | null>(null), G = useRef<PaneOut | null>(null);
+  const [a, setA] = useState<Answer | null>(null), [fail, setFail] = useState<string | null>(null), G = useRef<PaneOut | null>(null);
   useEffect(() => { if (vote.data) { setA(vote.data); setHov(null); } }, [vote.data]);
-  useEffect(() => { setA(null); setOut([]); }, [m.venue, m.symbol]);
+  useEffect(() => { setA(null); setOut([]); setFail(null); }, [m.venue, m.symbol]);
   const d: Bars | null = useMemo(() => (a ? { n: a.n, t: a.t, o: nums(a.o), h: nums(a.h), l: nums(a.l), c: nums(a.c) } : null), [a]);
   if (vote.error && !a) return <Screen on="vote"><Trouble error={vote.error} market={{ ...m, tf: '1h' }} /></Screen>;
   const pills = <Pills list={['H1', 'H4', 'D1'] as const} value={tf} onChange={setTf} label="Bars the vote is taken on" />;
   const al = a && vote.data && vote.data.tf === tf ? vote.data.alert : null;
-  const tell = async () => { if (!al) return; try { await rpc('combine.alert', { market: m, tf, out, on: !al.on }); } catch { /* the button stays as it was */ } vote.reload(); };
-  const tabs = <>{al ? <B2 kind={al.on ? 'plain' : 'main'} icon="bell" onClick={() => void tell()} title={al.on ? 'Turn it off' : `One line in the bell when ${al.level}% of the indicators say the same`}>{al.on ? (al.now ? 'On, and true now' : `On, over ${al.level}%`) : `Tell me at ${al.level}%`}</B2> : null}{pills}</>;
+  const tell = async () => { if (!al) return; setFail(null); try { await rpc('combine.alert', { market: m, tf, out, on: !al.on }); } catch (e) { setFail((e as Error).message || String(e)); } vote.reload(); };
+  const tabs = <>{fail ? <span role="alert" title={fail} style={{ fontSize: 13, color: 'var(--dn)', maxWidth: 420, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{fail}</span> : null}{al ? <B2 kind={al.on ? 'plain' : 'main'} icon="bell" onClick={() => void tell()} title={al.on ? 'Turn it off' : `One line in the bell when ${al.level}% of those that vote say the same`}>{al.on ? (al.now ? 'On, and true now' : `On, over ${al.level}%`) : `Tell me at ${al.level}%`}</B2> : null}{pills}</>;
   if (!a || !d) return <Screen on="vote" right={tabs} />;
 
   const i = hov !== null && hov < a.n ? hov : a.n - 1, u = a.up[i], w = a.down[i], dn = w > u;
@@ -110,7 +110,7 @@ export default function Vote({ query }: { params: Params; query: URLSearchParams
               <span style={{ fontSize: 104, lineHeight: 0.86, fontWeight: 650, letterSpacing: '-.065em' }}>{Math.max(u, w)}</span>
               <span style={{ fontSize: 30, fontWeight: 650, letterSpacing: '-.035em' }}>{dn ? 'say down' : 'say up'}</span>
             </div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 14, fontWeight: 600, marginTop: 16 }}><span>{dn ? `${u} say up` : `${w} say down`}</span><span>{a.voters.length} indicators</span></div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 14, fontWeight: 600, marginTop: 16 }}><span>{dn ? `${u} say up` : `${w} say down`}</span><span>{out.length ? `${a.voters.length - out.length} of ` : ''}{a.voters.length} indicators</span></div>
             <div style={{ height: 8, borderRadius: 4, background: 'color-mix(in srgb, currentColor 20%, transparent)', marginTop: 8, overflow: 'hidden' }}><div style={{ height: '100%', width: a.share[i] + '%', background: 'currentColor', borderRadius: 4 }} /></div>
           </div>
         </div>
@@ -142,10 +142,10 @@ export default function Vote({ query }: { params: Params; query: URLSearchParams
         <Card>
           <div style={{ padding: '14px 18px 4px' }}>
             <div style={{ fontSize: 19, lineHeight: 1.2, fontWeight: 650, letterSpacing: '-.025em' }}>Agreement is not a forecast</div>
-            <div style={{ fontSize: 13.5, lineHeight: 1.4, color: 'var(--mid)', marginTop: 5 }}>How often {tidy(m.symbol)} was higher {later}, by how many said up on H1 bars. {Math.round(a.days)} days.</div>
+            <div style={{ fontSize: 13.5, lineHeight: 1.4, color: 'var(--mid)', marginTop: 5 }}>How often {tidy(m.symbol)} was higher {later}, by how many said up on H1 bars. {`${Math.round(a.days)} days${a.unseen_days > 0 ? ', without the unseen ones' : ''}.${out.length ? ' All indicators counted.' : ''}`}</div>
           </div>
           <div style={{ flex: 1, minHeight: 0, padding: '0 14px 8px' }}><Surface paint={follow} label={`Share of hours with a higher price ${later}, for each tenth of the vote`} /></div>
-          <div style={{ padding: '0 18px 12px', fontSize: 12, color: 'var(--mid)' }}>Percent of indicators saying up</div>
+          <div style={{ padding: '0 18px 12px', fontSize: 12, color: 'var(--mid)' }}>Percent saying up, of those that vote</div>
         </Card>
       </div>
     </Screen>

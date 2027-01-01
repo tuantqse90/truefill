@@ -1,0 +1,24 @@
+# Stands in for one crate of the order book exchange simulator that crates/fill uses (see the pin there).
+#
+# Since its version 0.11 the simulator asks its venue crate for the price arithmetic of concentrated-liquidity pools.
+# That crate also holds everything needed to connect to and sign for its venues, and brings about 80 packages Truefill
+# does not have. So the workspace replaces it with this one, which has only the file the simulator reads:
+# `src/clmm/math.rs`, copied byte for byte.
+#
+# Where it is from: `crates/venues/src/clmm/math.rs` of https://github.com/monad-xyz/monte, commit
+# bede0a44f5a3ad7d3cd94b4fbd58d1d8ccb7d1e1, under the Apache License 2.0 (`LICENSE` beside this file is theirs, also byte for
+# byte; the original carries no copyright line and no NOTICE of its own). Not changed. The three numbers in `src/lib.rs` are
+# from `crates/venues/src/univ4/mod.rs` of the same commit. `scripts/check_pin.py` compares all of it with the original.
+[package]
+name = "monte-venues"
+version = "0.17.0"
+edition = "2024"
+rust-version.workspace = true
+license = "Apache-2.0"
+publish = false
+description = "Tick and price arithmetic of concentrated-liquidity pools, for the order book simulator."
+
+[dependencies]
+monte-core = { git = "https://github.com/monad-xyz/monte", rev = "bede0a44f5a3ad7d3cd94b4fbd58d1d8ccb7d1e1" }
+num-bigint = "0.4"
+num-traits = "0.2"

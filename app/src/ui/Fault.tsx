@@ -14,16 +14,17 @@ type Props = {
   whole?: boolean;
 };
 
-/** `report`: whether the text for us is open, or was thrown away. It is written when the person asks for it. */
-type State = { error: Error | null; round: number; at: number; report: 'no' | 'open' | 'deleted' };
+/** `report`: whether the text for us is open, or was thrown away. It is written when the person asks for it. `text`: that text as the
+ *  person left it, kept while the box is closed; another error starts a new one. */
+type State = { error: Error | null; round: number; at: number; report: 'no' | 'open' | 'deleted'; text: string | null };
 
 export class Fault extends Component<Props, State> {
-  state: State = { error: null, round: 0, at: 0, report: 'no' };
-  static getDerivedStateFromError(error: unknown): Partial<State> { return { error: error instanceof Error ? error : new Error(String(error)), at: Date.now(), report: 'no' }; }
+  state: State = { error: null, round: 0, at: 0, report: 'no', text: null };
+  static getDerivedStateFromError(error: unknown): Partial<State> { return { error: error instanceof Error ? error : new Error(String(error)), at: Date.now(), report: 'no', text: null }; }
   componentDidUpdate(was: Props) { if (was.at !== this.props.at && this.state.error) this.setState((s) => ({ error: null, round: s.round + 1 })); }
   componentDidCatch(error: Error, info: ErrorInfo) { console.error(this.props.whole ? 'Truefill stopped' : 'a screen stopped', error, info.componentStack); }
   render() {
-    const { error, round, at, report } = this.state;
+    const { error, round, at, report, text } = this.state;
     if (!error) return <Fragment key={round}>{this.props.children}</Fragment>;
     const said = String(error?.message || error).slice(0, 240);
     const read = report === 'deleted' ? null : <B2 onClick={() => this.setState({ report: 'open' })}>Read the report</B2>;
@@ -37,7 +38,7 @@ export class Fault extends Component<Props, State> {
         <div style={{ marginTop: 8, fontSize: 11.5, color: 'var(--mid)', wordBreak: 'break-word' }}>It said: {said}</div>
       </Note>
     );
-    const sheet = report === 'open' ? <ErrorReport error={error} whole={!!this.props.whole} at={at} onClose={() => this.setState({ report: 'no' })} onDelete={() => this.setState({ report: 'deleted' })} /> : null;
+    const sheet = report === 'open' ? <ErrorReport error={error} whole={!!this.props.whole} at={at} text={text} onText={(t) => this.setState({ text: t })} onClose={() => this.setState({ report: 'no' })} onDelete={() => this.setState({ report: 'deleted', text: null })} /> : null;
     return <>{this.props.whole ? <div style={{ height: '100%', display: 'flex' }}>{note}</div> : note}{sheet}</>;
   }
 }

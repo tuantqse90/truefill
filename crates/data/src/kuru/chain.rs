@@ -573,7 +573,7 @@ impl<'a> Follower<'a> {
             } else if l.topic == T_TRADES {
                 for f in fills(&l.data).map_err(not_understood)?.1 {
                     book.fill(&f, &mut changed);
-                    prints.push(Event::Trade { t, price: sc.price(f.price), size: sc.size(f.size), side: if f.maker_buy { -1 } else { 1 } });
+                    prints.push(Event::Trade { t, price: sc.price(f.price), size: sc.size(f.size), side: if f.maker_buy { -1 } else { 1 }, hidden: false });
                 }
             }
             out.moment(book, t, prints, &mut changed)?;

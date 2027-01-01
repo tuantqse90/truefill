@@ -21,6 +21,15 @@ fn check_rule(what: &str, r: &Rule, w: &Value, bad: &mut Vec<String>) {
     if r.py() != w["py"].as_str().unwrap() { bad.push(format!("{what}: python {:?}, want {}", r.py(), w["py"])); }
 }
 
+/// The bot has the average the rule was tested with: `busy(1.5)` alone is the one of 20 bars.
+#[test]
+fn a_volume_rule_writes_its_average() {
+    let py = |n| Rule::busy(1.5, n).unwrap().py();
+    assert_eq!((py(None), py(Some(20.0)), py(Some(100.0))), ("busy(1.5)".to_string(), "busy(1.5)".to_string(), "busy(1.5, 100)".to_string()));
+    let (d, _) = sol();
+    assert_ne!(Rule::busy(1.5, Some(5.0)).unwrap().read(&d), Rule::busy(1.5, None).unwrap().read(&d), "the two averages are the same rule here, so the test shows nothing");
+}
+
 #[test]
 fn ready_made_sets() {
     let (d, fund) = sol();

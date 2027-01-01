@@ -60,8 +60,12 @@ fn the_sample_as_a_csv_gives_the_figure_of_the_python_command_on_the_sample() {
     // the same run as text: the figure as the app writes it, and what a CSV leaves out
     let (code, out, _) = truefill(&["test", bot.to_str().unwrap(), "--data", csv.to_str().unwrap()]);
     assert_eq!(code, 0);
-    assert!(out.contains(&format!("MaCross  +$5,181.41  118 trades ({long} long, {short} short)")) && out.contains("A CSV has no funding") && out.contains("at 0.028% a side")
+    assert!(out.contains(&format!("MaCross  +$5,181.41  118 trades ({long} long, {short} short)")) && out.contains("A CSV has no funding") && out.contains("at 0.028% a side\n") && out.contains(" on: the 300 candles before only warm the indicators up.")
         && out.contains("The figure holds the last 100 days, which the app keeps unseen while you tune. Each tested alone from $10,000: "), "{out}");
+    // the JSON has that sentence word for word, and the Python command's JSON has its own under the same name
+    let note = doc["unseen_note"].as_str().unwrap_or("");
+    assert!(note.starts_with("The figure holds the last 100 days, ") && out.lines().any(|l| l == note), "{note}\n{out}");
+    assert_eq!(r["unseen_note"], "The last 100 days are in this figure. The app keeps them unseen while you tune: leave them out with --to 7200.");
     let _ = std::fs::remove_dir_all(d);
 }
 
@@ -143,7 +147,7 @@ fn a_test_without_a_trade_is_exit_code_1_and_orders_that_did_nothing_are_named()
     assert!(code == 1 && err.contains("Tried asked for no order in the ") && !out.contains('$'), "{code} {out} {err}");
     let (code, out, _) = run("quiet.py", "if bar.close < 0: self.buy()", &["--json"]);
     let doc: Value = serde_json::from_str(out.trim()).unwrap();
-    assert!(code == 1 && doc["error"]["code"] == 1 && doc["test"]["all"]["n"] == 0, "{code} {}", doc["error"]);
+    assert!(code == 1 && doc["error"]["code"] == 1 && doc["test"]["all"]["n"] == 0 && doc.get("unseen_note").is_none(), "{code} {}", doc["error"]);
     // $1,000 of $10,000 on every bar: the first order is a trade, the others do nothing though the balance could pay them
     let (code, out, err) = run("grid.py", "self.buy(1000)", &[]);
     assert!(code == 0 && out.contains(" 1 trade (1 long, 0 short)") && out.contains("orders did nothing: the bot already held that side."), "{code} {out} {err}");
@@ -214,10 +218,22 @@ fn what_the_bot_prints_and_where_it_stopped_is_said() {
     let (code, out, err) = run("tiny.py", &trades.replace("SIZE", "0.5"), &csv, &[]);
     assert!(code == 0 && out.contains(" of $1 or less: a plain number is dollars"), "{code} {out} {err}");
     let (code, out, err) = run("big.py", &trades.replace("SIZE", "'300%'"), &csv, &[]);
-    assert!(code == 0 && out.contains(" larger than the balance, up to 3x: filled as asked."), "{code} {out} {err}");
+    assert!(code == 0 && out.contains(" larger than the balance, up to 3x: filled as asked. A venue would want leverage for that: ask for 100% or less and give --leverage 3."), "{code} {out} {err}");
+    // with a leverage the count is against that much, and the size asked for is of the balance
+    let (code, out, err) = run("bigger.py", &trades.replace("SIZE", "'150%'"), &csv, &["--leverage", "2"]);
+    assert!(code == 0 && out.contains("up to 1.5x") && out.contains("give --leverage 3.") && out.contains("% a side   leverage 2x"), "{code} {out} {err}");
+
+    // 330 candles: 30 to trade, too few to keep days unseen, so neither the lines nor the JSON speak of them
+    let one = std::fs::read_to_string(&csv).unwrap();
+    let short = d.join("SHORT.csv");
+    std::fs::write(&short, one.lines().take(331).map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+    let (code, out, err) = run("short.py", "self.buy(1000)", &short, &[]);
+    assert!(code == 0 && out.contains(" 1 trade (1 long, 0 short)") && !out.contains("unseen"), "{code} {out} {err}");
+    let (code, out, err) = run("short.py", "self.buy(1000)", &short, &["--json"]);
+    let doc: Value = serde_json::from_str(out.trim()).unwrap();
+    assert!(code == 0 && doc["test"]["all"]["n"] == 1 && doc.get("unseen_note").is_none(), "{code} {} {err}", doc["unseen_note"]);
 
     // two markets in one file: every time twice, with other prices
-    let one = std::fs::read_to_string(&csv).unwrap();
     let two = d.join("TWO.csv");
     let other = one.lines().skip(1).map(|l| { let c: Vec<&str> = l.split(',').collect(); let x = |i: usize| c[i].parse::<f64>().unwrap() * 3.0; format!("{},{:?},{:?},{:?},{:?},{}\n", c[0], x(1), x(2), x(3), x(4), c[5]) }).collect::<String>();
     std::fs::write(&two, format!("{one}{other}")).unwrap();

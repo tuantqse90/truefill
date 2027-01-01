@@ -102,6 +102,7 @@ step "golden files (node golden/export.mjs)" node golden/export.mjs
 step "Python library built (.venv)" python_env
 step "data files are on scripts/data_files.txt" "$PY" -I scripts/data_files.py
 step "public text: no path, key or Vietnamese" "$PY" -I scripts/text_scan.py
+step "the simulator's commit, the same everywhere" "$PY" -I scripts/check_pin.py
 # The network steps wait for answers most of their time, so they run beside the steps below, in a process group of their
 # own that ends with this script. One after the other: they share the venues they ask.
 NET=""

@@ -1,6 +1,8 @@
 // How figures are written, everywhere: the same rules as the design kit.
 const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 export const p2 = (x: number) => String(x).padStart(2, '0');
+/** Names in a sentence: "A", "A and B", "A, B and C". */
+export const and = (l: string[]) => (l.length < 2 ? l.join('') : `${l.slice(0, -1).join(', ')} and ${l[l.length - 1]}`);
 const group = (s: string) => s.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 
 /** 1234.5 -> "1,234.50" */
@@ -47,6 +49,16 @@ export function ago(t: number, now = Date.now()) { const d = now - t; return d <
 export const tone = (x: number) => (x >= 0 ? 'var(--up)' : 'var(--dn)');
 /** The colour of a change written by `pct`: what reads 0.00% went neither way. */
 export const toneMove = (x: number, d = 2) => (+(x * 100).toFixed(d) === 0 ? 'var(--mid)' : tone(x));
+/** Does the figure of a saved test hold days kept unseen? `unseen` is empty too when the bot stopped on them; lines from before 0.1.8 have only that. */
+export const holdsUnseen = (t: { unseen?: number | null; unseen_days?: number }) => (t.unseen_days === undefined ? typeof t.unseen === 'number' : t.unseen_days > 0);
+/** A recording that is on while nothing is written: since when, and why in the host's own sentence. */
+export type Stuck = { since: number; why: string };
+/** What stands beside an order book recording: whether the dot of one at work is lit, since when nothing is written, and the tooltip. */
+export function recording(r: { on?: boolean; state?: string | null; stuck?: Stuck | null }): { dot: boolean; not: string | null; title?: string } {
+  if (r.on && r.stuck) return { dot: false, not: `since ${dtime(r.stuck.since)} UTC`, title: `${r.stuck.why} Truefill tries again every minute.` };
+  if (r.on && (r.state === 'offline' || r.state === 'connecting')) return { dot: false, not: null, title: 'The line to the venue is down. Nothing is written until it is back.' };
+  return { dot: !!r.on && r.state !== null, not: null };
+}
 export const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
 /** Bytes as "1.2 MB". */
 /** A size in the unit it reads best in: the unit is picked after rounding, so 999,990,000 bytes is "1.0 GB", not "1000.0 MB". */

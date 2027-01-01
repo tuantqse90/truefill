@@ -5,7 +5,7 @@ import { GRID, R } from '../../app';
 import { BotBar, botPath, Market, useBot } from '../../bot';
 import { ticks } from '../../chart/draw';
 import { pt, Surface, SurfaceHandle } from '../../chart/Surface';
-import { axisUsd, clamp, dtime, money } from '../../fmt';
+import { axisUsd, clamp, dfull, dtime, holdsUnseen, money } from '../../fmt';
 import { go, Screen } from '../../router';
 import { rpc, RpcError } from '../../rpc';
 import { alpha, FONT, P } from '../../theme';
@@ -13,8 +13,9 @@ import { B2, Card, Grow, Icon, Named, Table } from '../../ui';
 import { daysText, marketName, numText, paramName, Problem, Say, Test, writeNumbers } from './common';
 
 type Row = { key: 'search' | 'unseen' | 'dd' | 'sharpe' | 'pf' | 'n' | 'win' | 'fees'; a: number | null; b: number | null; better: 'a' | 'b' | null };
-type Answer = { a: Test; b: Test; rows: Row[]; changed: { name: string; a: number | null; b: number | null; percent: boolean }[]; same: { bot: boolean; market: boolean; range: boolean; split: boolean } };
-type Saved = { id: string; file: string; name: string; market: Market; params: Record<string, number>; percent?: string[]; net: number; n: number; dd: number; unseen: number | null; days: number; t: number };
+/** `on`: which days the figures are of: those before the unseen ones, or the whole range when one of the tests kept none. */
+type Answer = { a: Test; b: Test; on: 'search' | 'all'; rows: Row[]; changed: { name: string; a: number | null; b: number | null; percent: boolean }[]; same: { bot: boolean; market: boolean; range: boolean; split: boolean; /** the days the figures are of, then the account: when one of these differs no figure is called better */ days: boolean; cap: boolean; lev: boolean; fee: boolean; funding: boolean } };
+type Saved = { id: string; file: string; name: string; market: Market; params: Record<string, number>; percent?: string[]; net: number; n: number; dd: number; unseen: number | null; unseen_days?: number; days: number; t: number };
 
 const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -57,35 +58,52 @@ function Lines({ d, onHover }: { d: Answer; onHover: (t: string) => void }) {
   );
 }
 
+/** A bot by the name of its file, as in the bar over it. */
+const stem = (file: string) => file.replace(/\.py$/, '');
+
 /** Two tests, side by side. */
 function Sides({ d }: { d: Answer }) {
   const A = d.a, B = d.b, bot = useBot(A.bot.file), hov = useRef<HTMLSpanElement>(null), [busy, setBusy] = useState(''), [note, setNote] = useState<string | null>(null);
-  // what tells the two apart: the bot, the numbers of one bot that differ, else the market, or when each ran
-  const names = (T: Test, side: 'a' | 'b') => (A.bot.name !== B.bot.name ? T.bot.name : d.changed.length ? d.changed.map((c) => (c[side] === null ? 'none' : numText(c[side]!, c))).join(' / ') : !d.same.bot ? T.bot.name : !d.same.market ? marketName(T.market) : dtime(T.t));
+  // what tells the two apart: the bot's file (two copies have one class), the numbers of one bot that differ, else the market, or when each ran
+  const names = (T: Test, side: 'a' | 'b') => (!d.same.bot ? stem(T.bot.file) : d.changed.length ? d.changed.map((c) => (c[side] === null ? 'none' : numText(c[side]!, c))).join(' / ') : !d.same.market ? marketName(T.market) : dtime(T.t));
   const nameA = names(A, 'a'), nameB = names(B, 'b');
   const keep = async (T: Test, side: string) => {
     setBusy(side); setNote(null);
     try { await writeNumbers(T.bot.file, T.params); go(botPath(T.bot.file, 'report')); } catch (e) { setNote((e as RpcError).message); setBusy(''); }
   };
-  const fmt = (k: Row['key'], v: number | null) => (v === null ? 'None' : k === 'search' || k === 'unseen' ? money(v, 0) : k === 'dd' ? (v * 100).toFixed(1) + '%' : k === 'sharpe' ? v.toFixed(2) : k === 'pf' ? (v > 999 ? 'n/a' : v.toFixed(2)) : k === 'n' ? v.toLocaleString('en-US') : k === 'win' ? (v * 100).toFixed(0) + '%' : money(-v, 0));
-  const days = (k: 'search' | 'unseen') => (Math.round(A.span[k]) === Math.round(B.span[k]) ? ', ' + daysText(A.span[k]) : '');
+  // why there is no figure: the bot stopped when the unseen days ran alone, or an older Truefill saved another Sharpe ratio
+  const why = (k: Row['key'], v: number | null, T: Test) => (v !== null ? undefined : k === 'unseen' ? T.checks.find((c) => c.key === 'unseen')?.stopped : k === 'sharpe' && !T.rev ? 'This test was saved before 0.1.4, which counts this figure another way.' : undefined);
+  const fmt = (k: Row['key'], v: number | null, T: Test) => (v === null ? (!why(k, v, T) ? 'None' : k === 'unseen' ? 'Stopped' : 'n/a') : k === 'search' || k === 'unseen' ? money(v, 0) : k === 'dd' ? (v * 100).toFixed(1) + '%' : k === 'sharpe' ? v.toFixed(2) : k === 'pf' ? (v > 999 ? 'n/a' : v.toFixed(2)) : k === 'n' ? v.toLocaleString('en-US') : k === 'win' ? (v * 100).toFixed(0) + '%' : money(-v, 0));
+  const days = (k: 'search' | 'unseen') => (daysText(A.span[k]) === daysText(B.span[k]) ? ', ' + daysText(A.span[k]) : '');
   const label: Record<Row['key'], string> = { search: 'Searched' + days('search'), unseen: 'Unseen' + days('unseen'), dd: 'Worst drop', sharpe: 'Sharpe', pf: 'Profit factor', n: 'Trades', win: 'Won', fees: 'Fees' };
+  // both large figures are of the same days; those of the unseen days stand in their own row only
+  const whole = d.on === 'all', span = (T: Test) => (!whole ? `Searched, ${daysText(T.span.search)}` : T.split < T.i1 ? `${daysText(T.span.all)}, unseen days in it` : daysText(T.span.all));
   const tile = (T: Test, name: string, bg: string, fg: string) => {
-    const text = money(T.all.net, 0);
+    const text = money(whole ? T.all.net : T.search!.net, 0);
     return (
       <div style={{ ...R, borderRadius: 14, background: bg, color: fg, padding: '18px 22px 20px', minWidth: 0, overflow: 'hidden' }}>
-        <div style={{ display: 'flex', alignItems: 'center', fontSize: 18, fontWeight: 650, gap: 12 }}><span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{name}</span><Grow /><span style={{ fontSize: 14, fontWeight: 550, whiteSpace: 'nowrap' }}>{daysText(T.span.all)}</span></div>
+        <div style={{ display: 'flex', alignItems: 'center', fontSize: 18, fontWeight: 650, gap: 12 }}><span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{name}</span><Grow /><span style={{ fontSize: 14, fontWeight: 550, whiteSpace: 'nowrap' }}>{span(T)}</span></div>
         <div style={{ fontSize: Math.min(104, Math.round(700 / text.length)), lineHeight: 1, fontWeight: 650, letterSpacing: '-.055em', marginTop: 10, whiteSpace: 'nowrap' }}>{text}</div>
       </div>
     );
   };
-  const cell = (text: string, won: boolean, c: string) => <span style={{ textAlign: 'right', fontSize: 18, fontWeight: won ? 700 : 500, color: won ? c : 'var(--mid)', whiteSpace: 'nowrap' }}>{text}</span>;
+  const cell = (text: string, won: boolean, c: string, title?: string) => <span title={title} style={{ textAlign: 'right', fontSize: 18, fontWeight: won ? 700 : 500, color: won ? c : 'var(--mid)', whiteSpace: 'nowrap' }}>{text}</span>;
   const cols = { display: 'grid', gridTemplateColumns: 'minmax(0,1fr) 96px 96px', columnGap: 10, alignItems: 'center', padding: '0 20px' } as const;
+  // the account each ran on, only what differs
+  const account = ([
+    ['cap', 'Deposit', (T) => '$' + T.cap.toLocaleString('en-US', { maximumFractionDigits: 2 })], ['lev', 'Leverage', (T) => +(T.lev ?? 1).toFixed(2) + 'x'],
+    ['fee', 'Taker fee', (T) => +(T.fee * 100).toFixed(5) + '%'], ['funding', 'Funding charged', (T) => (T.funding === false ? 'No' : 'Yes')],
+  ] as ['cap' | 'lev' | 'fee' | 'funding', string, (T: Test) => string][]).filter(([k]) => !d.same[k]);
+  // the days the figures are of, when they are not the same ones: how many, and from when to when in the tooltip
+  const part = whole ? 'all' : 'search', range = (T: Test) => `${dfull(T.t0)} to ${dfull(whole ? T.t1 : T.t_split ?? T.t1)}`;
+  // the buttons write a test's numbers into the bot. Two tests of one bot with the same numbers differ in the market, the days or the code: neither can be kept
+  const differ = !d.same.bot || d.changed.length > 0;
   const right = (
     <>
       <B2 kind="ghost" to={`compare?a=${A.id}`}>Other tests</B2>
-      <B2 disabled={!!busy} onClick={() => void keep(B, 'b')}>Keep {nameB}</B2>
-      <B2 kind="main" icon="check" disabled={!!busy} onClick={() => void keep(A, 'a')}>Keep {nameA}</B2>
+      {differ ? <B2 disabled={!!busy} onClick={() => void keep(B, 'b')}>Keep {nameB}</B2> : null}
+      {differ ? <B2 kind="main" icon="check" disabled={!!busy} onClick={() => void keep(A, 'a')}>Keep {nameA}</B2>
+        : Object.keys(A.params).length ? <B2 kind="main" icon="check" disabled={!!busy} onClick={() => void keep(A, 'a')} title="Both tests ran with them. The market and the code of the bot stay as they are.">Use these numbers</B2> : null}
     </>
   );
   return (
@@ -112,9 +130,20 @@ function Sides({ d }: { d: Answer }) {
             </div>
           ))}
           {!d.same.market ? <div style={{ ...cols, flex: 1, borderTop: '1px solid var(--grid)', fontSize: 14 }}><span>Market</span><span style={{ gridColumn: 'span 2', textAlign: 'right', color: 'var(--mid)', fontSize: 12.5 }}><Named s={A.market.symbol}>{marketName(A.market)}</Named> and <Named s={B.market.symbol}>{marketName(B.market)}</Named></span></div> : null}
-          {d.rows.map((r) => (
+          {!d.same.days ? (
+            <div title={`The two ran over different days, so neither is called better. ${range(A)}, and ${range(B)}.`} style={{ ...cols, flex: 1, borderTop: '1px solid var(--grid)', fontSize: 14 }}>
+              <span>{whole ? 'Range' : 'Searched range'}</span>{cell(daysText(A.span[part]), true, 'var(--ink)')}{cell(daysText(B.span[part]), true, 'var(--ink)')}
+            </div>
+          ) : null}
+          {account.map(([k, name, of]) => (
+            <div key={k} title="The two ran on different accounts, so neither is called better." style={{ ...cols, flex: 1, borderTop: '1px solid var(--grid)', fontSize: 14 }}>
+              <span>{name}</span>{cell(of(A), true, 'var(--ink)')}{cell(of(B), true, 'var(--ink)')}
+            </div>
+          ))}
+          {/* the unseen days last: every row over them is of the days the large figures are of */}
+          {[...d.rows.filter((r) => r.key !== 'unseen'), ...d.rows.filter((r) => r.key === 'unseen')].map((r) => (
             <div key={r.key} style={{ ...cols, flex: 1, borderTop: '1px solid var(--grid)', fontSize: 14 }}>
-              <span>{label[r.key]}</span>{cell(fmt(r.key, r.a), r.better === 'a', 'var(--up)')}{cell(fmt(r.key, r.b), r.better === 'b', 'var(--ink)')}
+              <span>{label[r.key]}</span>{cell(fmt(r.key, r.a, A), r.better === 'a', 'var(--up)', why(r.key, r.a, A))}{cell(fmt(r.key, r.b, B), r.better === 'b', 'var(--ink)', why(r.key, r.b, B))}
             </div>
           ))}
           {note ? <div role="alert" style={{ padding: '10px 20px', fontSize: 12.5, color: 'var(--dn)', borderTop: '1px solid var(--grid)' }}>{note.charAt(0).toUpperCase() + note.slice(1)}</div> : null}
@@ -134,7 +163,7 @@ function Pick({ first }: { first: string | null }) {
   if (list.length < 2) {
     return (
       <Say icon="copy" title={list.length ? 'Only one test is saved' : 'No test is saved yet'} actions={mine ? <B2 kind="ink" to={botPath(mine.file, 'report')}>Back to the report</B2> : <B2 kind="ink" icon="bot" to="bots">All bots</B2>}>
-        {list.length ? 'Try other numbers on the Report, then compare again.' : 'Open a bot and test it. Every test you compare or export is kept.'}
+        {list.length ? 'Try other numbers on the Report, then compare again.' : 'Open a bot and test it. The newest 500 tests are kept.'}
       </Say>
     );
   }
@@ -147,22 +176,21 @@ function Pick({ first }: { first: string | null }) {
       <Card style={{ flex: 1 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '16px 18px 14px', flex: 'none', borderBottom: '1px solid var(--ln)' }}>
           <span style={{ fontSize: 30, fontWeight: 650, letterSpacing: '-.03em', lineHeight: 1.1 }}>Pick two tests</span><Grow />
-          <span style={{ fontSize: 13, color: 'var(--mid)' }}>{picked.length} of 2 picked</span>
+          <span style={{ fontSize: 13, color: 'var(--mid)' }}>{list.some(holdsUnseen) ? 'Net profit is over all days, the unseen days too. ' : ''}{picked.length} of 2 picked</span>
           <B2 kind="main" icon="copy" disabled={picked.length !== 2} onClick={() => go(`compare?a=${picked[0]}&b=${picked[1]}`)}>Compare these two</B2>
         </div>
         <div className="scroll" style={{ flex: 1 }}>
-          <Table widths={[19, 16, 19, 12, 11, 10, 13]} head={['Bot', left('Market'), left('Numbers'), 'Net profit', 'Unseen', 'Worst drop', 'Tested']}
+          <Table widths={[21, 18, 22, 14, 11, 14]} head={['Bot', left('Market'), left('Numbers'), 'Net profit', 'Worst drop', 'Tested']}
             onRow={(i) => toggle(list[i].id)} rowStyle={(i) => (picked.includes(list[i].id) ? { background: 'var(--sel)' } : undefined)}
             rows={list.map((t) => {
               const on = picked.includes(t.id);
               return [
                 <span key="c" style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                  <span role="checkbox" aria-checked={on} aria-label={`Pick ${t.name}, ${nums(t)}`} style={{ width: 15, height: 15, flex: 'none', borderRadius: 4, display: 'grid', placeItems: 'center', boxSizing: 'border-box', background: on ? 'var(--ink)' : 'var(--well)', border: `1px solid ${on ? 'var(--ink)' : 'var(--ln)'}`, color: 'var(--app)' }}>{on ? <Icon n="check" s={11} w={2.6} /> : null}</span>
-                  {t.name || t.file}
+                  <span role="checkbox" aria-checked={on} aria-label={`Pick ${stem(t.file)}, ${nums(t)}`} style={{ width: 15, height: 15, flex: 'none', borderRadius: 4, display: 'grid', placeItems: 'center', boxSizing: 'border-box', background: on ? 'var(--ink)' : 'var(--well)', border: `1px solid ${on ? 'var(--ink)' : 'var(--ln)'}`, color: 'var(--app)' }}>{on ? <Icon n="check" s={11} w={2.6} /> : null}</span>
+                  {stem(t.file)}
                 </span>,
                 left(<Named s={t.market.symbol} z={16}>{marketName(t.market)}</Named>), left(nums(t)),
                 <span key="n" style={{ color: t.net >= 0 ? 'var(--up)' : 'var(--dn)', fontWeight: 600 }}>{money(t.net, 0)}</span>,
-                t.unseen === null ? '' : <span key="u" style={{ color: t.unseen >= 0 ? 'var(--up)' : 'var(--dn)' }}>{money(t.unseen, 0)}</span>,
                 (t.dd * 100).toFixed(1) + '%', dtime(t.t),
               ];
             })} />

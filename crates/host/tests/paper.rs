@@ -29,6 +29,8 @@ struct Fake {
     candle_calls: AtomicUsize,
     /// How long after it charged the venue shows a funding record (0 = at once).
     funding_late: AtomicI64,
+    /// How long after the charge the second half of a payment is listed: a stock's dividend beside the regular one (0 = with it).
+    second_late: AtomicI64,
 }
 
 impl Venue for Fake {
@@ -52,7 +54,8 @@ impl Venue for Fake {
         let now = self.now.load(Ordering::Relaxed);
         // a payment is filed one minute before the venue charges it: it is not there before the charge
         let late = self.funding_late.load(Ordering::Relaxed);
-        Ok(self.funding.iter().copied().filter(|e| e.0 >= from && e.0 <= to && e.0 + 60_000 + late <= now).collect())
+        Ok(self.funding.iter().copied().filter(|e| e.0 >= from && e.0 <= to && e.0 + 60_000 + late <= now)
+            .map(|e| if e.0 + 60_000 + self.second_late.load(Ordering::Relaxed) <= now { e } else { (e.0, e.1 / 2.0) }).collect())
     }
     fn reach(&self, _tf: &str) -> Option<i64> { None }
 }
@@ -95,7 +98,7 @@ impl World {
         for (k, p) in &series { h.store.merge_series("lighter", "SOL", k, p).unwrap(); }
         assert_eq!(h.store.bars("lighter", "SOL", "1h").unwrap().len(), START);
         let now = Arc::new(AtomicI64::new(all[START - 1].t + STEP + 5_000));
-        let fake = Fake { bars: all.clone(), funding: funding.clone(), now: now.clone(), down: AtomicBool::new(false), banned_until: AtomicI64::new(0), candle_calls: AtomicUsize::new(0), funding_late: AtomicI64::new(0) };
+        let fake = Fake { bars: all.clone(), funding: funding.clone(), now: now.clone(), down: AtomicBool::new(false), banned_until: AtomicI64::new(0), candle_calls: AtomicUsize::new(0), funding_late: AtomicI64::new(0), second_late: AtomicI64::new(0) };
         let w = World { root, h, fake, now, all, funding };
         w.by_hand();
         w
@@ -563,7 +566,7 @@ fn a_market_deleted_from_the_mac_stops_its_bots_not_the_venue() {
     w.feed_to(9_060);
     let row = w.row(&id);
     assert_eq!(row["state"], "failed", "{row}");
-    assert!(row["why"].as_str().unwrap().contains("not on this Mac any more"));
+    assert!(row["why"].as_str().unwrap().contains(&format!("not on {} any more", truefill_host::ctx::HERE)));
     let list = call(&w.h, "paper.list", json!({}));
     assert_eq!(list["offline"].as_array().unwrap().len(), 0, "the venue answered: it is not shown as quiet");
     // what it had made stays; it can not start again without its market
@@ -660,5 +663,59 @@ fn a_changed_helper_file_changes_no_paper_bot() {
     call(&w.h, "paper.stop", json!({ "id": id }));
     call(&w.h, "paper.delete", json!({ "id": id }));
     assert!(!w.root.join(format!("paper/{id}.py")).exists() && !w.root.join(format!("paper/{id}")).exists());
+    w.done();
+}
+
+/// Two payments of one minute (a stock and its dividend on Binance), the second listed 20 s after the first: the bot takes the bar in with
+/// the first, the next question starts at that payment and not after it, and the bot's figures are the test's.
+#[test]
+fn a_second_payment_listed_later_is_taken_in_with_the_next_bar() {
+    let w = World::new("second");
+    let often = json!({ "fast": 5, "slow": 40 });
+    let (id, t0) = start(&w, json!({ "params": often }));
+    w.fake.second_late.store(20_000, Ordering::Relaxed);
+    let end = START + 140;
+    for k in START + 2..end {
+        w.feed_to(k);
+        let (at, all) = (w.all[k - 1].t + STEP - 60_000, w.h.store.funding("lighter", "SOL").unwrap());
+        let n = all.binary_search_by_key(&at, |e| e.0).expect("the payment at this close is there");
+        let real = |i: usize| w.funding[w.funding.binary_search_by_key(&all[i].0, |e| e.0).unwrap()].1;
+        assert_eq!((all[n].1, all[n - 1].1), (real(n) / 2.0, real(n - 1)), "bar {k}: half of the newest, the whole of the one before");
+    }
+    // with the next bar, and nothing late any more, every payment is whole
+    w.fake.second_late.store(0, Ordering::Relaxed);
+    w.feed_to(end);
+    let b = w.bot(&id);
+    let to = b.segs[0].ts.last().copied().unwrap();
+    assert_eq!(to, w.all[end - 1].t);
+    let test = call(&w.h, "test.run", json!({ "file": "ma_cross.py", "from": t0, "to": to, "cap": 10_000.0, "params": often }));
+    assert!(test["all"]["fund"].as_f64().unwrap().abs() > 0.0);
+    same_as_test(&b.segs[0], &test, "paper with a second payment that came late against the test");
+    w.done();
+}
+
+/// The note on the disk that all funding of the market was asked for. Paper takes in candles too: the note stays while their funding was
+/// asked for as well, and goes when the funding on the disk ends days before them, so that the next download asks for what is missing.
+#[test]
+fn the_note_that_all_funding_is_there_stays_only_while_it_is_true() {
+    let w = World::new("note");
+    let first = w.all[0].t;
+    let note = |w: &World| w.h.store.funding_from("lighter", "SOL").unwrap();
+    w.h.store.note_funding_from("lighter", "SOL", Some(first)).unwrap();
+    start(&w, json!({}));
+    w.feed_to(START + 3);
+    assert_eq!(w.h.store.bars("lighter", "SOL", "1h").unwrap().len(), START + 3);
+    assert_eq!(note(&w), Some(first), "the candles came with their funding");
+    w.done();
+
+    let w = World::new("note-gone");
+    w.h.store.remove("lighter", "SOL", None).unwrap();
+    w.h.store.merge("lighter", "SOL", "1h", &w.all[..START]).unwrap();
+    w.h.store.merge_funding("lighter", "SOL", &w.funding.iter().copied().filter(|e| e.0 < w.all[START - 100].t).collect::<Vec<_>>()).unwrap();
+    w.h.store.note_funding_from("lighter", "SOL", Some(first)).unwrap();
+    start(&w, json!({}));
+    w.feed_to(START + 3);
+    assert_eq!(w.h.store.bars("lighter", "SOL", "1h").unwrap().len(), START + 3);
+    assert_eq!(note(&w), None, "100 hours without funding on the disk, and Paper asks two days back");
     w.done();
 }

@@ -144,7 +144,7 @@ impl std::fmt::Display for FillError {
             FillError::NoBook => "The order book is empty on one side at that moment.",
             FillError::Crossed => "The recorded order book is crossed at that moment.",
             FillError::BadOrder => "The order needs a side and a size above zero.",
-            FillError::Thin => "The recorded order book is too thin for the order.",
+            FillError::Thin => "The order needs more of the order book than was recorded.",
             FillError::Limit => "The order book could not fill the order inside its price limit.",
             FillError::Turn => "The book was too thin to close the position, so the turn was not made.",
             FillError::Held => "The position before it was not closed yet, so this one was not opened.",

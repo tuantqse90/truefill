@@ -180,7 +180,9 @@ fn the_starters_stand_side_by_side_on_the_same_bars() {
         for k in (0..6).rev() { h.store.merge("lighter", "PAGES", "1h", &all[k * 1_000..6_000]).unwrap(); std::thread::sleep(Duration::from_millis(60)); }
         t.join().unwrap()
     });
-    assert_eq!(wall["bars"].as_u64(), Some(all.len() as u64 - 6_000 - 300));
+    // the last 100 days are kept unseen, or half of what there is
+    let seen = |bars: usize| { let n = bars - 300; Some((n - 2_400.min(n / 2)) as u64) };
+    assert_eq!(wall["bars"].as_u64(), seen(all.len() - 6_000));
     // the same wall on a market that held still
     h.store.merge("lighter", "STILL", "1h", &all[6_000..]).unwrap();
     let still = call(&h, "bots.starters", json!({ "market": { "venue": "lighter", "symbol": "STILL", "tf": "1h" } }));
@@ -189,8 +191,71 @@ fn the_starters_stand_side_by_side_on_the_same_bars() {
     }
     // asked again, the whole market is there and every starter is tested on it
     let whole = call(&h, "bots.starters", json!({ "market": key }));
-    assert_eq!(whole["bars"].as_u64(), Some(all.len() as u64 - 300));
+    assert_eq!(whole["bars"].as_u64(), seen(all.len()));
     assert!(left(&root).is_empty(), "{:?}", left(&root));
     h.workers.stop();
     let _ = std::fs::remove_dir_all(root);
+}
+
+/// Code was closed with a change nobody kept. The change is in the file, and the code before it is still the saved version, to
+/// go back to: when the screen opens again, and after the app was closed.
+#[test]
+fn the_version_before_a_change_nobody_kept_is_still_there() {
+    let (h, root) = host("kept");
+    let (one, two, three) = (numbers(16, 140), numbers(20, 140), numbers(25, 140));
+    let file = root.join("bots").join("mine.py");
+    std::fs::write(&file, &one).unwrap();
+    let open = |h: &Arc<Host>| call(h, "bots.keep", json!({ "file": "mine.py", "open": true }))["changed"].clone();
+    let write = |h: &Arc<Host>, code: &str| call(h, "bots.write", json!({ "file": "mine.py", "code": code }));
+    let undo = |h: &Arc<Host>| call(h, "bots.undo", json!({ "file": "mine.py" }));
+    let line = json!({ "added": 1, "removed": 1 });
+    assert!(open(&h).is_null(), "the first opening makes the file the saved version");
+    write(&h, &two);
+    assert_eq!(open(&h), line, "opened again: the saved version is the one before the change");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), two, "opening changes nothing in the file");
+
+    h.workers.stop();
+    drop(h);
+    let h = Host::open(Config { root: root.clone(), python: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(if cfg!(windows) { "../../.venv/Scripts/python.exe" } else { "../../.venv/bin/python" }), pythonpath: None }).unwrap();
+    assert_eq!(open(&h), line, "the app was closed in between");
+    write(&h, &three);
+    assert_eq!(open(&h), line, "a second change does not move it");
+    let back = undo(&h);
+    assert_eq!((back["code"].as_str().unwrap(), back["changed"].is_null()), (one.as_str(), true));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), one);
+    assert!(open(&h).is_null() && !root.join("kept").join("mine.py").exists(), "nothing is left over once both are the same");
+
+    // Keep makes the file the saved version, and the older one is gone because the person said so
+    write(&h, &two);
+    call(&h, "bots.keep", json!({ "file": "mine.py" }));
+    assert!(open(&h).is_null());
+    write(&h, &three);
+    assert_eq!(undo(&h)["code"].as_str().unwrap(), two);
+
+    // it goes with the file: under another name, and away when the bot is deleted
+    write(&h, &three);
+    call(&h, "bots.rename", json!({ "file": "mine.py", "to": "yours.py" }));
+    assert!(!root.join("kept").join("mine.py").exists());
+    assert_eq!(call(&h, "bots.undo", json!({ "file": "yours.py" }))["code"].as_str().unwrap(), two);
+    // only the spelling changes: a rename, also where a disk takes both names for one file, and nothing kept is lost by it
+    call(&h, "bots.write", json!({ "file": "yours.py", "code": three }));
+    std::fs::create_dir_all(root.join("optimise")).unwrap();
+    std::fs::write(root.join("optimise").join("yours.json"), r#"{"file":"yours.py"}"#).unwrap();
+    call(&h, "bots.rename", json!({ "file": "yours.py", "to": "Yours" }));
+    let names: Vec<Value> = call(&h, "bots.list", json!({})).as_array().unwrap().iter().map(|b| b["file"].clone()).collect();
+    assert!(names.contains(&json!("Yours.py")) && !names.contains(&json!("yours.py")), "{names:?}");
+    assert_eq!(std::fs::read_to_string(root.join("optimise").join("Yours.json")).unwrap(), r#"{"file":"Yours.py"}"#);
+    assert_eq!(call(&h, "bots.undo", json!({ "file": "Yours.py" }))["code"].as_str().unwrap(), two);
+    call(&h, "bots.rename", json!({ "file": "Yours.py", "to": "yours" }));
+    std::fs::write(root.join("bots").join("other.py"), &one).unwrap();
+    let taken = dispatch(&h, "bots.rename", json!({ "file": "other.py", "to": "yours" }));
+    assert_eq!(taken["error"]["message"], "there is already a bot called yours.py");
+
+    call(&h, "bots.write", json!({ "file": "yours.py", "code": three }));
+    call(&h, "bots.delete", json!({ "file": "yours.py" }));
+    assert!(!root.join("kept").join("yours.py").exists());
+    std::fs::write(root.join("bots").join("yours.py"), &one).unwrap();
+    assert!(call(&h, "bots.keep", json!({ "file": "yours.py", "open": true }))["changed"].is_null(), "a new file of an old name has no saved version yet");
+    h.workers.stop();
+    let _ = std::fs::remove_dir_all(&root);
 }

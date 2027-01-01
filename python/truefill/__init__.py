@@ -55,9 +55,10 @@ class Param:
     """A number the app can show as a slider and Optimise can search.
 
     ``Param(15, 5, 60)``: the value, then the range it may take. ``Param("2%")``: a share, read as 0.02;
-    ``Param("2%", "1%", "5%")``: a share with a range. A value written whole is searched in whole numbers.
+    ``Param("2%", "1%", "5%")``: a share with a range. A value written whole is searched in whole steps.
     ``min`` and ``max`` are other names for the range, ``step`` is the step of the slider and of the search.
-    Without a range Optimise offers half to twice the value. Inside the bot ``self.fast`` is the plain number.
+    Without a range Optimise offers half to twice the value, and half of 15 is 7.5: give a whole number its range.
+    Inside the bot ``self.fast`` is the plain number.
     """
 
     def __init__(self, value, lo=None, hi=None, *, min=None, max=None, step=None):
@@ -162,7 +163,7 @@ class Bot(_WithParams):
 
     @property
     def entry(self) -> float:
-        """The price the open position was entered at."""
+        """The price the open position was entered at. When flat it is still that of the last one."""
         return _s().entry
 
     @property
@@ -199,7 +200,7 @@ class Bot(_WithParams):
         _s().order(side, kind, amount, None if stop is None else float(_share(stop)), None if take is None else float(_share(take)))
 
     def buy(self, size=None, stop=None, take=None):
-        """Go long at the next open. ``size`` is USD, ``"50%"`` of the balance (or a ``Param("50%")``), or ``self.cash`` for all of it (the default).
+        """Go long at the next open. ``size`` is USD, ``"50%"`` of the balance (or a ``Param("50%")``), or ``self.cash`` for all of it (the default), times the leverage of the test.
 
         ``stop`` and ``take`` are distances from the entry: ``"2%"`` or 0.02. A short is closed first.
         """
@@ -210,7 +211,7 @@ class Bot(_WithParams):
         self._order(-1, size, stop, take)
 
     def close(self, why=None):
-        """Close the position at the next open, if there is one; its stop and take end with it. ``why`` is the reason the report shows."""
+        """Close the position at the next open, if there is one; its stop and take end with it. ``why`` is the reason the report shows; "Stop" and "Take" are the engine's own words, so yours show as "Own stop" and "Own take"."""
         _s().close(why)
 
     def log(self, *text):
@@ -293,7 +294,8 @@ class Maker(_WithParams):
 
     @property
     def pnl(self) -> float:
-        """The profit so far in USD, what is held valued at the mid: ``self.cash + self.held * book.mid``."""
+        """The profit so far in USD, what is held valued at the mid: ``self.cash + self.held * book.mid``. While the book's two sides stand more than 2%
+        apart the mid is no price, and the last one counts: the last mid before that, or a public trade since."""
         return self._book._pnl if self._book is not None else 0.0
 
     @property
@@ -320,7 +322,7 @@ class Indicator(_WithParams):
         raise NotImplementedError("write compute(self, price)")
 
     def mark(self, out):
-        """Return a series that is 1 on the bars to mark with an arrow."""
+        """Return a series that is 1 on the bars to mark with an arrow. ``out`` is what ``compute`` returned, the first of several."""
         return None
 
 
@@ -431,9 +433,12 @@ def above(x, level=None) -> Vote:
     """Up while it is above the level, down while it is below the mirrored level.
 
     The mirrored level is as far on the other side of the indicator's middle: ``above(rsi(14), 60)`` is down under
-    40. Without a level the indicator's usual one is used (50 for RSI; the reference names it). The level is a number,
-    or a series read at the last closed bar. A plain series such as ``price("close")`` has no middle: it needs the
-    level, and it only ever says up or nothing.
+    40. Only an indicator with a middle has a down side: those the reference calls up "while it is above" a number, and
+    ``macd``, ``ppo``, ``rvi``, ``funding`` and ``funding_yearly``. All others, averages and ``adx`` too, say up or nothing. For one
+    average above another write ``direction(cross(50, 200))``. Without a level the indicator's usual one is used (50 for
+    RSI; the reference names it, and where it names none it is 0). The level is a number, or a series read at the last
+    closed bar; a plain series such as ``price("close")`` needs one. Of a band, a cloud, Supertrend or another
+    indicator with an area, give one line: ``above(bollinger(20, 2).mid, 100)``. Given whole they answer 0.
     """
     return Vote(_s().rule("over", x, level))
 
@@ -447,7 +452,7 @@ def below(x, level=None) -> Vote:
 
 
 def at_least(x, level=None) -> Vote:
-    """A filter: lets both sides through while it is above the level (equal to it does not pass). Without a level the indicator's usual one is used (25 for ADX)."""
+    """A filter: lets both sides through while it is above the level (equal to it does not pass). Without a level the indicator's usual one is used (25 for ADX). Of a band give one line, as in ``above``."""
     return Vote(_s().rule("gate", x, level), gate=True)
 
 
@@ -456,9 +461,9 @@ def at_most(x, level=None) -> Vote:
     return Vote(_s().rule("cap", x, level), gate=True)
 
 
-def busy(times: float = 1.5) -> Vote:
-    """A filter: volume is more than `times` its 20 bar average."""
-    return Vote(_s().rule("busy", None, times), gate=True)
+def busy(times: float = 1.5, bars: int = 20) -> Vote:
+    """A filter: volume is more than `times` its average over `bars` bars (2 to 200)."""
+    return Vote(_s().rule("busy", None, times, bars), gate=True)
 
 
 def _join(votes, need_all: bool) -> int:
@@ -480,12 +485,12 @@ def _join(votes, need_all: bool) -> int:
 
 
 def agree(*votes) -> int:
-    """1 or -1 when every rule that picks a side picks that one and every filter passes, else 0."""
+    """1 or -1 when every rule says that side and every filter passes, else 0. A rule that says 0 makes it 0."""
     return _join(votes, True)
 
 
 def most(*votes) -> int:
-    """1 or -1 when more than half of the rules that pick a side pick that one and every filter passes, else 0."""
+    """1 or -1 when more than half of the rules say that side and every filter passes, else 0. A rule that says 0 counts among them, a filter does not."""
     return _join(votes, False)
 
 

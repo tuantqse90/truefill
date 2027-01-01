@@ -4,7 +4,7 @@
 // far the downloads are while some run.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { GRID, useApp } from '../../app';
-import { ago, bytes, dfull, dtime, tfName } from '../../fmt';
+import { ago, bytes, dfull, dtime, recording, tfName } from '../../fmt';
 import { A, go, seg } from '../../router';
 import { rpc, RpcError, useEvents, useRpc } from '../../rpc';
 import { B2, Card, Coin, Confirm, Icon, IconName, Named, Note, Sp } from '../../ui';
@@ -21,7 +21,8 @@ function useData() {
   const o = useRpc<Overview>('market.overview');
   const [live, setLive] = useState<Live[] | null>(null);
   const reload = o.reload, rows = useRef<Row[]>([]), asked = useRef(0);
-  useEvents((e) => { if (e.kind === 'data' || e.kind === 'job' || e.kind === 'venue') reload(); });
+  // a line in the bell may be about a recording that stopped writing
+  useEvents((e) => { if (e.kind === 'data' || e.kind === 'job' || e.kind === 'venue' || e.kind === 'notify') reload(); });
   useEffect(() => { if (o.data) { setLive(o.data.jobs); rows.current = o.data.rows; } }, [o.data]);
   const busy = !!live?.length;
   useEffect(() => {
@@ -70,10 +71,16 @@ function Line({ r, axis }: { r: Row; axis: Overview['axis'] }) {
 
 function Status({ r, it }: { r: Row; it?: Item }) {
   if (it) return it.state === 'waiting' ? <Sp c="var(--mid)">Waiting</Sp> : <span style={{ display: 'flex', alignItems: 'center', gap: 9 }}><Meter share={it.share} />{Math.round(it.share * 100)}%</span>;
-  if (r.kind === 'book' && r.live === false) return <Sp c="var(--mid)">Past days</Sp>;
-  if (r.kind === 'book') return r.on ? <span style={{ display: 'flex', alignItems: 'center', gap: 7, fontWeight: 600, whiteSpace: 'nowrap' }}><span aria-hidden="true" style={{ width: 7, height: 7, borderRadius: 4, background: 'var(--tr)' }} />Recording</span> : <Sp c="var(--mid)">Stopped</Sp>;
+  if (r.kind === 'book' && !r.on) return <Sp c="var(--mid)">{r.live === false || r.own === false ? 'Past days' : 'Stopped'}</Sp>;
+  if (r.kind === 'book') {
+    const n = recording(r);
+    return n.not ? <span title={n.title} style={{ textAlign: 'right', lineHeight: 1.25, fontWeight: 600, whiteSpace: 'nowrap', color: 'var(--dn)' }}>Not recording<span style={{ display: 'block', fontSize: 11.5, fontWeight: 500 }}>{n.not}</span></span>
+      : <span title={n.title} style={{ display: 'flex', alignItems: 'center', gap: 7, fontWeight: 600, whiteSpace: 'nowrap' }}>{n.dot ? <span aria-hidden="true" style={{ width: 7, height: 7, borderRadius: 4, background: 'var(--tr)' }} /> : null}Recording</span>;
+  }
   if (r.kind !== 'candles') return <Sp c="var(--mid)">Ready</Sp>;
-  if (r.error) return <span title={r.error.message} style={{ color: 'var(--dn)', fontWeight: 600 }}>{r.error.code === 'offline' ? 'Not reached' : r.error.code === 'banned' ? 'Blocked' : r.error.code === 'limited' ? 'Slowed down' : 'Failed'}</span>;
+  if (r.error) return <span title={r.error.message} style={{ color: 'var(--dn)', fontWeight: 600 }}>{r.error.code === 'offline' ? 'Not reached' : r.error.code === 'banned' ? 'Paused' : r.error.code === 'limited' ? 'Slowed down' : 'Failed'}</span>;
+  // candles from a file: nothing can be asked for, so a gap is only told and the last bar is not behind
+  if (r.venue === 'file') return r.gaps_n ? <A to={gapPath(r)} title="The file has no candles there" style={{ color: 'var(--mid)', whiteSpace: 'nowrap' }}>{plural(r.gaps_n, 'gap')} in the file</A> : <Sp c="var(--mid)">Ready</Sp>;
   if (r.gaps_open) return <A to={gapPath(r)} style={{ display: 'inline-flex', alignItems: 'center', gap: 7, height: 28, padding: '0 11px', borderRadius: 8, background: 'var(--dn)', color: 'var(--inkon)', fontWeight: 650, fontSize: 13, whiteSpace: 'nowrap' }}><Icon n="warn" s={14} w={2} />Fix {plural(r.gaps_open, 'gap')}</A>;
   if (r.gaps_n) return <A to={gapPath(r)} title="The venue has no candles there" style={{ color: 'var(--mid)', whiteSpace: 'nowrap' }}>{plural(r.gaps_n, 'empty gap')}</A>;
   if (r.behind) return <Sp>{plural(r.behind, 'bar')} behind</Sp>;
@@ -90,8 +97,8 @@ function VenueLine({ v, onRetry }: { v: Venue; onRetry: () => void }) {
   return (
     <div role="status" style={{ display: 'flex', alignItems: 'center', gap: 12, minHeight: 44, padding: '6px 12px 6px 20px', fontSize: 14 }}>
       <Icon n="warn" s={17} c="var(--dn)" w={1.8} />
-      <span style={{ fontWeight: 650, whiteSpace: 'nowrap' }}>{trouble(v.name, { code: banned ? 'banned' : 'offline', detail: { until_ms: v.banned_until ?? undefined } })}</span>
-      <span style={{ color: 'var(--mid)', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={v.why || undefined}>{banned ? `Nothing is asked of it until then. What is on ${HERE} stays.` : `What is on ${HERE} stays. ${v.why || ''}`}</span>
+      <span style={{ fontWeight: 650, whiteSpace: 'nowrap' }}>{trouble(v.name, { code: v.state, detail: { until_ms: v.banned_until ?? undefined } })}</span>
+      <span style={{ color: 'var(--mid)', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={v.why || undefined}>{banned ? `Nothing is asked of it until then. What is on ${HERE} stays.` : `What is on ${HERE} stays. ${v.state === 'region' ? '' : v.why || ''}`}</span>
       <span style={{ flex: 1 }} />
       {banned ? null : <B2 onClick={onRetry} h={32}>Try again</B2>}
     </div>
@@ -126,7 +133,7 @@ export function DataBody() {
   const candles = d.rows.filter((r) => r.kind === 'candles');
   // a market on its way that holds nothing yet has no row of its own: it is listed after the others until it has one
   const coming = live.flatMap((j) => j.items.filter((i) => (i.state === 'waiting' || i.state === 'running') && !candles.some((r) => r.venue === i.market.venue && r.symbol === i.market.symbol && r.tf === i.market.tf)));
-  const sick = d.venues.filter((v) => v.state === 'offline' || v.state === 'banned');
+  const sick = d.venues.filter((v) => v.state === 'offline' || v.state === 'banned' || v.state === 'region');
   const open = (r: Row) => { void set({ market: { venue: r.venue, symbol: r.symbol, tf: r.tf } }).then(() => go('')); };
   const copy = () => { void navigator.clipboard?.writeText(d.folder).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); }, () => {}); };
   const folder = (
@@ -163,7 +170,7 @@ export function DataBody() {
       <main style={{ ...GRID, display: 'flex', flexDirection: 'column' }}>
         {notices}
         <Card style={{ flex: 1 }}>
-          <Note title={`No market is on ${HERE} yet`} action={<>{csv}<B2 kind="main" icon="plus" to="data/add" h={42} style={{ borderRadius: 10 }}>Add data</B2></>}>Download candles and funding from Lighter, Hyperliquid, Binance, OKX or Kuru. They are kept in this folder.<span style={{ display: 'flex', justifyContent: 'center', marginTop: 10 }}>{folder}</span></Note>
+          <Note title={`No market is on ${HERE} yet`} action={<>{csv}<B2 kind="main" icon="plus" to="data/add" h={42} style={{ borderRadius: 10 }}>Add data</B2></>}>Download candles from Lighter, Hyperliquid, Binance, OKX or Kuru, with their funding where they have it. They are kept in this folder.<span style={{ display: 'flex', justifyContent: 'center', marginTop: 10 }}>{folder}</span></Note>
         </Card>
       </main>
     );
@@ -244,7 +251,7 @@ export function DataBody() {
       </Card>
       {del && del.kind === 'book' ? (
         <Confirm title={`Delete the order book recording of ${del.name}?`} yes="Delete" onNo={() => setDel(null)} onYes={async () => { await act('live.remove', { market: { venue: del.venue, symbol: del.symbol } }); setDel(null); }}>
-          {bytes(del.bytes)} {del.live === false ? `read from ${del.venue_name}'s chain` : `recorded on ${del.venue_name}`} from {dtime(del.first)} to {dtime(del.last)} UTC leave {HERE}.{del.on ? ' Recording stops.' : ''} A true fill check reads this recording.
+          {bytes(del.bytes)} of the order book on {del.venue_name} from {dtime(del.first)} to {dtime(del.last)} UTC leave {HERE}.{del.on ? ' Recording stops.' : ''} A true fill check reads this recording.
         </Confirm>
       ) : del ? (
         <Confirm title={`Delete ${del.name} ${tfName(del.tf!)}?`} yes="Delete" onNo={() => setDel(null)} onYes={async () => { await act('market.remove', { market: { venue: del.venue, symbol: del.symbol, tf: del.tf } }); setDel(null); }}>

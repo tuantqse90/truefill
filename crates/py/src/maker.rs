@@ -233,7 +233,7 @@ impl Quoting {
             ev.push(match kind.as_str() {
                 "book" => { let (_, t, bids, asks): (String, i64, Vec<(f64, f64)>, Vec<(f64, f64)>) = x.extract()?; Event::Book { t, bids, asks } }
                 "level" => { let (_, t, side, price, size): (String, i64, i8, f64, f64) = x.extract()?; Event::Level { t, side, price, size } }
-                "trade" => { let (_, t, price, size, side): (String, i64, f64, f64, i8) = x.extract()?; Event::Trade { t, price, size, side } }
+                "trade" => { let (_, t, price, size, side): (String, i64, f64, f64, i8) = x.extract()?; Event::Trade { t, price, size, side, hidden: false } }
                 k => return Err(PyValueError::new_err(format!("no event is called {k}"))),
             });
         }

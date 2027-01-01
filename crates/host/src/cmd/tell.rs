@@ -314,16 +314,40 @@ fn back(now: i64, lines: &[(String, String, bool)], away: &mut HashMap<String, i
     out
 }
 
+/// What a gap in a recording means for the trades in it. `past`: the venue has the whole day once it is over.
+fn between(past: bool) -> &'static str {
+    if past { "Load the day under Past days to check trades in between." } else { "Trades in between can not be checked at true fill." }
+}
+
 /// A recording whose venue was out of reach for a while leaves a line in the bell once it is back.
 fn recordings(h: &Arc<Host>, away: &mut HashMap<String, i64>) {
     let now = now_ms();
     for (venue, symbol, since) in back(now, &super::live::lines(h), away) {
         if !wants(h, "recording_gap", true) { continue; }
+        let past = super::live::publishes(&venue);
         let name = truefill_data::venue(&venue).map(|v| v.name().to_string()).unwrap_or(venue);
         h.emit("notify", json!({ "kind": "recording", "tone": "yel", "icon": symbol, "link": "data",
             "title": format!("{}: {} were not recorded", coin(&symbol), span(now - since)),
-            "text": format!("{name} was out of reach from {} to {} UTC. Trades in between can not be checked at true fill.", hm(since), hm(now)) }));
+            "text": format!("{name} was out of reach from {} to {} UTC. {}", hm(since), hm(now), between(past)) }));
     }
+}
+
+/// A recording that is on and could not be started twice in a row (`live.rs` looks once a minute).
+pub fn not_recorded(h: &Host, venue: &str, symbol: &str, since: i64, why: &str) {
+    if !wants(h, "recording_gap", true) { return; }
+    let name = truefill_data::venue(venue).map(|v| v.name().to_string()).unwrap_or_else(|| venue.to_string());
+    h.emit("notify", json!({ "kind": "recording", "tone": "yel", "icon": symbol, "link": "data",
+        "title": format!("{} is not being recorded", coin(symbol)),
+        "text": format!("{name}, since {} UTC. {why} Truefill tries again every minute.", day_hm(since)) }));
+}
+
+/// The same recording, written again.
+pub fn recorded_again(h: &Host, venue: &str, symbol: &str, since: i64) {
+    if !wants(h, "recording_gap", true) { return; }
+    let (now, name) = (now_ms(), truefill_data::venue(venue).map(|v| v.name().to_string()).unwrap_or_else(|| venue.to_string()));
+    h.emit("notify", json!({ "kind": "recording", "tone": "yel", "icon": symbol, "link": "data",
+        "title": format!("{} is recorded again: {} are missing", coin(symbol), span(now - since)),
+        "text": format!("{name}, from {} to {} UTC. {}", day_hm(since), day_hm(now), between(super::live::publishes(venue))) }));
 }
 
 /// Start looking. Called once when the host starts.

@@ -74,6 +74,51 @@ mod opens_tests {
     }
 }
 
+#[cfg(test)]
+mod fee_tests {
+    use serde_json::json;
+
+    /// Kuru raised its fees on 22 Dec 2026. The new default reaches everybody who never set a fee there, whatever else they
+    /// set, and a fee a person set stays.
+    #[test]
+    fn a_new_default_fee_reaches_whoever_never_set_one() {
+        let root = std::env::temp_dir().join(format!("truefill-fees-{}-{}", std::process::id(), crate::ctx::now_ms()));
+        let h = crate::ctx::Host::open(crate::ctx::Config { root: root.clone(), python: "python3".into(), pythonpath: None }).unwrap();
+        assert_eq!(super::settings(&h)["fees"]["kuru"], 0.00045);
+        assert_eq!(truefill_data::Kuru::TAKER_FEE, 0.00045, "the market list says another fee than Settings");
+        super::set(&h, &json!({ "cash": 2500.0, "fees": { "okx": 0.0004 } })).unwrap();
+        assert_eq!(h.read::<serde_json::Value>("settings.json").unwrap()["fees"], json!({ "okx": 0.0004 }), "a fee nobody set is not written down");
+        assert_eq!((super::settings(&h)["fees"]["kuru"].clone(), super::settings(&h)["fees"]["okx"].clone()), (json!(0.00045), json!(0.0004)));
+        super::set(&h, &json!({ "fees": { "kuru": 0.0002 } })).unwrap();
+        assert_eq!(super::settings(&h)["fees"]["kuru"], 0.0002);
+        drop(h);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Binance takes less on its contracts on stocks, metals and currencies. That holds until the person sets a fee for Binance, and
+    /// again once it is put back.
+    #[test]
+    fn a_stock_contract_on_binance_has_its_own_fee_until_one_is_set() {
+        let root = std::env::temp_dir().join(format!("truefill-stock-fee-{}-{}", std::process::id(), crate::ctx::now_ms()));
+        let h = crate::ctx::Host::open(crate::ctx::Config { root: root.clone(), python: "python3".into(), pythonpath: None }).unwrap();
+        let of = |venue: &str, symbol: &str, stock: Option<bool>| truefill_data::Market { venue: venue.into(), symbol: symbol.into(), name: symbol.into(), price: 1.0, change_24h: 0.0,
+            volume_24h: 0.0, funding: 0.0, open_interest: 0.0, taker_fee: 0.0005, price_decimals: 2, size_decimals: 2, stock };
+        let fee = |venue: &str, symbol: &str| super::taker_fee(&h, venue, symbol);
+        assert_eq!(fee("binance", "TSLAUSDT"), Some(0.0005), "without a list nothing is known of it");
+        h.store.save_markets("binance", &[of("binance", "SOLUSDT", Some(false)), of("binance", "TSLAUSDT", Some(true)), of("binance", "XAUUSDT", None)]);
+        h.store.save_markets("okx", &[of("okx", "TSLA-USDT-SWAP", Some(true))]);
+        assert_eq!((fee("binance", "SOLUSDT"), fee("binance", "TSLAUSDT"), fee("binance", "XAUUSDT")), (Some(0.0005), Some(0.0004), Some(0.0005)));
+        assert_eq!((fee("okx", "TSLA-USDT-SWAP"), fee("file", "MINE")), (Some(0.0005), None), "Binance's offer is Binance's alone");
+        super::set(&h, &json!({ "fees": { "binance": 0.00036 } })).unwrap();
+        assert_eq!((fee("binance", "SOLUSDT"), fee("binance", "TSLAUSDT")), (Some(0.00036), Some(0.00036)), "the person's own fee holds for all of Binance");
+        super::set(&h, &json!({ "fees": { "binance": 0.0005 } })).unwrap();
+        assert_eq!((fee("binance", "SOLUSDT"), fee("binance", "TSLAUSDT")), (Some(0.0005), Some(0.0004)), "put back, it is the venue's again");
+        assert_eq!(h.read::<serde_json::Value>("settings.json").unwrap()["fees"]["binance"], 0.0005, "also in a file of 0.1.7 that holds the number");
+        drop(h);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
 /// Opens a link in the person's own browser. Nothing is sent from the app: the page opens, the person does the rest.
 fn open(url: &str) -> Res {
     if !opens(url) {
@@ -85,24 +130,43 @@ fn open(url: &str) -> Res {
     let run = std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", url]).spawn();
     #[cfg(all(unix, not(target_os = "macos")))]
     let run = std::process::Command::new("xdg-open").arg(url).spawn();
-    run.map_err(|e| bad(format!("the browser could not be opened: {e}")))?;
+    run.map_err(|e| bad(format!("It could not be opened: {e}.")))?;
     Ok(json!({ "opened": true }))
 }
 
-/// Settings with their defaults. A key the file does not have reads as its default.
-pub fn settings(h: &Host) -> Value {
-    let mut s = json!({
+fn defaults() -> Value {
+    json!({
         "theme": "dark",            // dark | light | system
         "cash": 10000.0,            // deposit of a new test
         "unseen_days": 100,         // the last days a test keeps unseen
         "lev": 1.0,                 // leverage of a new test
-        "fees": { "lighter": 0.00028, "hyperliquid": 0.00045, "binance": 0.0005, "okx": 0.0005, "kuru": 0.0002 },
+        "fees": { "lighter": 0.00028, "hyperliquid": 0.00045, "binance": 0.0005, "okx": 0.0005, "kuru": 0.00045 },
         "market": { "venue": "lighter", "symbol": "SOL", "tf": "1h" },
         "chart": { "indicators": [], "chosen": false, "tabs": [], "bot": null },   // indicators on the chart, other markets open as tabs, the bot whose trades are drawn
         "notify": { "paper_trades": true, "venue_offline": true, "test_done": false, "recording_gap": true },
         "setup_done": false,
         "updates": true,            // look for a newer Truefill once a day (update.rs)
-    });
+    })
+}
+
+/// Whether Binance lists this market among its contracts on stocks, metals and currencies, which have a fee of their own.
+/// A list kept by 0.1.7 does not say: no, until the list is read from the venue again.
+pub fn binance_stock(h: &Host, venue: &str, symbol: &str) -> bool {
+    venue == "binance" && h.store.markets(venue).is_some_and(|(_, l)| l.iter().any(|m| m.symbol == symbol && m.stock == Some(true)))
+}
+
+/// What a taking order pays a side on a market when nothing else is asked for: the fee the person set for the venue, or else the
+/// venue's own on that market. Every test, search, vote, true fill, paper bot and quote bot asks here.
+pub fn taker_fee(h: &Host, venue: &str, symbol: &str) -> Option<f64> {
+    let usual = defaults()["fees"][venue].as_f64();
+    // one that was put back to the usual figure counts as not set
+    let own = h.read::<Value>("settings.json").and_then(|s| s["fees"][venue].as_f64()).filter(|f| Some(*f) != usual);
+    own.or_else(|| binance_stock(h, venue, symbol).then_some(truefill_data::Binance::STOCK_FEES.1)).or(usual)
+}
+
+/// Settings with their defaults. A key the file does not have reads as its default.
+pub fn settings(h: &Host) -> Value {
+    let mut s = defaults();
     if let Some(Value::Object(saved)) = h.read::<Value>("settings.json") {
         let o = s.as_object_mut().unwrap();
         // a group (fees, chart, notify, market) keeps the defaults of the keys the file does not have
@@ -179,7 +243,7 @@ fn search(h: &Arc<Host>, q: &str) -> Res {
             if hit(file).or_else(|| hit(name)).is_none() { continue; }
             let last = &b["last"];
             bots.push(json!({ "kind": "bot", "title": if name.is_empty() { file } else { name }, "file": file, "error": !b["error"].is_null(),
-                "sub": if !b["error"].is_null() { json!("Has an error") } else if last.is_object() { json!(format!("{} {}", last["market"]["symbol"].as_str().unwrap_or(""), last["market"]["tf"].as_str().unwrap_or(""))) } else { json!("Not tested yet") },
+                "sub": if !b["error"].is_null() { json!("Has an error") } else if last.is_object() { json!(format!("{} {}{}", last["market"]["symbol"].as_str().unwrap_or(""), last["market"]["tf"].as_str().unwrap_or(""), if super::test::holds_unseen(last) { ", unseen days in it" } else { "" })) } else { json!("Not tested yet") },
                 "value": last["net"], "to": format!("bot/{}/{}", enc(file), if last.is_object() && b["error"].is_null() { "report" } else { "code" }) }));
         }
     }
@@ -203,6 +267,13 @@ fn search(h: &Arc<Host>, q: &str) -> Res {
         if q.is_empty() && i > 3 { continue; }
         if !q.is_empty() && i > 1 && hit(t).is_none() { continue; }
         if !q.is_empty() && i <= 1 && sym.is_none() && hit(t).is_none() { continue; }
+        // Add data opens with the market the line names; a file's market has no venue to download from
+        let part = |k: &str| m0.as_ref().and_then(|m| m[k].as_str()).map(enc).unwrap_or_default();
+        let (title, to) = match (&sym, i) {
+            (Some(_), 1) if part("venue") == "file" => (t.to_string(), to.to_string()),
+            (Some(_), 1) => (title, format!("{to}?venue={}&symbol={}&tf={}", part("venue"), part("symbol"), part("tf"))),
+            _ => (title, to.to_string()),
+        };
         go.push(json!({ "kind": "do", "title": title, "to": to, "icon": icon, "market": if i <= 1 { m0.clone().unwrap_or(Value::Null) } else { Value::Null } }));
     }
     let mut out = Vec::new();

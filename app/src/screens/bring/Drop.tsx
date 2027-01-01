@@ -13,7 +13,7 @@ const HOW: [string, string][] = [
   ['Freqtrade', 'The .json inside the zip in user_data/backtest_results'],
   ['vectorbt', "pf.trades.records_readable.to_csv('trades.csv')"],
   ['TradingView', 'Strategy Tester, Download data, List of trades as a CSV'],
-  ['Any CSV', 'entry_time, entry_price, exit_time, exit_price, size, side'],
+  ['Any CSV', 'entry_time, entry_price, exit_time, exit_price, size, side. Size in coins'],
 ];
 
 export const Drop: Screen = () => {
@@ -59,7 +59,7 @@ export const Drop: Screen = () => {
           <span style={{ fontSize: 17, fontWeight: 650, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{k.name || 'A list of trades'}</span>
           <span style={{ color: 'var(--mid)' }}>{k.from ? `${k.from}, ` : ''}{dday(k.at)}</span>
           <span style={{ display: 'flex', alignItems: 'center', gap: 8, color: 'var(--mid)' }}>{k.okx ? <><Coin s={k.okx} z={18} />{tidy(k.okx)}</> : 'No market yet'}</span>
-          <span style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>{k.priced ? <><b style={{ fontSize: 17, fontWeight: 650, color: tone(k.net) }}>{money(k.net, 0)}</b><span style={{ color: 'var(--mid)' }}> on {trades(k.priced)}</span></> : <span style={{ color: 'var(--mid)' }}>{trades(k.trades)}, none checked</span>}</span>
+          <span style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>{k.priced ? <><b style={{ fontSize: 17, fontWeight: 650, color: tone(k.net) }}>{money(k.net, 0)}</b><span style={{ color: 'var(--mid)' }}> on {trades(k.priced)}</span></> : <span style={{ color: 'var(--mid)' }}>{trades(k.trades)}, no price yet</span>}</span>
           <button type="button" aria-label={`Remove ${k.name}`} title="Remove" onClick={() => setGone(k)} style={{ position: 'relative', width: 30, height: 30, border: 0, borderRadius: 8, background: 'transparent', color: 'var(--low)', display: 'grid', placeItems: 'center' }}><Icon n="trash" s={15} /></button>
         </div>
       ))}

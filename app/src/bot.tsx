@@ -78,11 +78,14 @@ export function BotBar({ file, on, meta, onMarket, next, right }: { file: string
   const nx = next !== undefined ? next : meta?.maker ? (['Market making', `quote?bot=${encodeURIComponent(file)}`, 'layers'] as [string, string, IconName]) : (['Run on paper', botPath(file, 'paper'), 'play'] as [string, string, IconName]);
   const paper = on && meta && !meta.maker && right === undefined && nx?.[1] !== botPath(file, 'paper');
   // a maker bot is not tested on candles: its only step here is its code
+  // two copies of one bot have the same class: the file's name tells them apart, the class stands behind it when it says something else
+  const own = file.replace(/\.py$/, ''), plain = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
   const steps = meta?.maker ? STEPS.filter(([s]) => s === 'Code') : STEPS;
   return (
     <div style={{ height: 52, flex: 'none', display: 'flex', alignItems: 'center', gap: 12, padding: '0 8px 0 16px', margin: '8px 8px 0', borderRadius: 10, background: 'var(--pan)' }}>
       <A to="bots" label="All bots" style={{ color: 'var(--low)', display: 'grid', placeItems: 'center', width: 20, height: 28 }}><Icon n="back" s={17} /></A>
-      <span title={meta?.name || undefined} style={{ fontSize: 19, fontWeight: 650, letterSpacing: '-.02em', whiteSpace: 'nowrap', minWidth: 60, overflow: 'hidden', textOverflow: 'ellipsis' }}>{meta?.name || file.replace(/\.py$/, '')}</span>
+      <span title={file} style={{ fontSize: 19, fontWeight: 650, letterSpacing: '-.02em', whiteSpace: 'nowrap', minWidth: 60, overflow: 'hidden', textOverflow: 'ellipsis' }}>{own}</span>
+      {meta?.name && plain(meta.name) !== plain(own) ? <span title={`The class in ${file}`} style={{ fontSize: 13, color: 'var(--low)', whiteSpace: 'nowrap', minWidth: 0, flexShrink: 4, overflow: 'hidden', textOverflow: 'ellipsis' }}>{meta.name}</span> : null}
       {meta ? <MarketPick market={meta.market} onPick={(m) => onMarket?.(m)} /> : null}
       <span style={{ flex: 1 }} />
       <nav aria-label="Steps" style={{ display: 'flex', gap: 2 }}>

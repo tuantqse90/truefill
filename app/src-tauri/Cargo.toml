@@ -1,8 +1,8 @@
 [package]
 name = "truefill-app"
-version = "0.1.7"
+version = "0.1.8"
 edition = "2021"
-rust-version = "1.89"
+rust-version = "1.95"
 license = "Apache-2.0"
 publish = false
 description = "Truefill: write a trading bot in Python and test it on past candles."
@@ -18,3 +18,7 @@ tauri-build = { version = "2", features = [] }
 truefill-host = { path = "../../crates/host" }
 serde_json = { workspace = true }
 tauri = { version = "2", features = ["tray-icon"] }
+
+# the command line, answered by the app's own program. Not on Windows: a program with a window has no console there
+[target.'cfg(not(windows))'.dependencies]
+truefill-cli = { path = "../../crates/cli" }

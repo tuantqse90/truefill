@@ -49,7 +49,7 @@ pub fn made_up() -> Vec<Event> {
         if !whole_due && rng.below(3) == 0 {
             let side = if rng.below(2) == 0 { 1i8 } else { -1 };
             let price = book.keys().filter(|k| k.0 == -side).map(|k| k.1).reduce(|a, b| if side > 0 { a.min(b) } else { a.max(b) });
-            if let Some(p) = price { ev.push(Event::Trade { t, price: tick(p), size: 1.0 + rng.below(6) as f64, side }); }
+            if let Some(p) = price { ev.push(Event::Trade { t, price: tick(p), size: 1.0 + rng.below(6) as f64, side, hidden: false }); }
         }
         if whole_due {
             let bids = now.iter().rev().filter(|(k, _)| k.0 == 1).map(|(k, s)| (tick(k.1), *s)).collect();

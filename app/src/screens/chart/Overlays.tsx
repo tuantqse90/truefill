@@ -100,7 +100,7 @@ function Notifications({ onClose }: { onClose: () => void }) {
               {n.read ? <span /> : <span aria-label="Not read" style={{ width: 9, height: 9, borderRadius: '50%', background: 'var(--yel)' }} />}
             </button>
           ))}
-          {notes.data && !list.length ? <div style={{ padding: '30px 18px', color: 'var(--mid)', fontSize: 14, lineHeight: 1.5 }}>Nothing yet. Paper trades, finished downloads and venue trouble show here.</div> : null}
+          {notes.data && !list.length ? <div style={{ padding: '30px 18px', color: 'var(--mid)', fontSize: 14, lineHeight: 1.5 }}>Nothing yet. Paper trades, alerts and true fill results show here.</div> : null}
         </div>
         <div style={{ padding: '12px 16px', borderTop: '1px solid var(--ln)', flex: 'none' }}>
           <a href="#/settings" onClick={onClose} style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: 34, borderRadius: 8, background: 'var(--rai)', color: 'var(--ink)', font: '550 13px/1 var(--font)' }}>Choose what to hear about</a>

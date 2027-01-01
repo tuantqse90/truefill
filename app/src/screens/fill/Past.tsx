@@ -12,7 +12,7 @@ import { HERE } from '../../ui/os';
 const QUICK: [number, string][] = [[1, 'Newest day'], [3, '3 days'], [7, '7 days'], [14, '14 days']];
 const same = (a: number[], b: number[]) => a.length === b.length && a.every((x) => b.includes(x));
 
-export function Past({ market, name, venue, onClose, onGot }: { market: Market; name: string; venue: string; onClose: () => void; onGot: () => void }) {
+export function Past({ file, market, name, venue, onClose, onGot }: { file: string; market: Market; name: string; venue: string; onClose: () => void; onGot: () => void }) {
   const [past, setPast] = useState<Listed | null>(null), [err, setErr] = useState<string | null>(null), [picked, setPicked] = useState<number[]>([]);
   const [job, setJob] = useState<Job<PastDone, PastProg> | null>(null), [said, setSaid] = useState<string | null>(null);
   const live = useRef(true), turn = useRef(0), got = useRef(onGot), shut = useRef(onClose);
@@ -23,12 +23,12 @@ export function Past({ market, name, venue, onClose, onGot }: { market: Market; 
   const ask = useCallback(async (days: number[], refresh = false) => {
     const me = ++turn.current;
     try {
-      const r = await rpc<Listed>('live.past', { market, days, refresh });
+      const r = await rpc<Listed>('live.past', { market, file, days, again: true, refresh });
       if (live.current && me === turn.current) { setPast(r); setErr(null); }
       return r;
     } catch (e) { if (live.current && me === turn.current) setErr((e as Error).message); return null; }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mk]);
+  }, [mk, file]);
 
   const watch = useCallback(async (id: string) => {
     const j = await follow<PastDone, PastProg>(id, (x) => { if (live.current) setJob(x); }, 250);
@@ -54,7 +54,7 @@ export function Past({ market, name, venue, onClose, onGot }: { market: Market; 
   const pick = (days: number[]) => { setSaid(null); setPicked(days); void ask(days); };
   const start = async () => {
     setSaid(null);
-    try { const { job: id } = await rpc<{ job: string }>('live.fetch', { market, days: picked }); void watch(id); }
+    try { const { job: id } = await rpc<{ job: string }>('live.fetch', { market, days: picked, again: true }); void watch(id); }
     catch (e) { setSaid((e as Error).message); }
   };
   const stop = () => { if (job) void rpc('job.cancel', { id: job.id }).catch(() => {}); };
@@ -63,6 +63,9 @@ export function Past({ market, name, venue, onClose, onGot }: { market: Market; 
   // Kuru's days are read from the chain: their sizes are measured on a sample
   const chain = past?.source === 'chain';
   const asked = p?.list || [], at = p ? asked.indexOf(p.day) : -1;
+  // with a saved test of this bot every day says how many of its trades opened then
+  const counts = days.some((d) => d.trades !== null), high = counts ? 78 : 64;
+  const made = (d: Listed['days'][number]) => (counts ? <span style={{ fontSize: 12.5, fontWeight: 500, whiteSpace: 'nowrap', opacity: d.trades ? 1 : 0.6 }}>{d.trades === null ? 'Not tested' : d.trades ? plural(d.trades, 'trade') : 'No trade'}</span> : null);
   const head = (
     <div style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '18px 18px 6px 24px' }}>
       <span style={{ fontSize: 28, fontWeight: 650, letterSpacing: '-.035em' }}>Past days</span>
@@ -92,14 +95,14 @@ export function Past({ market, name, venue, onClose, onGot }: { market: Market; 
         {QUICK.filter(([n]) => n <= open.length).map(([n, t]) => { const set = open.slice(0, n).map((d) => d.t); return <Opt key={n} on={!running && same(picked, set)} onClick={() => { if (!running) pick(set); }} style={{ height: 36, flex: 1 }}>{t}</Opt>; })}
         {open.length > 1 ? <Opt on={!running && same(picked, open.map((d) => d.t))} onClick={() => { if (!running) pick(open.map((d) => d.t)); }} style={{ height: 36, flex: 1 }}>All {open.length}</Opt> : null}
       </div>
-      <div role="group" aria-label="Days" style={{ display: 'grid', gridTemplateColumns: 'repeat(7,minmax(0,1fr))', gridAutoRows: 64, gap: 8, padding: '0 24px 18px', maxHeight: 280, overflow: 'auto' }}>
+      <div role="group" aria-label="Days" style={{ display: 'grid', gridTemplateColumns: 'repeat(7,minmax(0,1fr))', gridAutoRows: high, gap: 8, padding: '0 24px 18px', maxHeight: high * 4 + 24, overflow: 'auto' }}>
         {days.map((d) => {
-          const tile = { height: 64, flexDirection: 'column', alignItems: 'flex-start', justifyContent: 'space-between', padding: '10px 12px', borderRadius: 12 } as const;
+          const tile = { height: high, flexDirection: 'column', alignItems: 'flex-start', justifyContent: 'space-between', padding: '10px 12px', borderRadius: 12 } as const;
           const i = asked.indexOf(d.t), now = running && p?.day === d.t, waits = running && i > at && at >= 0;
-          if (d.held || (running && i >= 0 && i < at)) {
+          if (running && !waits && !now && (d.held || i >= 0)) {
             return (
               <div key={d.t} title={`On ${HERE}`} style={{ ...tile, display: 'flex', boxSizing: 'border-box', border: '1px solid var(--ln)', padding: '9px 11px' }}>
-                <span style={{ fontSize: 15, fontWeight: 650 }}>{dday(d.t)}</span>
+                <span style={{ fontSize: 15, fontWeight: 650 }}>{dday(d.t)}</span>{made(d)}
                 <span style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 12.5, fontWeight: 500, color: 'var(--mid)', whiteSpace: 'nowrap' }}><Icon n="check" s={13} w={2} c="var(--up)" />{bytes(d.keeps)}</span>
               </div>
             );
@@ -107,15 +110,17 @@ export function Past({ market, name, venue, onClose, onGot }: { market: Market; 
           if (now) {
             return (
               <div key={d.t} style={{ ...tile, display: 'flex', boxSizing: 'border-box', background: 'var(--rai)' }}>
-                <span style={{ fontSize: 15, fontWeight: 650 }}>{dday(d.t)}</span>
+                <span style={{ fontSize: 15, fontWeight: 650 }}>{dday(d.t)}</span>{made(d)}
                 <Meter share={p!.day_share} w="100%" />
               </div>
             );
           }
           return (
-            <Opt key={d.t} on={!running && picked.includes(d.t)} onc="yel" onClick={() => { if (!running) pick(picked.includes(d.t) ? picked.filter((x) => x !== d.t) : [...picked, d.t]); }} style={{ ...tile, opacity: running && !waits ? 0.5 : 1 }}>
-              <span style={{ fontSize: 15, fontWeight: 650 }}>{dday(d.t)}</span>
-              <span style={{ fontSize: 12.5, fontWeight: 500, opacity: 0.75 }}>{waits ? 'Waiting' : chain && !d.bytes ? 'Counting' : `${chain ? '~' : ''}${bytes(d.bytes)}`}</span>
+            // a day that is here can be loaded once more: one from before 0.1.8 does not know which trades were with hidden orders
+            <Opt key={d.t} on={!running && picked.includes(d.t)} onc="yel" off={d.held ? 'none' : 'rai'} title={d.held ? `On ${HERE}. Pick it to load it again` : undefined} onClick={() => { if (!running) pick(picked.includes(d.t) ? picked.filter((x) => x !== d.t) : [...picked, d.t]); }} style={{ ...tile, ...(d.held && !picked.includes(d.t) ? { border: '1px solid var(--ln)', padding: '9px 11px' } : null), opacity: running && !waits ? 0.5 : 1 }}>
+              <span style={{ fontSize: 15, fontWeight: 650 }}>{dday(d.t)}</span>{made(d)}
+              {d.held && !waits && !picked.includes(d.t) ? <span style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 12.5, fontWeight: 500, color: 'var(--mid)', whiteSpace: 'nowrap' }}><Icon n="check" s={13} w={2} c="var(--up)" />{bytes(d.keeps)}</span>
+              : <span style={{ fontSize: 12.5, fontWeight: 500, opacity: 0.75 }}>{waits ? 'Waiting' : chain && !d.bytes ? 'Counting' : `${chain ? '~' : ''}${bytes(d.bytes)}`}</span>}
             </Opt>
           );
         })}
@@ -135,8 +140,9 @@ export function Past({ market, name, venue, onClose, onGot }: { market: Market; 
           <span style={{ fontSize: 14, color: 'var(--mid)', lineHeight: 1.4 }}>
             {plan?.days ? <>
               <span style={{ display: 'block' }}>{plural(plan.days, 'day')} to download, {about(plan.seconds)}</span>
-              <span style={{ display: 'block' }}>{bytes(plan.keeps)} on {HERE} after</span>
-            </> : !days.length ? `${venue} lists no day for ${name}` : !open.length ? `Every day listed is on ${HERE}` : past.held?.days ? `${plural(past.held.days, 'day')} on ${HERE}, ${bytes(past.held.bytes)}. Pick more days` : 'Pick the days'}
+              <span style={{ display: 'block' }}>{days.some((d) => d.held && picked.includes(d.t)) ? 'Your own recordings stay as they are' : `${bytes(plan.keeps)} on ${HERE} after`}</span>
+              {plan.trades === null ? null : <span style={{ display: 'block', color: 'var(--ink)' }}>{plan.trades ? `${plural(plan.trades, 'more trade')} of the last test can be checked` : 'No more trade of the last test can be checked'}</span>}
+            </> : !days.length ? `${venue} lists no day for ${name}` : !open.length ? `Every day listed is on ${HERE}. Pick one to load it again` : past.held?.days ? `${plural(past.held.days, 'day')} on ${HERE}, ${bytes(past.held.bytes)}. Pick more days, or one of these to load it again` : 'Pick the days'}
           </span>
           <span style={{ flex: 1 }} />
           <B2 kind="main" icon="down2" h={50} disabled={!plan?.days} style={{ fontSize: 17, borderRadius: 11, padding: '0 28px' }} onClick={() => void start()}>Download</B2>

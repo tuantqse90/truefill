@@ -2,7 +2,7 @@ from truefill import Bot, Param, rsi
 
 
 class StrongRsi(Bot):
-    """RSI read as strength, not as a stretch: long while it holds above 60, short while it holds below 40, flat between."""
+    """RSI read as strength, not as a stretch: long from above 60 until it falls under 50, short from below 40 until it climbs over 50."""
 
     market = "SOL"
     timeframe = "1h"

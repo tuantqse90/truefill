@@ -1,13 +1,18 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/data", "crates/fill", "crates/live", "crates/host", "crates/dev", "crates/cli", "crates/py", "app/src-tauri"]
+members = ["crates/core", "crates/data", "crates/fill", "crates/pool-math", "crates/live", "crates/host", "crates/dev", "crates/cli", "crates/py", "app/src-tauri"]
 # `cargo build` and `cargo test` with no package named skip the app shell (it needs the built screens and pulls in the whole window toolkit)
 default-members = ["crates/core", "crates/data", "crates/host", "crates/dev", "crates/cli"]
 
+# The order book simulator asks its venue crate for one file of arithmetic; that crate would bring about 80 packages of venue
+# connections with it. Ours has only the file. See crates/pool-math/Cargo.toml.
+[patch."https://github.com/monad-xyz/monte"]
+monte-venues = { path = "crates/pool-math" }
+
 [workspace.package]
-version = "0.1.7"
+version = "0.1.8"
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.95"
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }

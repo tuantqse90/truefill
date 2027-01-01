@@ -101,21 +101,30 @@ def _range(path: str, bars: int, i0: int, i1: int | None) -> str | None:
     return None
 
 
-def _on(data, r: dict, fee: float) -> list[str]:
-    """What the figures were made on, in one line, and the days the app would have kept back."""
+def _on(data, r: dict, fee: float) -> str:
+    """What the figures were made on, in one line."""
     from ._run import _day as day
 
     m, t = json.loads(data.meta or "{}"), data.column("time").tolist()
     a, z = t[r["i0"]], t[r["i1"] - 1]
     venue = str(m.get("venue") or "")
     what = " ".join(x for x in (str(m.get("symbol") or ""), str(m.get("tf") or ""), "on " + {"okx": "OKX"}.get(venue, venue.capitalize()) if venue else "") if x)
-    out = [f"{what or 'Candles'}: {day(a)} to {day(z)}, {r['i1'] - r['i0']:,} bars, fee {fee * 100:.4g}% a side"]
-    # the app's setting is 100 days, at most half the range, and none on fewer than 40 bars
-    kept = min(100.0, (z - a) / 86_400_000 / 2)
-    if r["i1"] == len(t) and r["i1"] - r["i0"] >= 40 and kept >= 1:
-        cut = next(i for i, x in enumerate(t) if x > z - kept * 86_400_000)
-        out.append(f"The last {kept:.0f} days are in this figure. The app keeps them unseen while you tune: leave them out with --to {cut}.")
-    return out
+    return f"{what or 'Candles'}: {day(a)} to {day(z)}, {r['i1'] - r['i0']:,} bars, fee {fee * 100:.4g}% a side"
+
+
+def _unseen_note(data, r: dict) -> str | None:
+    """The sentence for a figure that has unseen days in it, or None. Unseen are the last days the app would keep back of a test
+    that starts where this one did and goes to the end of the file (its setting is 100). One bar of them traded is enough:
+    a `--to` one bar before the end used to leave the sentence out, with nearly all of those days in the figure."""
+    from ._run import _unseen
+
+    cut, end, kept = _unseen(data, r["i0"], None, 100)
+    if r["i1"] <= cut:
+        return None
+    days = lambda x: max(0.1, round(x, 1))
+    held, kept = days(kept * (r["i1"] - cut) / (end - cut)), days(kept)
+    which = "The last" if held == kept else f"{held:g} of the last"
+    return f"{which} {kept:g} {'day' if kept == 1 else 'days'} {'is' if held == 1 else 'are'} in this figure. The app keeps them unseen while you tune: leave them out with --to {cut}."
 
 
 def _tiny(r: dict, cash: float, lev: float) -> int:
@@ -187,11 +196,11 @@ def main(argv=None) -> int:
         return 1
     # a run without a trade is no result: it says why, and a script that runs this sees it too
     none = r["n"] == 0
+    unseen = None if none else _unseen_note(data, r)
     if a.json:
-        print(json.dumps(r))
+        print(json.dumps({**r, "unseen_note": unseen}))
     else:
-        on, *kept = _on(data, r, a.fee)
-        print(on, flush=True)
+        print(_on(data, r, a.fee), flush=True)
     log = f'self.log holds {_run._count(len(r["log"]), "line")}: --json prints them.' if r["log"] and not a.json else None
     if none:
         print("\n".join(x for x in (r["note"], log) if x), file=sys.stderr)
@@ -210,7 +219,7 @@ def main(argv=None) -> int:
     small = _tiny(r, a.cash, a.leverage)
     if small:
         print(f'{small:,} {"order" if small == 1 else "orders"} of $1 or less. A plain number is dollars: buy(0.5) buys half a dollar. Half the balance is buy("50%").')
-    for line in (r["note"], log, *kept):
+    for line in (r["note"], log, unseen):
         if line:
             print(line)
     return 0

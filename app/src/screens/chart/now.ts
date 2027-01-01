@@ -10,8 +10,8 @@ export type Now = { price: number | null; why: string | null };
  *  order nobody trades at. This is the widest spread, as a share of the middle, at which it still counts. */
 export const WIDE = 0.02;
 
-/** What a venue's list says a market last traded at. Hyperliquid's list has the middle of the book there (crates/data/src/hyperliquid.rs),
- *  which is no help just when the middle is wrong. */
+/** What a venue's list says a market last traded at. Hyperliquid's list has the mark price there (crates/data/src/hyperliquid.rs),
+ *  which is no trade: with none heard the Chart says so. */
 export const lastOf = (venue: string, listed: number | null | undefined): number | null => (venue === 'hyperliquid' || !listed || !(listed > 0) ? null : listed);
 
 /** The price beside this book: its middle, else the newest trade heard, else the list's last price, else none.

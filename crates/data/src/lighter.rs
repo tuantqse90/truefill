@@ -127,6 +127,7 @@ fn parse_markets(details: &Value, rates: Option<&Value>) -> Result<Vec<Market>, 
             taker_fee: fig(&o["taker_fee"]) / 100.0,
             price_decimals: int(&o["price_decimals"]).or_else(|| int(&o["supported_price_decimals"])).unwrap_or(0).max(0) as u32,
             size_decimals: int(&o["size_decimals"]).or_else(|| int(&o["supported_size_decimals"])).unwrap_or(0).max(0) as u32,
+            stock: None,
         });
     }
     busiest_first(&mut out);

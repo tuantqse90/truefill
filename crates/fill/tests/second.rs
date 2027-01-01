@@ -97,7 +97,7 @@ fn no_order_does_better_than_the_recorded_book() {
             let worse = side as f64 * (paid - least) / least;
             assert!(worse >= -1e-9, "better than the book allowed ({least}): {what}");
             // dearer only by what trades on this side had taken since 2 s before the decision (the book may not show it yet)
-            let trades: Vec<(f64, f64)> = ev.iter().filter_map(|e| match e { Event::Trade { t: x, price, size, side: s } if *x >= t - 2_000 && *x <= arrives && *s == side => Some((*price, *size)), _ => None }).collect();
+            let trades: Vec<(f64, f64)> = ev.iter().filter_map(|e| match e { Event::Trade { t: x, price, size, side: s, .. } if *x >= t - 2_000 && *x <= arrives && *s == side => Some((*price, *size)), _ => None }).collect();
             let took: f64 = trades.iter().map(|x| x.1).sum();
             let through = trades.iter().map(|x| x.0).reduce(|a, b| if side > 0 { a.max(b) } else { a.min(b) });
             let left = after(&book, side, through, took);

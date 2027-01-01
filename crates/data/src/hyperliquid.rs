@@ -60,7 +60,9 @@ fn price_decimals(price: f64, size_decimals: u32) -> u32 {
 }
 
 /// Markets out of `[{universe: [{name, szDecimals, isDelisted?}]}, [{funding, openInterest, prevDayPx, dayNtlVlm,
-/// markPx, midPx}]]`, the two lists in the same order. `funding` is a share per hour; open interest is in coins.
+/// markPx, midPx}]]`, the two lists in the same order. The price is the mark price, which the venue makes out of several
+/// prices: the middle of the book is halfway to nowhere when one side of it is all but empty.
+/// `funding` is a share per hour; open interest is in coins.
 fn parse_markets(v: &Value) -> Result<Vec<Market>, Error> {
     let (Some(universe), Some(ctxs)) = (v[0]["universe"].as_array(), v[1].as_array()) else {
         return Err(Error::Shape("Hyperliquid's market list is not the two lists expected".into()));
@@ -72,23 +74,23 @@ fn parse_markets(v: &Value) -> Result<Vec<Market>, Error> {
         }
         let Some(name) = u["name"].as_str() else { continue };
         let mark = fig(&c["markPx"]);
-        let price = num(&c["midPx"]).unwrap_or(mark);
         let size_decimals = int(&u["szDecimals"]).unwrap_or(0).max(0) as u32;
         out.push(Market {
             venue: "hyperliquid".into(),
             symbol: name.to_string(),
             name: name.to_string(),
-            price,
+            price: mark,
             change_24h: match num(&c["prevDayPx"]) {
-                Some(prev) if prev > 0.0 => price / prev - 1.0,
+                Some(prev) if prev > 0.0 => mark / prev - 1.0,
                 _ => f64::NAN,
             },
             volume_24h: fig(&c["dayNtlVlm"]),
             funding: fig(&c["funding"]) * 100.0,
             open_interest: fig(&c["openInterest"]) * mark,
             taker_fee: TAKER_FEE,
-            price_decimals: price_decimals(price, size_decimals),
+            price_decimals: price_decimals(mark, size_decimals),
             size_decimals,
+            stock: None,
         });
     }
     busiest_first(&mut out);
@@ -299,9 +301,9 @@ mod tests {
         let list = parse_markets(&v).unwrap();
         assert_eq!(list.iter().map(|m| m.symbol.as_str()).collect::<Vec<_>>(), ["BTC", "SOL", "kPEPE"]);
         let sol = &list[1];
-        assert_eq!((sol.price, sol.size_decimals, sol.price_decimals, sol.taker_fee), (57.4165, 2, 3, 0.00045));
+        assert_eq!((sol.price, sol.size_decimals, sol.price_decimals, sol.taker_fee), (57.416, 2, 3, 0.00045));
         assert!((sol.funding - 0.00060548).abs() < 1e-12, "a share per hour, as percent: {}", sol.funding);
-        assert!((sol.change_24h - (57.4165 / 59.925 - 1.0)).abs() < 1e-12);
+        assert!((sol.change_24h - (57.416 / 59.925 - 1.0)).abs() < 1e-12);
         assert!((sol.open_interest - 4417129.52 * 57.416).abs() < 1e-3);
         assert_eq!((list[0].price_decimals, list[2].price_decimals, list[2].price), (0, 6, 0.003591));
         assert!(parse_markets(&json!({ "error": "x" })).is_err());

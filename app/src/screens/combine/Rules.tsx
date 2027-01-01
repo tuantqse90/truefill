@@ -1,6 +1,8 @@
 // Rules: a list of rules (an indicator, a way to read it, a level) on the left; on the right what trading them
 // together gave, the chart with one lane for every rule, and the result rule by rule. Every change is run again by
-// the host. At `combine/bot` the same screen stands under the sheet that turns the rules into a bot.
+// the host. At `combine/bot` the same screen stands under the sheet that turns the rules into a bot. The figures, the
+// trades and the account are of the days before the unseen ones. What the rules made on those stands in the sheet only:
+// a level is dragged here, and with that line beside it, it would be dragged until those days look good too.
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '../../app';
 import { Bars, fixPlots, nums, pane, PaneOut, Plot, ticks } from '../../chart/draw';
@@ -11,7 +13,7 @@ import { rpc, RpcError, useRpc } from '../../rpc';
 import { alpha, FONT, P } from '../../theme';
 import { B2, Card, Coin, Icon, Pills, useDebounced } from '../../ui';
 import BotSheet from './BotSheet';
-import { Choice, Fig, Frame, IconBtn, marks, px, Res, Row, Screen, Slide, title, Trouble, usd } from './parts';
+import { Choice, Fig, Frame, IconBtn, Kept, marks, px, Res, Row, Screen, Slide, title, Trouble, usd } from './parts';
 
 /** A rule as the person set it. What is left out (the way, the level, numbers) the host fills with its usual. */
 export type Spec = { uid: number; id: string; way?: string; lv?: number; p?: Record<string, number | string>; on: boolean };
@@ -22,7 +24,7 @@ type Rule = {
 };
 export type Run = Frame & {
   mode: 'all' | 'most'; rules: Rule[]; sig: number[]; ok: boolean;
-  all: Res & { trades: [number, number, number, number, number, number][]; eq: number[] }; search: Res | null; unseen: Res | null;
+  search: Res & { trades: [number, number, number, number, number, number][]; eq: number[] }; unseen: Res | null;
   steps: { say: string; res: Res | null }[];
 };
 type Doc = { name: string; mode: 'all' | 'most'; rules: Spec[] };
@@ -71,7 +73,7 @@ export default function Rules({ query }: { params: Params; query: URLSearchParam
   const opts = useRpc<Option[]>('combine.options');
   // keep what was changed, a little after the last change
   const keep = useDebounced(doc, 400);
-  useEffect(() => { if (keep && dirty.current) { dirty.current = false; rpc('combine.save', { name: keep.name, mode: keep.mode, rules: keep.rules }).catch(() => {}); } }, [keep]);
+  useEffect(() => { if (keep && dirty.current) { dirty.current = false; rpc('combine.save', { name: keep.name, mode: keep.mode, rules: keep.rules }).catch((e: RpcError) => setNote(`These rules could not be saved: ${e.message}`)); } }, [keep]);
 
   // the last answer stays on the screen while the next one is worked out, and when a change could not be run
   const [a, setA] = useState<Run | null>(null);
@@ -87,12 +89,19 @@ export default function Rules({ query }: { params: Params; query: URLSearchParam
   const view = useRef({ n: 420, to: 0 }), hov = useRef<[number, number] | null>(null), drag = useRef<[number, number] | null>(null), G = useRef<PaneOut | null>(null);
   const chart = useRef<SurfaceHandle>(null), badge = useRef<Record<number, HTMLSpanElement | null>>({}), when = useRef<HTMLSpanElement>(null), last = useRef<HTMLSpanElement>(null);
   const show = (s: string, n: number, ms: number) => clamp(s === 'All' ? n - 280 : Math.round(HOURS[s] * 36e5 / ms), Math.min(60, n), n);
+  // the trades and the account end where the unseen days begin, so weeks and months of the chart end there too
+  const edge = a && a.split < a.i1 ? a.split : null;
+  const look = (s: string, room?: number) => {
+    if (!d || d.n < 2) return;
+    const n = show(s, d.n, d.t[1] - d.t[0]);
+    view.current = { n, to: (edge === null || s === 'All' ? d.n : Math.max(edge, n)) + (room ?? n * 0.012) };
+  };
   useEffect(() => {
     if (!d || d.n < 2) return;
-    view.current = { n: show('2 weeks', d.n, d.t[1] - d.t[0]), to: d.n + 6 };
+    look('2 weeks', 6);
     setSpan('2 weeks');
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [d]);
+  }, [d, edge]);
   const tell = (i: number) => {
     if (!d) return;
     for (const s of doc?.rules || []) {
@@ -116,7 +125,7 @@ export default function Rules({ query }: { params: Params; query: URLSearchParam
     G.current = M;
     g.save(); g.beginPath(); g.rect(0, 0, W, H); g.clip();
     const big = vw.n > 1600;
-    for (const [side, ti, tj, inp, out, net] of a.all.trades) {
+    for (const [side, ti, tj, inp, out, net] of a.search.trades) {
       if (tj < v[0] || ti > v[1]) continue;
       const c = side > 0 ? p.up : p.dn, x = X(ti) - bw / 2, y = M.Y(inp), x2 = X(tj), y2 = M.Y(out);
       if (!big) {
@@ -143,7 +152,8 @@ export default function Rules({ query }: { params: Params; query: URLSearchParam
     };
     const cut = (t: string, mx: number) => { if (g.measureText(t).width <= mx) return t; while (t.length > 2 && g.measureText(t + '…').width > mx) t = t.slice(0, -1); return t + '…'; };
     let y = H + 4;
-    const at = hov.current && hov.current[0] < W ? clamp(M.at(hov.current[0]), 0, d.n - 1) : undefined, now = at ?? d.n - 1;
+    // with nothing pointed at, the last bar the figures hold
+    const at = hov.current && hov.current[0] < W ? clamp(M.at(hov.current[0]), 0, d.n - 1) : undefined, now = at ?? (edge ?? d.n) - 1;
     for (const r of L) {
       lane(r.vote!, y + 4, LH - 8, 0.5);
       g.fillStyle = word(r, now, false)[1]; g.beginPath(); g.arc(W + 15, y + LH / 2, 4, 0, 7); g.fill();
@@ -154,7 +164,7 @@ export default function Rules({ query }: { params: Params; query: URLSearchParam
     g.fillStyle = a.sig[now] > 0 ? p.up : a.sig[now] < 0 ? p.dn : p.low; g.beginPath(); g.arc(W + 15, y + AH / 2, 5, 0, 7); g.fill();
     g.font = '650 13px ' + FONT; g.fillStyle = p.ink; g.fillText((a.mode === 'all' ? 'All' : 'Most') + ' agree', W + 26, y + AH / 2);
     y += AH + 4;
-    const eq = a.all.eq, i0 = a.i0, e0 = Math.max(0, Math.floor(v[0]) - i0), e1 = Math.min(eq.length - 1, Math.ceil(v[1]) - i0);
+    const eq = a.search.eq, i0 = a.i0, e0 = Math.max(0, Math.floor(v[0]) - i0), e1 = Math.min(eq.length - 1, Math.ceil(v[1]) - i0);
     if (e1 > e0) {
       let lo = 1e9, hi = -1e9;
       for (let i = e0; i <= e1; i++) { lo = Math.min(lo, eq[i]); hi = Math.max(hi, eq[i]); }
@@ -167,11 +177,14 @@ export default function Rules({ query }: { params: Params; query: URLSearchParam
       g.lineTo(X(e1 + i0), y + EH); g.lineTo(X(e0 + i0), y + EH); g.fillStyle = alpha(p.ink, 0.07); g.fill(); g.restore();
     }
     g.font = '500 12px ' + FONT; g.fillStyle = p.mid; g.fillText('Account', W + 10, y + EH / 2 - 9);
-    g.font = '650 15px ' + FONT; g.fillStyle = p.ink; g.fillText('$' + fix(Math.round(eq[clamp(now - i0, 0, eq.length - 1)]), 0), W + 10, y + EH / 2 + 9);
-    if (a.split < a.i1 && vis(a.split)) {
-      const x = Math.round(X(a.split)) + 0.5, r = x < W - 130;
+    // the account is not known on the unseen days
+    if (edge === null || now < edge) { g.font = '650 15px ' + FONT; g.fillStyle = p.ink; g.fillText('$' + fix(Math.round(eq[clamp(now - i0, 0, eq.length - 1)]), 0), W + 10, y + EH / 2 + 9); }
+    if (edge !== null && vis(edge)) {
+      const x = Math.round(X(edge)) + 0.5, r = x < W - 150;
       g.strokeStyle = p.yel; g.lineWidth = 1.5; g.beginPath(); g.moveTo(x, 0); g.lineTo(x, h - bt); g.stroke();
-      g.font = '600 12px ' + FONT; g.textAlign = r ? 'left' : 'right'; g.fillStyle = p.yel; g.fillText(`Last ${Math.round(a.days.unseen)} days`, x + (r ? 8 : -8), H - 14); g.textAlign = 'left';
+      g.font = '600 12px ' + FONT; const t = 'Unseen days from here', tw = g.measureText(t).width, tx = r ? x + 8 : x - 8 - tw;
+      // on a ground of its own: trades and lines run through here
+      g.fillStyle = alpha(p.well, 0.88); g.beginPath(); g.roundRect(tx - 5, H - 24, tw + 10, 20, 4); g.fill(); g.textAlign = 'left'; g.fillStyle = p.tr; g.fillText(t, tx, H - 14);
     }
     g.strokeStyle = p.ln; g.lineWidth = 1; g.beginPath();
     for (const q of [H + 0.5, h - bt + 0.5]) { g.moveTo(0, Math.round(q) + 0.5); g.lineTo(w, Math.round(q) + 0.5); }
@@ -206,14 +219,15 @@ export default function Rules({ query }: { params: Params; query: URLSearchParam
   if (fail && !doc) return <Screen on="rules"><Trouble error={fail} market={m} /></Screen>;
   if ((run.error && !a) || bars.error) return <Screen on="rules"><Trouble error={(bars.error || run.error)!} market={m} /></Screen>;
 
-  const ok = !!a && a.ok, tone = (x: number) => (x > 0 ? 'var(--up)' : x < 0 ? 'var(--dn)' : 'var(--ink)');
-  const cash = (r: Res | null) => (r ? (r.net ? usd(r.net) : '$0') : 'none');
+  const ok = !!a && a.ok, z = a?.search;
   const shown = (opts.data || []).filter((o) => (o.name + ' ' + o.py + ' ' + o.about).toLowerCase().includes(find.trim().toLowerCase()));
   const again = () => chart.current?.paint();
+  // Aroon has no middle to mirror a level around (`mid_of` in rules.rs): read that way it never says down
+  const buys = (doc?.rules || []).some((s) => { const way = s.way ?? by.get(s.uid)?.way; return s.on && s.id === 'aroon' && (way === 'over' || way === 'dip'); });
 
   const left = (
     <Card style={{ position: 'relative' }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '12px 14px 10px' }}>
+      <div title="Filters always have to pass." style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '12px 14px 10px' }}>
         <span style={{ fontSize: 17, fontWeight: 650, letterSpacing: '-.02em', whiteSpace: 'nowrap' }}>Trade when</span>
         <Pills<'all' | 'most'> list={[['all', 'All'], ['most', 'Most']]} value={doc?.mode || 'all'} onChange={(v) => change((x) => ({ ...x, mode: v }))} label="How many rules must agree" />
         <span style={{ fontSize: 17, fontWeight: 650, letterSpacing: '-.02em' }}>agree</span>
@@ -226,7 +240,7 @@ export default function Rules({ query }: { params: Params; query: URLSearchParam
             return (
               <section key={s.uid} aria-label={name} style={{ background: 'var(--rai)', borderRadius: 12, padding: '10px 14px 12px', opacity: s.on ? 1 : 0.5 }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, height: 30 }}>
-                  <span style={{ fontSize: 17, fontWeight: 650, letterSpacing: '-.02em', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{name}</span>
+                  <span title={r?.say} style={{ fontSize: 17, fontWeight: 650, letterSpacing: '-.02em', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{name}</span>
                   <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--mid)' }}>{r?.role}</span>
                   <span style={{ flex: 1 }} />
                   <span ref={(el) => { badge.current[s.uid] = el; }} style={{ fontSize: 14, fontWeight: 650, whiteSpace: 'nowrap' }} />
@@ -242,7 +256,7 @@ export default function Rules({ query }: { params: Params; query: URLSearchParam
         </div>
         {doc && doc.rules.length < 12 ? <B2 icon="plus" h={44} style={{ width: '100%', marginTop: 8, justifyContent: 'center' }} onClick={() => { setFind(''); setPick(true); setTimeout(() => findBox.current?.focus({ preventScroll: true }), 0); }}>Add a rule</B2> : null}
       </div>
-      <div style={{ padding: '11px 16px', borderTop: '1px solid var(--ln)', fontSize: 12.5, color: 'var(--mid)' }}>Shorts use the same rules, mirrored. Stop 2%, take 4%.</div>
+      <div style={{ padding: '11px 16px', borderTop: '1px solid var(--ln)', fontSize: 12.5, color: 'var(--mid)' }}>{buys ? 'Aroon above or below a level only buys. The other rules sell too, mirrored.' : 'Shorts use the same rules, mirrored.'} Stop 2%, take 4%.</div>
       {pick ? (
         <div style={{ position: 'absolute', inset: 0, background: 'var(--pan)', display: 'flex', flexDirection: 'column', borderRadius: 12 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '12px 12px 10px' }}>
@@ -267,22 +281,23 @@ export default function Rules({ query }: { params: Params; query: URLSearchParam
   );
 
   const hero = (
-    <div style={{ borderRadius: 12, padding: '14px 18px', display: 'flex', flexDirection: 'column', justifyContent: 'space-between', background: !a ? 'var(--pan)' : a.all.n ? (a.all.net > 0 ? 'var(--up)' : 'var(--dn)') : 'var(--ln)', color: a && a.all.n ? 'var(--inkon)' : 'var(--ink)' }}>
-      <span style={{ fontSize: 46, lineHeight: 0.95, fontWeight: 650, letterSpacing: '-.05em', minHeight: 44 }}>{a ? (a.all.n ? usd(a.all.net) : '$0') : ''}</span>
-      <span style={{ fontSize: 13.5, fontWeight: 600 }}>{a ? `on ${money(a.cap, 0, false)} in ${Math.round(a.days.all)} days` : ''}</span>
+    <div style={{ borderRadius: 12, padding: '14px 18px', display: 'flex', flexDirection: 'column', justifyContent: 'space-between', background: !z ? 'var(--pan)' : z.n ? (z.net > 0 ? 'var(--up)' : 'var(--dn)') : 'var(--ln)', color: z?.n ? 'var(--inkon)' : 'var(--ink)' }}>
+      <span style={{ fontSize: 46, lineHeight: 0.95, fontWeight: 650, letterSpacing: '-.05em', minHeight: 44 }}>{z ? (z.n ? usd(z.net) : '$0') : ''}</span>
+      <div>
+        <div style={{ fontSize: 13.5, fontWeight: 600 }}>{a ? `on ${money(a.cap, 0, false)} in ${Math.round(a.days.search)} days` : ''}</div>
+        {a ? <Kept f={a} /> : null}
+      </div>
     </div>
   );
   const right = (
     <div style={{ minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column', gap: 8 }}>
-      <div style={{ display: 'grid', gridTemplateColumns: '286px minmax(0,1fr)', gap: 8, height: 100, flex: 'none' }}>
+      <div style={{ display: 'grid', gridTemplateColumns: '344px minmax(0,1fr)', gap: 8, height: 112, flex: 'none' }}>
         {hero}
         <Card>
-          <div style={{ flex: 1, display: 'grid', gridTemplateColumns: 'repeat(5,auto)', justifyContent: 'space-between', alignItems: 'center', padding: '0 26px 0 22px' }}>
-            <Fig v={a ? cash(a.search) : ''} c={a && a.search ? tone(a.search.net) : undefined} l={a ? `First ${Math.round(a.days.search)} days` : 'First days'} />
-            <Fig v={a ? cash(a.unseen) : ''} c={a && a.unseen ? tone(a.unseen.net) : undefined} l={a ? `Last ${Math.round(a.days.unseen)} days, unseen` : 'Last days, unseen'} />
-            <Fig v={a ? String(a.all.n) : ''} l="Trades" />
-            <Fig v={a ? (a.all.n ? Math.round(a.all.win * 100) + '%' : '0%') : ''} l="Won" />
-            <Fig v={a ? (a.all.n ? '-' + (a.all.dd * 100).toFixed(0) + '%' : '0%') : ''} l="Worst drop" />
+          <div style={{ flex: 1, display: 'grid', gridTemplateColumns: 'repeat(3,minmax(0,1fr))', alignItems: 'center', padding: '0 22px' }}>
+            <Fig v={z ? String(z.n) : ''} l="Trades" />
+            <Fig v={z ? (z.n ? Math.round(z.win * 100) + '%' : '0%') : ''} l="Won" />
+            <Fig v={z ? (z.n ? '-' + (z.dd * 100).toFixed(0) + '%' : '0%') : ''} l="Worst drop" />
           </div>
         </Card>
       </div>
@@ -293,7 +308,7 @@ export default function Rules({ query }: { params: Params; query: URLSearchParam
           <span ref={when} style={{ fontSize: 13, color: 'var(--mid)' }} />
           <span ref={last} style={{ fontSize: 15, fontWeight: 650 }} />
           <span style={{ flex: 1 }} />
-          <Pills list={SPANS} value={span} label="How much of the chart" onChange={(s) => { setSpan(s); if (d && d.n > 1) { const n = show(s, d.n, d.t[1] - d.t[0]); view.current = { n, to: d.n + n * 0.012 }; } }} />
+          <Pills list={SPANS} value={span} label="How much of the chart" onChange={(k) => { setSpan(k); look(k); }} />
         </div>
         <div style={{ flex: 1, minHeight: 0 }}>
           <Surface ref={chart} paint={paint} label="Price, one lane for every rule, and the hours when all agree" style={{ cursor: 'crosshair' }}

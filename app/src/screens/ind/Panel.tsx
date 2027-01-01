@@ -46,7 +46,7 @@ export function IndicatorsPanel({ onClose }: { onClose: () => void }) {
   const many = useRpc<Answer[]>(L ? 'ind.many' : null, { market: m, last: LAST, list: ids.map((id) => ({ id })) }, [ids.length, mk]);
   const by = useMemo(() => { const o: Record<string, Answer> = {}; if (many.data && bars.raw) for (const a of many.data) if (a.error || a.from === bars.raw.from) o[a.id] = a; return o; }, [many.data, bars.raw]);
   // the ones on the chart, as they are set (a hidden one is still named and still has a value here)
-  const mine = useRpc<Answer[]>('ind.many', { market: m, last: 2, list: list.map(({ id, p, col, lv }) => ({ id, p, col, lv })) }, [JSON.stringify(list.map(({ id, p, col, lv }) => [id, p, col, lv])), mk]);
+  const mine = useRpc<Answer[]>('ind.many', { market: m, last: 2, list: list.map(({ id, p, col, lv, on }) => ({ id, p, col, lv, on })) }, [JSON.stringify(list.map(({ id, p, col, lv, on }) => [id, p, col, lv, on])), mk]);
   const onChart = new Set(list.map((s) => s.id));
   const cur = useRef(list); cur.current = list;
   const flip = useCallback((id: string) => { const l = cur.current; void put(l.some((s) => s.id === id) ? l.filter((s) => s.id !== id) : [...l, { id } as Spec]); }, [put]);
@@ -72,7 +72,8 @@ export function IndicatorsPanel({ onClose }: { onClose: () => void }) {
             const a = same ? same[k] : null, x = L?.indicators.find((i) => i.id === s.id);
             const c0 = a && !a.error ? (a.plots.find((e: any) => typeof e.col === 'string' && e.col !== 'ud') || {}).col : null;
             const v = a && !a.error ? a.value[a.value.length - 1] : null;
-            const name = a && !a.error ? a.label : x?.name || s.id;   // without the host's answer, the plain name: the usual label would show the wrong numbers
+            const under = s.on ? L?.indicators.find((i) => i.id === s.on!.id)?.name : null;   // one from Stacked reads another one, not the price
+            const name = (a && !a.error ? a.label : x?.name || s.id) + (under ? ` on ${under}` : '');   // without the host's answer, the plain name: the usual label would show the wrong numbers
             return (
               <div key={k} data-mine={s.id} style={{ display: 'flex', alignItems: 'center', gap: 7, height: 30, padding: '0 2px 0 8px', borderRadius: 7, fontSize: 13, fontWeight: 600, color: s.hide ? 'var(--low)' : 'var(--ink)', whiteSpace: 'nowrap' }}>
                 <span style={{ width: 8, height: 8, borderRadius: '50%', flex: 'none', background: c0 ? css(c0) : 'var(--up)', opacity: s.hide ? 0.4 : 1 }} />

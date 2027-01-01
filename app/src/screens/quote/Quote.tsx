@@ -13,7 +13,7 @@ import { A, go, Screen } from '../../router';
 import { rpc, useEvents, useJob } from '../../rpc';
 import { alpha, FONT, P } from '../../theme';
 import { B2, baseOf, Card, Coin, Confirm, Grow, Icon, Named, Note, Panel, Pills } from '../../ui';
-import { OldNote, oldSaid } from '../fill/Old';
+import { OldNote, oldSaid, UnreadNote } from '../fill/Old';
 import { px } from '../paper/parts';
 import { Maker, Mk, Point, Prog, QFill, Quoted, QuoteState, Rule, Run, RunRow, Sides } from './types';
 
@@ -59,9 +59,9 @@ function Num({ label, value, onChange, after }: { label: string; value: string; 
     </label>
   );
 }
-function Pick<T extends string>({ label, value, list, onChange }: { label: string; value: T; list: [T, string][]; onChange: (v: T) => void }) {
+function Pick<T extends string>({ label, value, list, onChange, title }: { label: string; value: T; list: [T, string][]; onChange: (v: T) => void; title?: string }) {
   return (
-    <span style={{ position: 'relative', display: 'block', minWidth: 0 }}>
+    <span title={title} style={{ position: 'relative', display: 'block', minWidth: 0 }}>
       <select aria-label={label} value={value} onChange={(e) => onChange(e.target.value as T)} style={{ ...box, appearance: 'none', WebkitAppearance: 'none', paddingRight: 26 }}>
         {list.map(([v, t]) => <option key={v} value={v}>{t}</option>)}
       </select>
@@ -70,22 +70,39 @@ function Pick<T extends string>({ label, value, list, onChange }: { label: strin
   );
 }
 
+/** What a run on this venue does not count, for the tooltips over its delays. */
+const leftOut = (venue: string) => [
+  "Every wait counts from the venue's own time stamp: the time the book takes to reach you is not in it.",
+  venue === 'kuru' ? 'Kuru is a spot market: a quote to sell needs coins of your own.' : 'Funding on what is held is left out.',
+  ...(venue === 'lighter' ? ['A Standard account on Lighter may send 40 new orders and 40 cancels a minute. A run does not hold to that.'] : []),
+].join(' ');
+/** New orders and cancels a minute, when a run on Lighter without a fee sent more of one than its Standard account may. */
+const overLimit = (run: Run): [number, number] | null => {
+  const q = run.answer, min = q.covered_ms / 60_000;
+  if (run.market.venue !== 'lighter' || run.cfg.maker_fee !== 0 || min < 1 || Math.max(q.orders, q.cancels) / min <= 40) return null;
+  return [Math.round(q.orders / min), Math.round(q.cancels / min)];
+};
+
 /** The rule, the market and the stretch, and the two ways to run it. */
 function Setup({ st, form, setForm, onMarket, onTest, onLive, busy, err, quiet }: {
   st: QuoteState; form: Form; setForm: (f: Form) => void; onMarket: (m: Mk) => void; onTest: () => void; onLive: () => void; busy: boolean; err: string | null; quiet: boolean;
 }) {
   const m = st.market as Mk, list: Mk[] = st.markets.some((x) => same(x, m)) ? st.markets : [m, ...st.markets];
   const key = (x: Mk) => `${x.venue}/${x.symbol}`, str = st.stretches || [], up = (p: Partial<Form>) => setForm({ ...form, ...p });
-  const stretchList: [string, string][] = [...str.map(([a, b], k): [string, string] => [String(k), `${dtime(a)} to ${clock(b)}, ${span(b - a)}`]).reverse(), ...(str.length > 1 ? [['all', 'Every recorded stretch'] as [string, string]] : [])];
+  const stretchList: [string, string][] = [...str.map(([a, b], k): [string, string] => [String(k), `${dtime(a)} to ${dday(a) === dday(b) ? clock(b) : dtime(b)}, ${span(b - a)}`]).reverse(), ...(str.length > 1 ? [['all', 'Every recorded stretch'] as [string, string]] : [])];
   const pick = form.stretch < 0 ? String(str.length - 1) : form.stretch >= str.length ? 'all' : String(form.stretch);
   const makers = st.makers || [], bot = makerOf(st, form);
+  // the test a new one takes the place of, when as many are here as are kept
+  const tests = st.runs.filter((r) => r.kind === 'test');
+  const oldest = st.keep_tests && tests.length >= st.keep_tests ? tests.reduce((a, b) => (b.t < a.t ? b : a)) : null;
   return (
     <Card style={{ padding: 16, gap: 10, flex: 'none' }}>
       <div style={{ fontSize: 15, fontWeight: 650 }}>Market making on paper</div>
       <div style={{ fontSize: 12.5, color: 'var(--mid)', lineHeight: 1.5 }}>A bid and an ask around the mid, on the venue's real book: they wait in its queue, fill when trades reach them, and take time to move. No order is ever sent.</div>
       <div style={{ display: 'grid', gridTemplateColumns: '22px minmax(0,1fr)', gap: 8, alignItems: 'center' }}><Coin s={m.symbol} z={22} />
         <Pick label="Market" value={key(m)} list={list.map((x) => [key(x), mkName(x)])} onChange={(v) => { const x = list.find((y) => key(y) === v); if (x) onMarket(x); }} /></div>
-      {str.length ? <Pick label="Stretch" value={pick} list={stretchList} onChange={(v) => up({ stretch: v === 'all' ? str.length : +v })} /> : null}
+      {str.length ? <Pick label="Stretch" value={pick} list={stretchList} onChange={(v) => up({ stretch: v === 'all' ? str.length : +v })}
+        title={str.length > 1 ? 'With every recorded stretch, days without a recording are not in the time. What is held over them is in the profit.' : undefined} /> : null}
       <Pick label="Quotes by" value={bot ? form.by : ''} list={[['', 'The rule below'], ...makers.map((b): [string, string] => [makerKey(b), `${b.name}, ${b.file}`])]} onChange={(v) => up({ by: v })} />
       {bot ? (
         <div style={{ fontSize: 12.5, color: 'var(--mid)', lineHeight: 1.5 }}>
@@ -100,7 +117,7 @@ function Setup({ st, form, setForm, onMarket, onTest, onLive, busy, err, quiet }
       </>}
       <Num label="Maker fee" value={form.fee} onChange={(v) => up({ fee: v })} after={<span style={{ fontSize: 12, color: 'var(--low)', width: 34 }}>%</span>} />
       {bot ? null : <Pills<Sides> list={[['both', 'Both sides'], ['bid', 'Bid only'], ['ask', 'Ask only']]} value={form.sides} onChange={(v) => up({ sides: v })} label="Sides" />}
-      <div style={{ fontSize: 12, color: 'var(--low)', lineHeight: 1.5 }}>
+      <div title={leftOut(m.venue)} style={{ fontSize: 12, color: 'var(--low)', lineHeight: 1.5 }}>
         {st.fee_note} A quote reaches the book {st.submit_ms} ms after it is decided, a cancel takes {st.cancel_ms} ms. {st.delay_note}
       </div>
       {err ? <div role="alert" style={{ fontSize: 12.5, color: 'var(--dn)' }}>{err}</div> : null}
@@ -108,7 +125,8 @@ function Setup({ st, form, setForm, onMarket, onTest, onLive, busy, err, quiet }
         <B2 kind={quiet ? 'plain' : 'main'} icon="layers" onClick={onTest} disabled={busy || !str.length} style={{ flex: 1 }}>Test on the recording</B2>
         {st.live ? <B2 icon="play" onClick={onLive} disabled={busy}>Live</B2> : null}
       </div>
-      {!str.length ? <div style={{ fontSize: 12, color: 'var(--low)', lineHeight: 1.5 }}>There is no recording of {baseOf(m.symbol)} yet. Record its book from True fill or Data, or quote it live.</div> : null}
+      {oldest ? <div title={`${mkName(oldest.market)}. Live quote bots are not counted.`} style={{ fontSize: 12, color: 'var(--mid)', lineHeight: 1.5 }}>{st.keep_tests} tests are kept. The next one replaces the oldest, made {dtime(oldest.t)} UTC.</div> : null}
+      {!str.length ? <div style={{ fontSize: 12, color: 'var(--low)', lineHeight: 1.5 }}>There is no recording of {baseOf(m.symbol)} yet. Press Record in the chart's Depth panel{st.past ? ", get past days under a bot's True fill" : ''}, or quote it live.</div> : null}
       {!makers.length ? <div style={{ fontSize: 12, color: 'var(--low)', lineHeight: 1.5 }}>A maker bot of your own can quote instead of the rule: a class that extends Maker, in any bot file. <A to="docs" style={{ color: 'var(--ink)', fontWeight: 600 }}>How to write one</A></div> : null}
     </Card>
   );
@@ -176,17 +194,24 @@ function paintRun(g: CanvasRenderingContext2D, w: number, h: number, pts: Point[
 }
 
 /** The answer: profit marked to the mid, in yellow, and the three things it is made of. */
-function Headline({ q }: { q: Quoted }) {
-  const wide = q.spread_bps !== null && q.spread_bps > 100 && q.inv !== 0;
+function Headline({ q, bot }: { q: Quoted; bot: boolean }) {
+  const before = q.apart_ms === null, far = q.spread_bps === null || q.spread_bps > 200;
+  const wide = before && q.spread_bps !== null && q.spread_bps > 100 && q.inv !== 0;
+  // the whole time without a middle: the rule had nothing to quote around
+  const never = !before && q.covered_ms > 0 && q.apart_ms! >= q.covered_ms * 0.999;
+  const last = !before && far && q.inv !== 0 && q.mid !== null;
   const parts: [string, number | null][] = [['Spread earned', q.edge], ['Inventory moves', q.moves], ['Fees', -q.fees]];
   const most = Math.max(...parts.map((x) => Math.abs(x[1] ?? 0)), 1e-9);
   return (
     <div style={{ ...R, background: 'var(--yel)', color: INK, padding: '14px 18px 16px', display: 'grid', gridTemplateColumns: 'auto minmax(0,1fr)', gap: 36, alignItems: 'end' }}>
       <div>
-        <div style={{ fontSize: 14, fontWeight: 600 }}>Profit, marked to the mid</div>
+        <div style={{ fontSize: 14, fontWeight: 600 }}>{last ? 'Profit, at the last price' : 'Profit, marked to the mid'}</div>
         <div style={{ fontSize: 96, lineHeight: 0.95, fontWeight: 700, letterSpacing: '-.06em', margin: '6px 0 6px -4px', whiteSpace: 'nowrap' }}>{q.pnl === null ? 'none' : money(q.pnl, 2)}</div>
         <div style={{ fontSize: 13, fontWeight: 600 }}>{q.pnl_bps === null ? 'Nothing traded' : `${bps(q.pnl_bps)} of the ${money(q.volume, 0, false)} traded`}{q.pnl_touch === null || q.inv === 0 ? '' : `, ${money(q.pnl_touch, 2)} at the touch`}</div>
         {wide ? <div style={{ fontSize: 12.5, fontWeight: 600, marginTop: 6, maxWidth: 520 }}>The book's spread at the end is {fix(q.spread_bps as number, 0)} bps: the mid is far from both sides, so the figure at the touch ({q.touch === null ? '' : px(q.touch)}) is the one to trust.</div> : null}
+        {(q.still_share ?? 0) >= 0.0005 && !never ? <div style={{ fontSize: 12.5, fontWeight: 600, marginTop: 6, maxWidth: 520 }}>The rule stood still for {pct(q.still_share as number, (q.still_share as number) < 0.1 ? 1 : 0, false)} of the time, while the two sides of the order book stood more than 2% apart or one was empty.</div> : null}
+        {never && !bot ? <div style={{ fontSize: 12.5, fontWeight: 600, marginTop: 6, maxWidth: 520 }}>All the time the two sides of this order book stood more than 2% apart or one was empty. A rule has no middle to quote around there.</div> : null}
+        {last ? <div style={{ fontSize: 12.5, fontWeight: 600, marginTop: 6, maxWidth: 520 }}>At the end the order book had no middle, so what is held is valued at the last price, {px(q.mid as number)}.</div> : null}
       </div>
       <div style={{ display: 'grid', gap: 6, paddingBottom: 2 }}>
         {parts.map(([l, v]) => (
@@ -217,6 +242,7 @@ function Figures({ q, symbol }: { q: Quoted; symbol: string }) {
       {f('Quoted, bid', q.bid_share === null ? '' : pct(q.bid_share, 0, false), 'of the time', 'var(--up)')}
       {f('Quoted, ask', q.ask_share === null ? '' : pct(q.ask_share, 0, false), 'of the time', 'var(--dn)')}
       {f('Quotes sent', String(q.orders), `${q.cancels} cancelled, ${q.refused} refused`)}
+      {q.apart_n ? f('Book too thin', pct(q.apart_share ?? 0, (q.apart_share ?? 0) < 0.1 ? 1 : 0, false), `of the time, ${q.apart_n} ${q.apart_n === 1 ? 'time' : 'times'}`) : null}
       {f('Book known', span(q.covered_ms), q.holes ? `${q.holes} ${q.holes === 1 ? 'hole' : 'holes'} left out` : 'no hole')}
     </Card>
   );
@@ -271,6 +297,7 @@ function Shown({ run, onStop, onDelete, onAgain }: { run: Run; onStop: () => voi
   const q = run.answer, c = run.cfg, r = c.rule, m = run.market, b = run.bot;
   const by = b ? `Quoted by ${b.name} (${b.file})${q.looks ? `, asked ${q.looks.toLocaleString('en-US')} times` : ''}`
     : `${'bps' in r.spread ? r.spread.bps + ' bps' : r.spread.ticks + (r.spread.ticks === 1 ? ' tick' : ' ticks')} from the mid, ${'usd' in r.size ? money(r.size.usd, 0, false) : coins(r.size.coins) + ' ' + baseOf(m.symbol)} a quote${r.sides === 'both' ? '' : r.sides === 'bid' ? ', bid only' : ', ask only'}`;
+  const over = overLimit(run);
   const how = `${by}, maker fee ${pct(c.maker_fee, 3, false)}${run.fee_from === 'unknown' ? ' (not known)' : run.fee_from === 'set' ? ' (set)' : run.fee_from === 'chain' ? ' (from the chain)' : ''}`;
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minHeight: 0, minWidth: 0 }}>
@@ -289,6 +316,7 @@ function Shown({ run, onStop, onDelete, onAgain }: { run: Run; onStop: () => voi
         {run.on ? <B2 icon="stop" onClick={onStop}>Stop</B2> : <B2 kind="ghost" icon="trash" onClick={onDelete}>Delete</B2>}
       </Card>
       {run.old ? <OldNote old={run.old} venue={m.venue} onAgain={onAgain} /> : null}
+      <UnreadNote files={run.unread} />
       {run.error ? (
         <Card style={{ padding: '12px 18px', gap: 4, flex: 'none', background: 'var(--dn)', color: 'var(--inkon)' }}>
           <div style={{ fontSize: 14, fontWeight: 650 }}>{run.error.title || 'Stopped'}{run.error.here && run.error.line ? `, line ${run.error.line}` : ''}: {run.error.short}</div>
@@ -296,7 +324,7 @@ function Shown({ run, onStop, onDelete, onAgain }: { run: Run; onStop: () => voi
           {b ? <A to={botPath(b.file, 'code')} style={{ fontSize: 12.5, fontWeight: 650, color: 'var(--inkon)', textDecoration: 'underline' }}>Open its code</A> : null}
         </Card>
       ) : null}
-      <Headline q={q} />
+      <Headline q={q} bot={!!b} />
       <Figures q={q} symbol={m.symbol} />
       <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0,1fr) 330px', gap: 8, minHeight: 0, flex: 1 }}>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minHeight: 0 }}>
@@ -306,14 +334,19 @@ function Shown({ run, onStop, onDelete, onAgain }: { run: Run; onStop: () => voi
           </Card>
           <Fills list={q.fills} total={q.fills_n} />
         </div>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minHeight: 0 }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minHeight: 0, overflowY: 'auto' }}>
           <Markouts q={q} />
           <Card style={{ padding: '12px 16px', gap: 6, fontSize: 12.5, color: 'var(--mid)', lineHeight: 1.5, flex: 'none' }}>
             <div style={{ color: 'var(--ink)', fontWeight: 600 }}>How it was filled</div>
-            <div>Each quote joined the back of its price's queue and filled only when trades took what was ahead of it, or when the book moved through it. A quote reached the book {c.submit_ms} ms after it was decided and a cancel took {c.cancel_ms} ms; a quote that would have taken was refused. The public book shows how much waits at a price, not who leaves, so the place in the queue is an estimate: a real order can fill sooner or later. Prices are on the book's step of {q.tick === null ? 'the book' : q.tick}.</div>
-            {b ? <div>{b.name} was asked every so often, when one of its quotes filled and when the best price moved, and chose the quotes; a quote at a price it already had kept its place.</div>
-              : <div>The most to hold stops a quote that would add to what is held, valued at the mid when the quote is sent. It never sells what is held.</div>}
-            {q.holes ? <div>A gap of more than {c.gap_ms / 1000} s with no word from the venue is a hole: every quote is taken as gone, and its time is left out.{m.venue === 'hyperliquid' && run.kind === 'test' ? ' A recording made before Truefill 0.1.5 can not tell a cut line from a market where nothing changed, so some of these holes may be a quiet market.' : ''}</div> : null}
+            {over ? <div style={{ color: 'var(--ink)' }}>This run sent {over[0]} new quotes and {over[1]} cancels a minute. Lighter's Standard account, the one without a fee, may send 40 of each, so it could not do this run.</div> : null}
+            <div title={leftOut(m.venue)}>Each quote joined the back of its price's queue and filled only when trades took what was ahead of it or went past its price, or when the book moved to it or through it. A quote reached the book {c.submit_ms} ms after it was decided and a cancel took {c.cancel_ms} ms; a quote that would have taken was refused. The public book shows how much waits at a price, not who leaves, so the place in the queue is an estimate: a real order can fill sooner or later.{q.tick === null ? '' : ` Prices are on the book's step of ${q.tick}.`}</div>
+            {q.fills_n && typeof q.no_trade_n === 'number' ? <div>{q.no_trade_n
+              ? `${q.no_trade_n.toLocaleString('en-US')} of ${q.fills_n.toLocaleString('en-US')} fills came from the other side of the book moving to the quote or past it, not from a trade. Some venues show the trade just after, so this is the most it can be. A real quote may not fill then: the more of them, the less this profit says.`
+              : 'Every fill came from a trade at the quote or through it.'}</div> : null}
+            {b ? <div>{b.name} was asked at the moments it asks for, and chose the quotes; a quote at a price it already had kept its place.</div>
+              : r.max_inv > 0 ? <div>Near the most to hold{'usd' in r.size ? ', valued at the mid,' : ''} a quote gets smaller, and at it none is sent on that side. It never sells what is held.</div>
+              : <div>Nothing limits what is held.</div>}
+            {q.holes ? <div>A gap of more than {c.gap_ms / 1000} s with no word from the venue is a hole: every quote is taken as gone, and its time is left out. What is held over it is in the profit.{m.venue === 'hyperliquid' && run.kind === 'test' ? ' A recording made before Truefill 0.1.5 can not tell a cut line from a market where nothing changed, so some of these holes may be a quiet market.' : ''}</div> : null}
             {run.kind === 'live' && m.venue === 'hyperliquid' && before015(run.made_by) ? <div>This bot was started with Truefill {run.made_by || '0.1.3 or older'}. Up to 0.1.4, minutes in which nothing changed were left out, as if the line was lost. Since 0.1.5 they count as trading time. Start a new bot for a result counted one way.</div> : null}
           </Card>
           {run.printed ? (
@@ -434,8 +467,8 @@ const Quote: Screen = ({ params, query }) => {
   if (!st) return <div style={{ flex: 1 }} />;
   if (!st.market || !form) {
     return (
-      <Note title="Market making needs an order book" action={<B2 kind="main" icon="db" to="data">Open Data</B2>}>
-        Record a market's order book, or read a past day of it, and a quoting rule can be tested on it here. The chart's market is one that came from a file, which has no book.
+      <Note title="Market making needs an order book" action={<B2 kind="main" icon="chart" to="">Open the chart</B2>}>
+        The chart's market came from a file, which has no order book. Open a venue's market there and press Record in the Depth panel: a quoting rule can then be tested on it here.
       </Note>
     );
   }
@@ -446,10 +479,10 @@ const Quote: Screen = ({ params, query }) => {
       <Card style={{ padding: 28, gap: 10, alignSelf: 'start' }}>
         <Named s={st.market.symbol} z={24} gap={10} style={{ fontSize: 20, fontWeight: 650, letterSpacing: '-.02em' }}>Test a quoting rule on {mkName(st.market)}</Named>
         <div style={{ fontSize: 13.5, color: 'var(--mid)', lineHeight: 1.6, maxWidth: 640 }}>
-          The rule keeps a bid and an ask around the mid and moves them as the book moves. Each quote waits its turn in the recorded queue, so a fill is one the venue would have given, and the time a cancel takes is time a quote can still be hit. The answer is the profit marked to the mid, the spread it earned, what holding the inventory cost, and how each fill looked a second, ten seconds and a minute later.
+          The rule keeps a bid and an ask around the mid and moves them as the book moves. Each quote waits its turn in the recorded queue, where its place is an estimate, and the time a cancel takes is time a quote can still be hit. The answer is the profit marked to the mid, the spread it earned, what holding the inventory cost, and how each fill looked a second, ten seconds and a minute later.
         </div>
         <div style={{ fontSize: 13.5, color: 'var(--mid)', lineHeight: 1.6, maxWidth: 640 }}>
-          A maker bot of yours can choose the quotes instead: it is asked when it may act, sees the book and what it holds, and the same queue fills its quotes. Pick it under Quotes by.
+          A maker bot of yours can choose the quotes instead: it is asked when it may act, sees the book and what it holds, and the same queue fills its quotes. Pick it in the menu that says The rule below.
         </div>
       </Card>
     );

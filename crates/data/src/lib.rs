@@ -27,8 +27,8 @@ mod store;
 use serde::{Deserialize, Deserializer, Serialize};
 
 pub use binance::Binance;
-pub use error::Error;
-pub use fetch::{download, fill_gaps, Progress, Summary};
+pub use error::{Error, DISK_FULL};
+pub use fetch::{download, fill_gaps, funding_is_old, mend_funding, Progress, Summary};
 pub use hyperliquid::Hyperliquid;
 pub use kuru::{Fees as KuruFees, Kuru, Replay, Taker as KuruTaker};
 pub use lighter::Lighter;
@@ -96,6 +96,10 @@ pub struct Market {
     pub taker_fee: f64,
     pub price_decimals: u32,
     pub size_decimals: u32,
+    /// A contract on a stock, a fund or a metal, which can split. `None` where the venue does not say, and in a list kept by 0.1.7 or
+    /// older.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stock: Option<bool>,
 }
 
 fn nan() -> f64 {
@@ -135,6 +139,12 @@ pub trait Venue: Send + Sync {
     /// funding in pieces of this length, which lets it report progress and stop between them.
     fn funding_span(&self) -> i64 {
         20 * DAY
+    }
+    /// When this client began to read the venue's funding in another way than an earlier version did: the number of this way (the
+    /// first is 1), and when the first market was listed whose payments the two can read differently: a market with older payments on disk is
+    /// not one of them. [`download`] and [`mend_funding`] ask once more for what an older way left on disk.
+    fn funding_way(&self) -> (u32, i64) {
+        (1, i64::MAX)
     }
 }
 
@@ -204,6 +214,7 @@ pub(crate) fn venue_name(id: &str) -> &str {
         "kuru" => "Kuru",
         "archive" => "Truefill's archive",
         "github" => "GitHub",
+        "monad" => error::CHAIN,
         other => other,
     }
 }
@@ -248,7 +259,7 @@ mod tests {
     #[test]
     fn a_missing_figure_is_null_in_json() {
         let m = Market { venue: "binance".into(), symbol: "SOLUSDT".into(), name: "SOL".into(), price: 57.4, change_24h: -0.04, volume_24h: 1e9,
-            funding: 0.0007, open_interest: f64::NAN, taker_fee: 0.0005, price_decimals: 2, size_decimals: 2 };
+            funding: 0.0007, open_interest: f64::NAN, taker_fee: 0.0005, price_decimals: 2, size_decimals: 2, stock: None };
         let s = serde_json::to_string(&m).unwrap();
         assert!(s.contains("\"open_interest\":null"), "{s}");
         let back: Market = serde_json::from_str(&s).unwrap();

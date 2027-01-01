@@ -25,6 +25,7 @@ pub mod publish;
 pub mod quote;
 pub mod report;
 pub mod secrets;
+pub mod split;
 pub mod tell;
 pub mod test;
 pub mod update;

@@ -125,7 +125,7 @@ impl Workers {
             p = self.spawn()?;
             send(&mut p, &line).map_err(|e| failed(format!("the bot's process is not listening: {e}")))?;
         }
-        wait(&p, limit, cancel, on_event)
+        wait(&p, cmd, limit, cancel, on_event)
     }
 
     /// A process of its own, for a bot that keeps what it knows between calls (a maker bot). It ends when dropped.
@@ -147,7 +147,7 @@ impl Own {
     pub fn call(&mut self, cmd: &Value, limit: Duration, cancel: Option<&AtomicBool>, on_event: &mut dyn FnMut(&Value)) -> Result<Value, Fail> {
         let line = line_of(cmd)?;
         if send(&mut self.0, &line).is_err() { return Err(gone(&self.0)); }
-        wait(&self.0, limit, cancel, on_event)
+        wait(&self.0, cmd, limit, cancel, on_event)
     }
 }
 
@@ -164,15 +164,26 @@ fn gone(p: &Proc) -> Fail {
     std::thread::sleep(Duration::from_millis(50));
     let tail = p.err.lock().unwrap().trim().to_string();
     let last = tail.lines().last().unwrap_or("").to_string();
-    Fail::new("crashed", if last.is_empty() { "The bot's process ended before it answered.".to_string() } else { format!("The bot's process ended: {last}") }).with(Value::String(tail))
+    Fail::new("crashed", if last.is_empty() { "The bot's process ended before it answered. It may have used too much memory: try fewer days.".to_string() } else { format!("The bot's process ended: {last}") }).with(Value::String(tail))
 }
 
-fn wait(p: &Proc, limit: Duration, cancel: Option<&AtomicBool>, on_event: &mut dyn FnMut(&Value)) -> Result<Value, Fail> {
+/// No answer in time, in words: no bot ran when the library's functions were asked for, or when a file was only loaded.
+fn late(cmd: &Value, limit: Duration) -> Fail {
+    let s = limit.as_secs().max(1);
+    Fail::new("timeout", match cmd["cmd"].as_str() {
+        Some("api") => format!("Python did not answer in {s} seconds. Try again."),
+        // what a file defines is kept until the file changes, this answer too (cmd/bots.rs, `describe`)
+        Some("describe") => format!("The file did not load in {s} seconds, so it was stopped. A loop outside the class may never end. It is tried again when the file changes."),
+        _ => format!("The bot did not finish in {s} seconds, so it was stopped. It is a slow bot, or a loop that never ends."),
+    })
+}
+
+fn wait(p: &Proc, cmd: &Value, limit: Duration, cancel: Option<&AtomicBool>, on_event: &mut dyn FnMut(&Value)) -> Result<Value, Fail> {
     let end = Instant::now() + limit;
     loop {
         if cancel.map(|c| c.load(Ordering::Relaxed)).unwrap_or(false) { return Err(Fail::new("cancelled", "Stopped")); }
         let left = end.saturating_duration_since(Instant::now());
-        if left.is_zero() { return Err(Fail::new("timeout", format!("The bot did not finish in {} seconds, so it was stopped. A loop that never ends is the usual cause.", limit.as_secs().max(1)))); }
+        if left.is_zero() { return Err(late(cmd, limit)); }
         match p.lines.recv_timeout(left.min(Duration::from_millis(100))) {
             Ok(l) => {
                 let Ok(v) = serde_json::from_str::<Value>(&l) else { continue };

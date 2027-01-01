@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import ast
 import base64
+import collections
+import copy
 import difflib
 import importlib.machinery
 import importlib.util
@@ -12,6 +14,7 @@ import json
 import os
 import sys
 import traceback
+import types
 
 from . import _core
 from ._core import Series, Session
@@ -110,7 +113,8 @@ class _Fresh(importlib.machinery.SourceFileLoader):
 
     def get_code(self, fullname):
         path = self.get_filename(fullname)
-        return self.source_to_code(self.get_data(path), path)
+        self.code = self.source_to_code(self.get_data(path), path)
+        return self.code
 
 
 def load(path: str):
@@ -132,6 +136,32 @@ def load(path: str):
     finally:
         sys.dont_write_bytecode = kept
     return mod
+
+
+def _again(mod):
+    """A loaded bot file run once more, from the lines that were read: what one run left in a list of the file or of a class is
+    not there for the next."""
+    new = types.ModuleType(mod.__name__, mod.__doc__)
+    new.__file__, new.__spec__, new.__loader__, new.__package__ = mod.__file__, mod.__spec__, mod.__loader__, mod.__package__
+    sys.modules[mod.__name__] = new
+    exec(mod.__loader__.code, new.__dict__)
+    return new
+
+
+def _made(cls, params: dict):
+    """A bot of the class, with lists, dicts and sets of its own. `seen = []` as a line of the class is one list for every bot
+    made from it, so what one test put there was still there in the next. A bot file is run again for every test: a list in it is new
+    already, and a copy would part `Mine.seen` from `self.seen`."""
+    from . import Bot
+
+    bot, done = cls.__new__(cls), set()
+    for c in cls.__mro__[: cls.__mro__.index(Bot)]:
+        for k, v in vars(c).items():
+            if k not in done and not c.__module__.startswith("truefill_user_") and isinstance(v, (list, dict, set, bytearray, collections.deque)) and not k.startswith("__"):
+                bot.__dict__[k] = copy.deepcopy(v)
+            done.add(k)
+    bot.__init__(**params)
+    return bot
 
 
 def _classes(mod, base):
@@ -344,12 +374,40 @@ def _late(s: Session, rep: dict) -> str | None:
     return " ".join(f"{' and '.join([', '.join(names[:-1]), names[-1]] if names[1:] else names)} had no figures {' or '.join(ends)}." for ends, names in spans.items()) or None
 
 
+def _unseen(s: Session, i0: int, i1: int | None, days: float) -> tuple[int, int, float]:
+    """The first bar of the unseen days, the bar after their last, and how many days that is, by the app's rule (`Setup::on` in
+    `crates/host/src/cmd/test.rs`): the days in bars, never more than half the range, none on a range under 40 bars."""
+    end, a_day = s.bars if i1 is None else min(i1, s.bars), 1440 / (s.bar_minutes or 60)
+    bars = 0 if end - i0 < 40 else int(min(days * a_day + 0.5, (end - i0) // 2))
+    return end - bars, end, bars / a_day
+
+
+def _figures(rep: dict | None) -> dict | None:
+    """What is told of the unseen days: the figures of their run, or None where there was none."""
+    return rep and {k: rep[k] for k in ("net", "n", "dd", "win", "pf", "sharpe")}
+
+
+def _why(e: BaseException, bot) -> str:
+    """Why a bot stopped, in the words the app has for it: "ValueError: no such day". Its first 300 characters: a search keeps one for each row."""
+    x = explain(e, None if inspect.isclass(bot) else str(bot))
+    said = f"{x['type']}: {x['message']}" if x["message"] else x["type"]
+    return said if len(said) <= 300 else said[:299].rstrip() + "…"
+
+
 def test(bot, data, params: dict | None = None, i0: int = 300, i1: int | None = None, cap: float = 10_000.0, fee: float = 0.00028, name: str | None = None, on_progress=None,
-         lev: float = 1.0, funding: bool = True, hands: list | None = None, live: bool = False) -> dict:
+         lev: float = 1.0, funding: bool = True, hands: list | None = None, live: bool = False, unseen_days: float = 0) -> dict:
     """Run a bot (a class, or the path of its file) on a dataset and return the report.
 
     `data` is a `Session` or the path of a dataset file. The report has net, trades, equity, worst drop, Sharpe, fees.
-    `lev` multiplies every order the bot places; `funding=False` leaves the venue's funding out.
+    `fee` is the taker fee of one side as a share of the order. Without it that is 0.00028, on every market: the app takes the fee
+    of the market's venue from Settings instead. The report names the one it used (`fee`).
+    Every bar from `i0` to the end (or to `i1`) is in it. The app keeps the last 100 days unseen while you tune a bot; this
+    function leaves none out by itself. With `unseen_days=100` the report is that of the days before, as if the range ended
+    there. `unseen` then has the figures of the last days run alone (net, n, dd, win, pf, sharpe), or None when there are too few
+    bars, and `unseen_days` how many days they are: at most half the range, and 0 on a range under 40 bars. A bot that stops
+    only there keeps its report: `unseen` is None and `unseen_stopped` says why (None when it did not stop).
+    `lev` multiplies every order the bot places; `funding=False` leaves the venue's funding out. Candles given as columns carry
+    no funding, so none is paid on them.
     `hands` is what a person did to a paper bot by hand: `(open time of a bar, "pause" | "resume" | "close")`. `live` is a paper
     bot: an indicator whose figures come later than the bar is refused.
     `orders` counts what became of every order, `note` is the sentence that goes with the figures or None, `others` are the
@@ -357,14 +415,38 @@ def test(bot, data, params: dict | None = None, i0: int = 300, i1: int | None = 
     """
     import truefill as tf
 
+    if unseen_days > 0:
+        s = _session(data)
+        split, end, kept = _unseen(s, i0, i1, unseen_days)
+        part = lambda a, b, told: test(bot, s, params, a, b, cap, fee, name, told, lev, funding, hands, live)
+        rep = part(i0, split, on_progress)
+        # one bar alone is not run, as in the app; the progress of the second run counts on from the first
+        late, why, mine = None, None, []
+
+        def told(done, *x):
+            try:
+                on_progress(split - i0 + done, *x)
+            except BaseException as e:
+                mine.append(e)
+                raise
+        if end > split + 1:
+            try:
+                late = part(split, end, on_progress and told)
+            except (Exception, SystemExit) as e:
+                if mine:  # not the bot: whoever listens to the progress wants to stop
+                    raise
+                why = _why(e, bot)
+        return {**rep, "unseen": _figures(late), "unseen_stopped": why, "unseen_days": kept}
     cls = bot if inspect.isclass(bot) else _pick(load(str(bot)), tf.Bot, name)
     others = [c.__name__ for c in _bots(sys.modules[cls.__module__]) if c is not cls] if cls.__module__.startswith("truefill_user_") else []
     s = _session(data)
     s.configure(cap, fee, lev, funding)
     s.live = live
     before = tf._use(s)
+    # the bot sees no later bar in its `__init__` either
+    s.guard(max(i0 - 1, 0))
     try:
-        b = cls(**(params or {}))
+        b = _made(cls, params or {})
         idle, unrun = _idle(b, others), _unrun(b)
         if idle:
             raise _at(LookupError(idle), cls)
@@ -376,19 +458,43 @@ def test(bot, data, params: dict | None = None, i0: int = 300, i1: int | None = 
         rep["log"] = b.__dict__.get("_log", [])
         rep["bot"] = cls.__name__
         rep["others"] = others
+        rep["fee"] = fee
         rep["note"] = " ".join(w for w in (_note(rep, s.bars, b), _late(s, rep)) if w) or None
         return rep
     finally:
+        s.guard()
         tf._use(before)
 
 
 def optimise(bot, data, grid: dict, i0: int = 300, i1: int | None = None, cap: float = 10_000.0, fee: float = 0.00028, name: str | None = None, fixed: dict | None = None, on_progress=None,
-             lev: float = 1.0, funding: bool = True) -> list[dict]:
-    """Run every combination of `grid` (`{"fast": [5, 10, …], "slow": […]}`): one row of figures per combination."""
+             lev: float = 1.0, funding: bool = True, unseen_days: float = 0) -> list[dict]:
+    """Run every combination of `grid` (`{"fast": [5, 10, …], "slow": […]}`): one row of figures per combination.
+
+    The figures are of every bar from `i0` to the end (or to `i1`), the last days with them: the app searches without its last
+    100 days, this function leaves none out by itself. With `unseen_days=100` the figures of a row are those of the days before,
+    to choose by, and its `unseen` has those of the last days run alone, as in `test()`. Where a combination stops only in those
+    days its `unseen` is None and `unseen_stopped` says why (None when it did not stop). `fee` is 0.00028 on every market
+    unless given, as in `test()`.
+    """
+    if unseen_days > 0:
+        s, grid = _session(data), {k: list(v) for k, v in grid.items()}
+        split, end, _ = _unseen(s, i0, i1, unseen_days)
+        # the whole grid on the one part, then on the other, as the app does: the bot's file is read again in between
+        part = lambda a, b, base, soft: _grid(bot, s, grid, a, b, cap, fee, name, fixed, on_progress and (lambda pc: on_progress(base + pc // 2)), lev, funding, soft)
+        rows = part(i0, split, 0, False)
+        late = part(split, end, 50, True) if end > split + 1 else [None] * len(rows)
+        return [{**r, "unseen": None if u and "stopped" in u else _figures(u), "unseen_stopped": u and u.get("stopped")} for r, u in zip(rows, late)]
+    return _grid(bot, data, grid, i0, i1, cap, fee, name, fixed, on_progress, lev, funding)
+
+
+def _grid(bot, data, grid: dict, i0: int, i1: int | None, cap: float, fee: float, name: str | None, fixed: dict | None, on_progress, lev: float, funding: bool, soft: bool = False) -> list[dict]:
+    """Every combination on one stretch of the bars. `soft` is the run on the unseen days: a combination that stops there is a
+    row with `stopped`, the reason, and the others go on. Before them a bot that stops is an error, as in a test."""
     import itertools
     import truefill as tf
 
-    cls = bot if inspect.isclass(bot) else _pick(load(str(bot)), tf.Bot, name)
+    mod = None if inspect.isclass(bot) else load(str(bot))
+    cls = bot if mod is None else _pick(mod, tf.Bot, name)
     s = _session(data)
     keys = list(grid)
     rows = []
@@ -397,7 +503,16 @@ def optimise(bot, data, grid: dict, i0: int = 300, i1: int | None = None, cap: f
         if on_progress and k % max(1, len(combos) // 100) == 0:
             on_progress(k * 100 // len(combos))
         p = dict(fixed or {}, **dict(zip(keys, combo)))
-        r = test(cls, s, p, i0, i1, cap, fee, lev=lev, funding=funding)
+        try:
+            # a test reads its file anew, and so does each combination
+            if k and mod is not None:
+                cls = _pick(_again(mod), tf.Bot, name)
+            r = test(cls, s, p, i0, i1, cap, fee, lev=lev, funding=funding)
+        except (Exception, SystemExit) as e:
+            if not soft:
+                raise
+            rows.append({"params": p, "stopped": _why(e, bot)})
+            continue
         rows.append({"params": p, "net": r["net"], "n": r["n"], "dd": r["dd"], "sharpe": r["sharpe"], "win": r["win"], "pf": r["pf"]})
     return rows
 

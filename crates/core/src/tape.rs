@@ -12,8 +12,9 @@ pub enum Event {
     Book { t: i64, bids: Vec<(f64, f64)>, asks: Vec<(f64, f64)> },
     /// One level changed. `side` 1 is a bid, -1 an ask. Size 0 removes the level.
     Level { t: i64, side: i8, price: f64, size: f64 },
-    /// A public trade. `side` is the taker's: 1 bought, -1 sold.
-    Trade { t: i64, price: f64, size: f64, side: i8 },
+    /// A public trade. `side` is the taker's: 1 bought, -1 sold. `hidden` = it filled an order the venue's public book
+    /// never shows (a retail price improvement order): a trade like any other, but nothing left the book for it.
+    Trade { t: i64, price: f64, size: f64, side: i8, hidden: bool },
 }
 
 impl Event {
@@ -57,7 +58,8 @@ pub fn encode(events: &[Event], t0: i64) -> Vec<u8> {
                 for (p, s) in bids.iter().chain(asks) { put_f(&mut out, *p); put_f(&mut out, *s); }
             }
             Event::Level { side, price, size, .. } => { out.push(if *side > 0 { 1 } else { 2 }); put_var(&mut out, gap); put_f(&mut out, *price); put_f(&mut out, *size); }
-            Event::Trade { side, price, size, .. } => { out.push(if *side > 0 { 3 } else { 4 }); put_var(&mut out, gap); put_f(&mut out, *price); put_f(&mut out, *size); }
+            // 5 and 6 are since 0.1.8: a version before it refuses a recording that holds one, it never reads it wrong
+            Event::Trade { side, price, size, hidden, .. } => { out.push(if *side > 0 { 3 } else { 4 } + if *hidden { 2 } else { 0 }); put_var(&mut out, gap); put_f(&mut out, *price); put_f(&mut out, *size); }
         }
     }
     out
@@ -79,7 +81,7 @@ pub fn decode(b: &[u8], t0: i64) -> Result<Vec<Event>, String> {
                 out.push(Event::Book { t, bids, asks });
             }
             1 | 2 => out.push(Event::Level { t, side: if tag == 1 { 1 } else { -1 }, price: get_f(b, &mut p)?, size: get_f(b, &mut p)? }),
-            3 | 4 => out.push(Event::Trade { t, side: if tag == 3 { 1 } else { -1 }, price: get_f(b, &mut p)?, size: get_f(b, &mut p)? }),
+            3..=6 => out.push(Event::Trade { t, side: if tag % 2 == 1 { 1 } else { -1 }, price: get_f(b, &mut p)?, size: get_f(b, &mut p)?, hidden: tag > 4 }),
             _ => return Err(format!("recording has an unknown event {tag}")),
         }
     }
@@ -96,6 +98,11 @@ pub struct Book {
     bids: BTreeMap<u64, f64>,
     asks: BTreeMap<u64, f64>,
 }
+
+/// The widest spread, as a share of the middle, at which the middle of a book is still a price. With one side all but
+/// empty the middle is halfway to an order nobody trades at. The Chart's large price goes by the same number
+/// (`app/src/screens/chart/now.ts`).
+pub const WIDE: f64 = 0.02;
 
 /// What an order that takes liquidity would get.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -129,6 +136,8 @@ impl Book {
     pub fn bid(&self) -> Option<(f64, f64)> { self.bids.iter().next_back().map(|(k, s)| (f64::from_bits(*k), *s)) }
     pub fn ask(&self) -> Option<(f64, f64)> { self.asks.iter().next().map(|(k, s)| (f64::from_bits(*k), *s)) }
     pub fn mid(&self) -> Option<f64> { Some((self.bid()?.0 + self.ask()?.0) / 2.0) }
+    /// The middle where it is a price: both sides there, not crossed, and no further apart than [`WIDE`].
+    pub fn middle(&self) -> Option<f64> { if self.crossed() || self.spread()? > WIDE { None } else { self.mid() } }
     /// The spread as a share of the mid price.
     pub fn spread(&self) -> Option<f64> { let (b, a) = (self.bid()?.0, self.ask()?.0); Some((a - b) / ((a + b) / 2.0)) }
     /// The best `n` levels: bids from the highest down, asks from the lowest up.
@@ -170,11 +179,16 @@ mod tests {
         let ev = vec![
             Event::Book { t: 1_000, bids: vec![(99.0, 2.0), (98.5, 5.0)], asks: vec![(100.0, 1.0), (100.5, 4.0)] },
             Event::Level { t: 1_010, side: 1, price: 99.5, size: 3.0 },
-            Event::Trade { t: 1_010, price: 100.0, size: 0.4, side: 1 },
+            Event::Trade { t: 1_010, price: 100.0, size: 0.4, side: 1, hidden: false },
             Event::Level { t: 1_250, side: -1, price: 100.0, size: 0.0 },
-            Event::Trade { t: 90_000_000, price: 99.5, size: 1.5, side: -1 },
+            Event::Trade { t: 90_000_000, price: 99.5, size: 1.5, side: -1, hidden: false },
+            Event::Trade { t: 90_000_000, price: 99.7, size: 2.5, side: 1, hidden: true },
+            Event::Trade { t: 90_000_001, price: 99.6, size: 3.5, side: -1, hidden: true },
         ];
         assert_eq!(decode(&encode(&ev, 1_000), 1_000).unwrap(), ev);
+        // an ordinary trade is the byte it always was, so a recording without a hidden one is the same file as before
+        let tag = |side: i8, hidden: bool| encode(&[Event::Trade { t: 5, price: 1.0, size: 1.0, side, hidden }], 5)[0];
+        assert_eq!([tag(1, false), tag(-1, false), tag(1, true), tag(-1, true)], [3, 4, 5, 6]);
         assert!(decode(&encode(&ev, 1_000)[..7], 1_000).is_err());
     }
 

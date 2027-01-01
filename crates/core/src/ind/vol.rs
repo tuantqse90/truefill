@@ -70,7 +70,7 @@ pub fn register(r: &mut Registry) {
     r.add("vol", "atr", "Average true range", "atr", vec![pn(14.0), pc("g", "Average", "Simple", &["Simple", "Smoothed"])],
         |d, p| vec![ar(avg(p.s("g"), &tr(d), p.u("n"))).c("v")], "How far one bar usually travels. Good for stops.", Opts::new().own().no_vote());
     r.add("vol", "natr", "Range in percent", "natr", vec![pn(14.0)],
-        |d, p| vec![ar(m2(&atr(d, p.u("n")), &d.c, |x, y, _| 100.0 * x / y)).c("v")], "The same range as a percent of price.", Opts::new().own().no_vote().u("%"));
+        |d, p| vec![ar(m2(&atr(d, p.u("n")), &d.c, |x, y, _| 100.0 * x / y)).c("v")], "How far a bar travels, in percent of price. Smoothed average.", Opts::new().own().no_vote().u("%"));
     r.add("vol", "trng", "True range", "true_range", vec![], |d, _| vec![hs(tr(d)).c("v")], "The full travel of each bar, gaps included.", Opts::new().own().no_vote());
     r.add("vol", "std", "Standard deviation", "stdev", vec![pn(20.0)], |d, p| vec![ar(dev(&d.c, p.u("n"), 0)).c("v")], "How spread out the last closes are.", Opts::new().own().no_vote());
     // yearly figures count the bars a year of the timeframe has; the reference knows 1h only, where that is 8,760

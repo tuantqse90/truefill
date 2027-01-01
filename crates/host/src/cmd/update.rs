@@ -130,7 +130,8 @@ fn take(h: &Host, got: Result<Vec<Release>, truefill_data::Error>, changelog: im
                     "link": "update", "icon": "down2", "tone": "yel" }));
             }
         }
-        Err(e) => k.error = Some(e.to_string()),
+        // the sentences are written for a venue: here it is GitHub that was asked
+        Err(e) => k.error = Some(e.to_string().replacen("The venue", "GitHub", 1)),
     }
     let _ = h.write(FILE, &k);
 }
@@ -230,7 +231,7 @@ mod tests {
 
     fn rel(v: &str) -> Release {
         let img = |end: &str| Image { name: format!("Truefill_{v}{end}"), url: format!("https://github.com/tuantqse90/truefill/releases/download/v{v}/Truefill_{v}{end}"), bytes: 46_000_000 };
-        Release { version: v.into(), date: "2027-01-05".into(), page: format!("https://github.com/tuantqse90/truefill/releases/tag/v{v}"), images: vec![img("_aarch64.dmg"), img("_x64.dmg"), img("_x64-setup.exe")] }
+        Release { version: v.into(), date: "2027-01-05".into(), page: format!("https://github.com/tuantqse90/truefill/releases/tag/v{v}"), images: vec![img("_aarch64.dmg"), img("_x64.dmg"), img("_x64-setup.exe"), img("_amd64.AppImage"), img("_aarch64.AppImage")] }
     }
 
     fn bell(h: &Host) -> Vec<Value> {

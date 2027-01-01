@@ -19,7 +19,7 @@ fn small() -> Vec<Event> {
         Event::Book { t: 1_000, bids: vec![(99.0, 2.0), (98.5, 5.0), (98.0, 10.0)], asks: vec![(100.0, 1.0), (100.5, 4.0), (101.0, 10.0)] },
         Event::Level { t: 1_100, side: -1, price: 100.0, size: 3.0 },
         Event::Level { t: 1_200, side: 1, price: 99.5, size: 3.0 },
-        Event::Trade { t: 1_300, price: 100.0, size: 1.0, side: 1 },
+        Event::Trade { t: 1_300, price: 100.0, size: 1.0, side: 1, hidden: false },
         Event::Level { t: 1_300, side: -1, price: 100.0, size: 2.0 },
         Event::Level { t: 1_500, side: -1, price: 100.0, size: 0.0 },
         Event::Level { t: 1_500, side: -1, price: 100.25, size: 2.0 },
@@ -78,7 +78,7 @@ fn a_trade_the_book_has_not_shown_yet_is_taken_off_the_level_first() {
     // 0.6 of the 1.0 at 100.0 trades at 1,400. The book message that shows it only comes at 1,600.
     let ev = vec![
         Event::Book { t: 1_000, bids: vec![(99.0, 5.0)], asks: vec![(100.0, 1.0), (100.5, 5.0)] },
-        Event::Trade { t: 1_400, price: 100.0, size: 0.6, side: 1 },
+        Event::Trade { t: 1_400, price: 100.0, size: 0.6, side: 1, hidden: false },
         Event::Level { t: 1_600, side: -1, price: 100.0, size: 0.4 },
         Event::Level { t: 1_900, side: 1, price: 99.0, size: 4.0 },
     ];
@@ -166,7 +166,7 @@ fn a_stop_that_gaps_fills_worse_than_the_stop() {
     let ev = vec![
         Event::Book { t: 1_000, bids: vec![(99.75, 5.0), (99.5, 5.0)], asks: vec![(100.0, 5.0), (100.25, 5.0)] },
         Event::Level { t: 3_000, side: 1, price: 99.75, size: 4.0 },
-        Event::Trade { t: 5_000, price: 97.0, size: 3.0, side: -1 },
+        Event::Trade { t: 5_000, price: 97.0, size: 3.0, side: -1, hidden: false },
         Event::Book { t: 5_000, bids: vec![(96.5, 1.0), (96.25, 5.0)], asks: vec![(97.0, 5.0)] },
         Event::Level { t: 5_200, side: 1, price: 96.5, size: 0.5 },
         Event::Level { t: 6_000, side: 1, price: 96.0, size: 5.0 },
@@ -194,7 +194,7 @@ fn a_stop_that_gaps_fills_worse_than_the_stop() {
     let up = vec![
         Event::Book { t: 1_000, bids: vec![(99.75, 5.0)], asks: vec![(100.0, 5.0), (100.25, 5.0)] },
         Event::Level { t: 2_000, side: 1, price: 99.75, size: 4.0 },
-        Event::Trade { t: 3_000, price: 102.0, size: 1.0, side: 1 },
+        Event::Trade { t: 3_000, price: 102.0, size: 1.0, side: 1, hidden: false },
         Event::Book { t: 3_000, bids: vec![(102.0, 5.0)], asks: vec![(102.5, 1.0), (103.0, 5.0)] },
         Event::Level { t: 4_000, side: 1, price: 102.0, size: 4.0 },
     ];
@@ -220,8 +220,8 @@ fn a_stop_waits_for_a_trade_at_its_level() {
     let ev = vec![
         Event::Book { t: 1_000, bids: vec![(99.75, 5.0)], asks: vec![(100.0, 5.0)] },
         Event::Book { t: 3_000, bids: vec![(97.75, 5.0)], asks: vec![(98.5, 5.0)] },
-        Event::Trade { t: 4_000, price: 98.5, size: 1.0, side: 1 },
-        Event::Trade { t: 5_000, price: 98.0, size: 1.0, side: -1 },
+        Event::Trade { t: 4_000, price: 98.5, size: 1.0, side: 1, hidden: false },
+        Event::Trade { t: 5_000, price: 98.0, size: 1.0, side: -1, hidden: false },
         Event::Book { t: 5_000, bids: vec![(96.0, 5.0)], asks: vec![(97.0, 5.0)] },
         Event::Level { t: 6_500, side: 1, price: 96.0, size: 4.0 },
     ];
@@ -233,7 +233,7 @@ fn a_stop_waits_for_a_trade_at_its_level() {
     let quiet: Vec<Event> = ev.iter().filter(|e| !matches!(e, Event::Trade { price, .. } if *price == 98.0)).cloned().collect();
     assert_eq!(exit(&quiet, &t, cfg(0)), Err(("exit", FillError::Untouched)));
     // somebody did, when it was over: a trade of its last moment counts, one of the next bar's first does not
-    let late = |at: i64| { let mut e = quiet.clone(); e.insert(4, Event::Trade { t: at, price: 97.9, size: 0.5, side: -1 }); e };
+    let late = |at: i64| { let mut e = quiet.clone(); e.insert(4, Event::Trade { t: at, price: 97.9, size: 0.5, side: -1, hidden: false }); e };
     assert_eq!(exit(&late(5_999), &t, cfg(0)).map(|x| x.0), Ok(5_999));
     assert_eq!(exit(&late(6_000), &t, cfg(0)), Err(("exit", FillError::Untouched)));
     // a silence that runs across the end of the bar is a hole in it, one after it is not
@@ -244,7 +244,7 @@ fn a_stop_waits_for_a_trade_at_its_level() {
     assert_eq!(exit(&quiet[..3], &t, cfg(0)), Err(("exit", FillError::Outside)));
     // a trade before the position is there sets nothing off, one of the very moment does
     // (a sale printed at 97.9 takes every bid above it: a bid at 97.75 comes back at once, or the stop's own sale meets none)
-    let early = |at: i64| { let mut e = ev.clone(); e.insert(1, Event::Trade { t: at, price: 97.9, size: 0.5, side: -1 }); e.insert(2, Event::Level { t: at, side: 1, price: 97.75, size: 5.0 }); e };
+    let early = |at: i64| { let mut e = ev.clone(); e.insert(1, Event::Trade { t: at, price: 97.9, size: 0.5, side: -1, hidden: false }); e.insert(2, Event::Level { t: at, side: 1, price: 97.75, size: 5.0 }); e };
     assert_eq!(exit(&early(1_100), &t, cfg(200)).map(|x| x.0), Ok(5_200));
     assert_eq!(exit(&early(1_200), &t, cfg(200)).map(|x| x.0), Ok(1_400));
     // opened and stopped in one bar, [1,000, 5,000): the only trade there came before the entry was filled
@@ -260,10 +260,10 @@ fn a_take_rests_in_the_queue_and_fills_when_trades_reach_it() {
     let mut ev = vec![
         Event::Book { t: 1_000, bids: vec![(99.0, 5.0)], asks: vec![(100.0, 5.0), (101.0, 5.0), (102.0, 5.0)] },
         // 2 coins trade at 101.0: the price is touched, 3 are still ahead of us.
-        Event::Trade { t: 2_000, price: 101.0, size: 2.0, side: 1 },
+        Event::Trade { t: 2_000, price: 101.0, size: 2.0, side: 1, hidden: false },
         Event::Level { t: 2_000, side: -1, price: 101.0, size: 3.0 },
         // 3.5 more: the 3 ahead go, 0.5 of ours fills.
-        Event::Trade { t: 3_000, price: 101.0, size: 3.5, side: 1 },
+        Event::Trade { t: 3_000, price: 101.0, size: 3.5, side: 1, hidden: false },
         Event::Level { t: 3_000, side: -1, price: 101.0, size: 0.0 },
         Event::Level { t: 3_500, side: 1, price: 99.0, size: 4.0 },
     ];
@@ -281,7 +281,7 @@ fn a_take_rests_in_the_queue_and_fills_when_trades_reach_it() {
     assert_eq!((missed(2), missed(0)), ((FillError::Part, 0.5), (FillError::Untouched, 0.0)));
     assert_eq!(missed(1).0, FillError::Unfilled);
     // A trade prints through 101.0: the rest fills, at 101.0 and not at the better price that printed.
-    ev.push(Event::Trade { t: 4_000, price: 101.5, size: 1.0, side: 1 });
+    ev.push(Event::Trade { t: 4_000, price: 101.5, size: 1.0, side: 1, hidden: false });
     ev.push(Event::Level { t: 4_500, side: 1, price: 99.0, size: 5.0 });
     // The first moment of the next bar is too late for the bar the test took its profit in, its own last one is not.
     let c = check(&ev, &[t.clone()], 1_000, &cfg(0));
@@ -341,10 +341,10 @@ fn made_up() -> Vec<Event> {
         let (b, a) = book_at(ms);
         let t = T0 + ms;
         let moved = mid_ticks(ms) - mid_ticks(ms - 50);
-        if moved > 0 { ev.push(Event::Trade { t, price: px(pa[0].0), size: 0.5, side: 1 }); }
-        if moved < 0 { ev.push(Event::Trade { t, price: px(pb[0].0), size: 0.5, side: -1 }); }
+        if moved > 0 { ev.push(Event::Trade { t, price: px(pa[0].0), size: 0.5, side: 1, hidden: false }); }
+        if moved < 0 { ev.push(Event::Trade { t, price: px(pb[0].0), size: 0.5, side: -1, hidden: false }); }
         // A drop of many ticks at once prints near the new price too.
-        if moved < -5 { ev.push(Event::Trade { t, price: px(b[0].0 + 1), size: 4.0, side: -1 }); }
+        if moved < -5 { ev.push(Event::Trade { t, price: px(b[0].0 + 1), size: 4.0, side: -1, hidden: false }); }
         for (side, old, new) in [(1i8, &pb, &b), (-1i8, &pa, &a)] {
             for (p, _) in old.iter().filter(|x| !new.iter().any(|y| y.0 == x.0)) { ev.push(Event::Level { t, side, price: px(*p), size: 0.0 }); }
             for (p, s) in new.iter().filter(|x| !old.contains(x)) { ev.push(Event::Level { t, side, price: px(*p), size: *s }); }
@@ -452,7 +452,7 @@ fn a_price_limit_is_off_unless_set_and_refuses_only_what_lies_beyond_it() {
     let mut ev = vec![
         Event::Book { t: 1_000, bids: vec![(99.75, 5.0), (99.5, 5.0)], asks: vec![(100.0, 5.0), (100.25, 5.0)] },
         Event::Level { t: 3_000, side: 1, price: 99.75, size: 4.0 },
-        Event::Trade { t: 5_000, price: 97.0, size: 3.0, side: -1 },
+        Event::Trade { t: 5_000, price: 97.0, size: 3.0, side: -1, hidden: false },
         Event::Book { t: 5_000, bids: vec![(96.5, 1.0), (96.25, 5.0)], asks: vec![(97.0, 5.0)] },
         Event::Level { t: 5_200, side: 1, price: 96.5, size: 0.5 },
         Event::Level { t: 6_000, side: 1, price: 96.0, size: 5.0 },
@@ -501,7 +501,7 @@ fn a_price_limit_is_off_unless_set_and_refuses_only_what_lies_beyond_it() {
     let late = trade(1, 1_000, 4_000, 100.0, 101.0, 2.0, "Take");
     let mut far_ev = ev.clone();
     for t in [11_000, 15_000, 19_000] { far_ev.push(Event::Level { t, side: 1, price: 96.0, size: t as f64 / 1_000.0 }); }
-    far_ev.push(Event::Trade { t: 20_000, price: 101.5, size: 5.0, side: 1 });
+    far_ev.push(Event::Trade { t: 20_000, price: 101.5, size: 5.0, side: 1, hidden: false });
     far_ev.push(Event::Book { t: 20_000, bids: vec![(101.5, 5.0)], asks: vec![(101.75, 5.0)] });
     let whole = check(&far_ev, std::slice::from_ref(&late), 1_000, &cfg(250));
     assert_eq!(whole.skips.iter().map(|s| s.why).collect::<Vec<_>>(), [FillError::Untouched]);

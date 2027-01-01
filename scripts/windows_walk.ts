@@ -8,8 +8,9 @@
 //        screens through the dev bridge in headless Chrome, on any system: a stand-in for Tauri's invoke is put in the
 //        page, so the walk itself can be tried without Windows)
 //
-// How: the app is started with WebView2's DevTools port open (WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS, and the registry value of the
-// same name for this one program: twice the variable alone opened no port on a runner, and why is not known), and this script
+// How: the app is started with WebView2's DevTools port open (WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS, and the machine's registry value
+// for this one program, taken away again at the end: since version 150 WebView2 does not listen to the variable, nor to the user's own
+// registry, in a program that runs as administrator, and a runner always does; github.com/MicrosoftEdge/WebView2Feedback/issues/5640), and this script
 // drives its window over Chrome's DevTools protocol: it sets the route (#/...), waits until the screen's own calls to
 // the host have answered, and looks. Nothing is clicked but Set up's Skip. No account, no order, no money: Truefill has
 // no orders, and the walk never signs in.
@@ -161,7 +162,7 @@ const powershell = async (ps: string) => {
   clearTimeout(timer);
   return (o + e).trim();
 };
-const KEY = 'HKCU:\\Software\\Policies\\Microsoft\\Edge\\WebView2\\AdditionalBrowserArguments';
+const KEY = 'HKLM:\\Software\\Policies\\Microsoft\\Edge\\WebView2\\AdditionalBrowserArguments';
 /** What the browser processes were started with, and the port they wrote down: said when no page answered. */
 const BROWSERS = (dir: string) => `Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Where-Object { $_.CommandLine -notlike '*--type=*' } | ForEach-Object { "browser $($_.ProcessId): $($_.CommandLine)" }
 Get-ChildItem '${dir}' -Recurse -Filter DevToolsActivePort -ErrorAction SilentlyContinue | ForEach-Object { "$($_.FullName): $(Get-Content $_.FullName -TotalCount 1)" }`;
@@ -179,7 +180,7 @@ async function main() {
   const env = { ...process.env, WEBVIEW2_USER_DATA_FOLDER: dir, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: args };
   if (!attach) {
     const r = await powershell(`New-Item -Path '${KEY}' -Force | Out-Null; Set-ItemProperty -Path '${KEY}' -Name '${basename(exe)}' -Value '${args}'; 'the registry value is set'`);
-    say(r.split('\n')[0]);
+    say(r.split('\n')[0]); // without administrator rights this fails, and there the variable is enough
   }
   say(attach ? `attaching to the page on :${port}` : `starting ${exe} with DevTools on :${port}`);
   const app = attach ? null : Bun.spawn([exe], { env, stdout: 'inherit', stderr: 'inherit' });
@@ -272,6 +273,7 @@ async function main() {
       say(`${told}${existsSync(f) ? '' : ' (no picture of the desktop)'}`);
     }
     if (app) { app.kill(); await Promise.race([app.exited, sleep(10_000)]); }
+    if (!attach) await powershell(`Remove-ItemProperty -Path '${KEY}' -Name '${basename(exe)}' -ErrorAction SilentlyContinue`);
   }
   console.log(`\n${rows.length} screens, screenshots in ${out}`);
   if (fails.length) { console.log(`${fails.length} fault(s):\n  ${fails.join('\n  ')}`); process.exit(1); }

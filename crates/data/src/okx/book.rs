@@ -11,6 +11,8 @@
 //!   In those 29 minutes 9,263 of 10,569 trades print exactly at the touch of the book before them; the rest
 //!   are the later fills of an order that walked several levels, and a few that differ by the order of two
 //!   messages of the same millisecond.
+//! * `source` 1 is a trade with a retail price improvement order, which neither book file nor stream shows (the stream
+//!   says the same in `source`).
 //! * Sizes are in contracts in both files, like the stream's.
 //!
 //! **What is written is the stream's kind of recording.** The public stream sends the book's changes every 100 ms;
@@ -78,8 +80,8 @@ pub struct BookGot {
     pub cancelled: bool,
 }
 
-/// A public trade: time, price, size in coins, the taker's side.
-type Print = (i64, f64, f64, i8);
+/// A public trade: time, price, size in coins, the taker's side, and whether it filled an order the book never shows.
+type Print = (i64, f64, f64, i8, bool);
 
 impl Okx {
     /// The days of `[from, to]` whose order book the venue publishes for a market, oldest first. Its trades come a file
@@ -235,6 +237,8 @@ fn read_prints(mut csv: impl BufRead, a: i64, b: i64, contract: f64, out: &mut V
     let head: Vec<String> = line.trim().trim_start_matches('\u{feff}').split(',').map(|s| s.trim().to_ascii_lowercase()).collect();
     let col = |name: &str| head.iter().position(|h| h.contains(name));
     let (Some(side), Some(price), Some(size), Some(time)) = (col("side"), col("price"), col("size"), col("created_time")) else { return Err(bad()) };
+    // an older file may not have it: then no trade is known to be one
+    let source = col("source");
     loop {
         line.clear();
         if csv.read_line(&mut line).map_err(cut)? == 0 {
@@ -257,7 +261,7 @@ fn read_prints(mut csv: impl BufRead, a: i64, b: i64, contract: f64, out: &mut V
             _ => return Err(bad()),
         };
         if p > 0.0 && s > 0.0 && p.is_finite() && s.is_finite() {
-            out.push((t, p, s * contract, taker));
+            out.push((t, p, s * contract, taker, source.and_then(|i| cells.get(i)).is_some_and(|x| x.trim() == "1")));
         }
     }
 }
@@ -409,12 +413,12 @@ impl Merger {
         let first = self.got.events == 0;
         // trades before the first book are left out: a trade means nothing to a reader without a book
         while self.next_print < self.prints.len() && self.prints[self.next_print].0 <= t {
-            let (at, price, size, side) = self.prints[self.next_print];
+            let (at, price, size, side, hidden) = self.prints[self.next_print];
             self.next_print += 1;
             if first {
                 continue;
             }
-            on(Event::Trade { t: at, price, size, side }).map_err(io)?;
+            on(Event::Trade { t: at, price, size, side, hidden }).map_err(io)?;
             self.got.events += 1;
             self.got.trades += 1;
         }
@@ -455,9 +459,9 @@ impl Merger {
             return Ok(());
         }
         while self.next_print < self.prints.len() && self.prints[self.next_print].0 < end {
-            let (at, price, size, side) = self.prints[self.next_print];
+            let (at, price, size, side, hidden) = self.prints[self.next_print];
             self.next_print += 1;
-            on(Event::Trade { t: at, price, size, side }).map_err(|e| Error::Io(format!("the recording could not be written ({e})")))?;
+            on(Event::Trade { t: at, price, size, side, hidden }).map_err(|e| Error::Io(format!("the recording could not be written ({e})")))?;
             self.got.events += 1;
             self.got.trades += 1;
             self.got.to = self.got.to.max(at);
@@ -617,7 +621,7 @@ mod tests {
         let last = ev.iter().rev().find(|e| !matches!(e, Event::Trade { .. })).unwrap().t();
         // every trade from the first book on is there once, with its own time
         let inside: Vec<Print> = all.iter().copied().filter(|p| p.0 > got.from).collect();
-        let written: Vec<Print> = ev.iter().filter_map(|e| match e { Event::Trade { t, price, size, side } => Some((*t, *price, *size, *side)), _ => None }).collect();
+        let written: Vec<Print> = ev.iter().filter_map(|e| match e { Event::Trade { t, price, size, side, hidden } => Some((*t, *price, *size, *side, *hidden)), _ => None }).collect();
         assert_eq!(written, inside);
         assert_eq!(got.trades as usize, inside.len());
         // a trade is written before the book of the moment that holds it
@@ -635,6 +639,25 @@ mod tests {
         }
         // most print at the edge of the book of the moment before; the rest walked deeper inside the same 100 ms
         assert!(at_edge * 10 >= seen * 6, "{at_edge} of {seen}");
+    }
+
+    #[test]
+    fn a_trade_with_a_hidden_order_is_known_as_one() {
+        let read = |csv: &str| { let mut out = Vec::new(); read_prints(csv.as_bytes(), 0, DAY, 0.1, &mut out).unwrap(); out };
+        let csv = "instrument_name,trade_id,side,price,size,created_time,source\r\nX,1,buy,2.5,30,100,0\r\nX,2,sell,2.4,20,101,1\r\n";
+        assert_eq!(read(csv), [(100, 2.5, 3.0, 1, false), (101, 2.4, 2.0, -1, true)]);
+        // a file from before the venue wrote it: none is known to be one
+        assert_eq!(read("instrument_name,trade_id,side,price,size,created_time\nX,1,buy,2.5,30,100\n"), [(100, 2.5, 3.0, 1, false)]);
+        // and it reaches the recording
+        let mut all = prints();
+        for (i, p) in all.iter_mut().enumerate() { p.4 = i % 3 == 0; }
+        let mut ev = Vec::new();
+        read_day(tar(), all.clone(), 1.0, (STEP, WHOLE_EVERY), &mut |e| { ev.push(e); Ok(()) }, &mut |_, _| {}, &AtomicBool::new(false)).unwrap();
+        let first = ev[0].t();
+        let want: Vec<(i64, bool)> = all.iter().filter(|p| p.0 > first).map(|p| (p.0, p.4)).collect();
+        let got: Vec<(i64, bool)> = ev.iter().filter_map(|e| if let Event::Trade { t, hidden, .. } = e { Some((*t, *hidden)) } else { None }).collect();
+        assert_eq!(got, want);
+        assert!(got.iter().any(|x| x.1) && got.iter().any(|x| !x.1));
     }
 
     #[test]

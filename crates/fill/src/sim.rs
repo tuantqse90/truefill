@@ -31,7 +31,7 @@
 use monte_core::{ActorId, InstrumentId, InternalOrderId, OrderType, Side, TimeInForce};
 use monte_engine::{BookSnapshot, MarketDataUpdate};
 use monte_execution::{CancelOrderRequest, ExecutionVenue, FillLiquidity, OrderEvent, SubmitOrderRequest};
-use monte_feed::{BookUpdate, FeedBookLevel, MultiLevelBookUpdate, TradeUpdate};
+use monte_feed::{BookUpdate, FeedBookLevel, MultiLevelBookUpdate, PublicTradeUpdate, TradeUpdate};
 use monte_simulator::{OrderBookExchangeSimulator, OrderBookExchangeSimulatorConfig};
 use truefill_core::tape::{Book, Event};
 
@@ -66,6 +66,7 @@ pub(crate) struct Sim {
     instrument: InstrumentId,
     orders: u64,
     book_first: bool,
+    crossed: usize,
 }
 
 fn ns(t: i64) -> u64 { (t.max(0) as u64).saturating_mul(NS) }
@@ -83,7 +84,7 @@ impl Sim {
         let mut inner = OrderBookExchangeSimulator::new(instrument.clone(), OrderBookExchangeSimulatorConfig::new(submit_ms, cancel_ms));
         // We read fills from the events; the logs would only grow.
         inner.set_log_retention(false);
-        Sim { inner, instrument, orders: 0, book_first }
+        Sim { inner, instrument, orders: 0, crossed: 0, book_first }
     }
 
     /// The whole book as the recording had it at `t`.
@@ -126,9 +127,12 @@ impl Sim {
                     self.inner.on_market_data_update(&MarketDataUpdate::book_snapshot(snapshot));
                     i += 1;
                 }
-                Event::Trade { price, size, side, .. } => {
+                Event::Trade { price, size, side, hidden, .. } => {
                     let trade = TradeUpdate::new(at, side_of(*side), *price, *size);
-                    self.inner.on_market_data_update(&MarketDataUpdate::trade_update(self.instrument.clone(), trade));
+                    // A hidden order was never in the book, so its trade takes nothing from a level and moves no queue. Whoever
+                    // traded with it would have met an order of ours at a better price first: those it fills, at their own price.
+                    let update = if *hidden { MarketDataUpdate::public_trade_update(self.instrument.clone(), PublicTradeUpdate::Rpi(trade)) } else { MarketDataUpdate::trade_update(self.instrument.clone(), trade) };
+                    self.inner.on_market_data_update(&update);
                     i += 1;
                 }
                 Event::Level { .. } => {
@@ -209,10 +213,20 @@ impl Sim {
                 OrderEvent::CancelAccepted { timestamp, .. } | OrderEvent::Expired { timestamp, .. } => Said::Gone { id, t: ms(timestamp) },
                 OrderEvent::Filled { timestamp, price, quantity, liquidity, .. } =>
                     Said::Filled { id, t: ms(timestamp), price, coins: quantity, maker: liquidity != FillLiquidity::Aggressive },
-                // the second is only for a real venue whose answer names several orders; the simulator never says it
-                OrderEvent::CancelRejected { .. } | OrderEvent::GroupFill { .. } => return None,
+                // the last two are only for a real venue (an answer that names several orders, a trade the venue takes
+                // back after it reported it); the simulator never says them
+                OrderEvent::CancelRejected { .. } | OrderEvent::GroupFill { .. } | OrderEvent::FillReversed { .. } => return None,
             })
         }).collect()
+    }
+
+    /// How many of the fills handed over since the last call came from the other side of the book moving to or through the order,
+    /// not from a trade. The trade may follow a moment later, or the quote there would never have traded.
+    pub fn crossed(&mut self) -> u64 {
+        let n = self.inner.book_cross_fills().map_or(0, |f| f.count);
+        let new = n.saturating_sub(self.crossed);
+        self.crossed = n;
+        new as u64
     }
 
     /// Let the venue act on everything due by `t` (after the events stamped `t`).

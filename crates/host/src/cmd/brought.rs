@@ -25,7 +25,7 @@ use truefill_fill::{Cfg, FillError};
 use super::bring::beside::{self, Clock, Did, Grid, Move};
 use super::bring::reason::{self, Reason};
 use super::bring::source::{bare_price, entries, find, within, Candles, Found, Reading, Slip, CLOCKS, LEAST};
-use super::bring::{bar, late, read, Brought};
+use super::bring::{bar, late, read, unfit, Brought, Told};
 use super::bring_price::{days_of, in_bar, Gone, Pricer, Unpriced, ABOUT};
 use crate::ctx::{bad, failed, missing, now_ms, str_of, Fail, Host, Key, Res};
 use crate::jobs::Run;
@@ -75,6 +75,9 @@ const MOVED: &str = "Its stop moved inside its bar";
 const UNTOUCHED: &str = "OKX never got to its price";
 const UNFILLED: &str = "Reached, not filled";
 const PART: &str = "% filled, no more";
+/// The book was there and could not hold the order, or had nothing to say at its moment.
+const THIN: [&str; 2] = ["Larger than the whole book", "Too thin to close, so no turn"];
+const GAP: [&str; 4] = ["The book ends before that", "A hole in the book there", "The book was empty there", "The book is broken there"];
 /// Days in a row that could not be read before a check gives up.
 const BAD_DAYS: usize = 3;
 
@@ -116,6 +119,9 @@ struct Head {
     step: Option<i64>,
     zoned: bool,
     fee: Option<f64>,
+    /// How the file's fees and profits were read, when its own words would say something else.
+    #[serde(default)]
+    note: Option<String>,
     rows: usize,
     open: usize,
     skipped: usize,
@@ -260,7 +266,7 @@ fn take(h: &Arc<Host>, a: &Value) -> Res {
     let b: Brought = read(text).map_err(bad)?;
     if b.rows > MOST_ROWS { return Err(bad(format!("That file holds {} trades and {MOST_ROWS} is the most. Bring a shorter test.", b.rows))); }
     let name: String = a["name"].as_str().unwrap_or("").chars().filter(|c| !c.is_control()).take(120).collect();
-    let mut x = Head { id: h.id(), name, at: now_ms(), from: b.from.map(str::to_string), step: b.step, zoned: b.zoned, fee: b.fee, rows: b.rows, open: b.open, skipped: b.skipped,
+    let mut x = Head { id: h.id(), name, at: now_ms(), from: b.from.map(str::to_string), step: b.step, zoned: b.zoned, fee: b.fee, note: b.note.clone(), rows: b.rows, open: b.open, skipped: b.skipped,
         first_bad: b.first_bad.clone(), markets: b.markets.iter().map(|m| (m.symbol.clone(), m.trades.len())).collect(), scale: 1.0, ..Head::default() };
     // with no network the file is read all the same, and the market is asked for
     if let Ok(known) = okx_markets(h) { guess(&mut x, &known); }
@@ -367,17 +373,22 @@ fn view(h: &Host, x: &Head) -> Res {
     words.sort_by_key(|w| std::cmp::Reverse(w.1));
     // a stop or a take only its price tells: the file gives no reason ("Close" here, `bring.rs`)
     let by_price = x.exits.iter().any(|e| matches!(e.1.as_str(), "Stop" | "Take") && t.get(e.0).is_some_and(|t| t.why == "Close"));
+    // looked at here and not when the file was read: a list kept by an older version was not looked at then
+    let unfit = unfit(&t.iter().map(|t| Told { gross: t.side as f64 * t.q * (t.out - t.inp) - t.fund, net: t.net, fee: x.fee.map(|_| t.fee), turned: t.q * (t.inp + t.out) }).collect::<Vec<_>>());
     let made_by: BTreeSet<&str> = x.got.iter().map(|g| g.made_by.as_str()).collect();
     let result = (!rows.is_empty()).then(|| json!({
         "made_by": made_by, "inside": why(INSIDE), "no_bar": why(NO_BAR), "never": why(NEVER), "closed": why(CLOSED), "moved": why(MOVED), "both": why(BOTH), "maybe": why(MAYBE), "beside": why(BESIDE), "unknown": why(WORD), "words": words,
         "untouched": why(UNTOUCHED), "unfilled": why(UNFILLED), "part": x.none.iter().filter(|n| n.1.ends_with(PART)).count(),
+        "thin": THIN.iter().map(|w| why(w)).sum::<usize>(), "gap": GAP.iter().map(|w| why(w)).sum::<usize>(),
         "short": x.none.iter().filter(|n| short(&n.1)).filter_map(|n| t.get(n.0)).map(|t| t.net).sum::<f64>(),
-        "priced": x.got.len(), "none": x.none.len(), "left": t.len().saturating_sub(x.got.len() + x.none.len()), "mine": mine, "net": net, "kept": (mine > 0.0).then(|| net / mine),
+        "priced": x.got.len(), "none": x.none.len(), "left": t.len().saturating_sub(x.got.len() + x.none.len()), "mine": mine, "net": net, "kept": (mine > 0.0 && unfit.is_none()).then(|| net / mine),
         "book": book, "delay": delay, "stop": stop, "about": about, "full": full, "by_price": by_price, "delay_ms": super::fill::delays(VENUE).0, "rows": rows,
         "from": rows.iter().filter(|r| r["none"].is_null()).filter_map(|r| r["t"].as_i64()).min(), "to": rows.iter().filter(|r| r["none"].is_null()).filter_map(|r| r["t"].as_i64()).max(),
     }));
     Ok(json!({
-        "id": x.id, "name": x.name, "at": x.at, "from": x.from, "step": x.step, "zoned": x.zoned, "zone": x.zone, "zone_by": x.zone_by, "fee": x.fee, "rows": x.rows, "open": x.open, "skipped": x.skipped,
+        "id": x.id, "name": x.name, "at": x.at, "from": x.from, "step": x.step, "zoned": x.zoned, "zone": x.zone, "zone_by": x.zone_by, "fee": x.fee, "note": x.note, "unfit": unfit,
+        // the real fill has the funding of the list and no other. A report of ours has what its test was charged, and that can be nothing
+        "funded": x.from.as_deref() == Some("Truefill") || t.iter().any(|t| t.fund != 0.0), "rows": x.rows, "open": x.open, "skipped": x.skipped,
         "first_bad": x.first_bad.as_ref().map(|(n, why)| json!({ "line": (*n > 0).then_some(*n), "why": why })),
         "markets": x.markets.iter().map(|(s, n)| json!({ "symbol": s, "trades": n })).collect::<Vec<_>>(), "market": x.market, "okx": x.okx, "okx_by": x.okx_by, "scale": x.scale,
         "trades": t.len(), "net": t.iter().map(|t| t.net).sum::<f64>(), "t0": t0, "t1": t1, "result": result,
@@ -464,7 +475,7 @@ fn lay(h: &Arc<Host>, a: &Value) -> Res {
     let sum = |v: &[Move]| { let v = v.iter().filter(|m| m.t >= r.from && m.t <= r.to); let f = v.fold((0usize, 0.0, 0.0, 0.0), |s, m| (s.0 + 1, s.1 + m.net, s.2 + m.fee, s.3 + m.fund)); json!({ "n": f.0, "net": f.1, "fee": f.2, "fund": f.3 }) };
     Ok(json!({
         "id": x.id, "name": x.name, "from": x.from, "test": t["id"], "bot": t["bot"]["name"], "file": t["bot"]["file"], "market": key, "coin": other, "named": coin.is_some(),
-        "zone": x.zone, "known": known, "off": off, "none": look == Clock::None, "turned": turned,
+        "zone": x.zone, "known": known, "checked": !(x.got.is_empty() && x.none.is_empty()), "off": off, "none": look == Clock::None, "turned": turned,
         "t0": r.from, "t1": r.to, "same": r.same, "closed": r.closed, "first": r.first.map(|k| k - skip), "before": skip, "after": r.rows.len().saturating_sub(skip + rows.len()), "rows": rows,
         "a": sum(&a), "b": sum(&b), "fees": x.fee.is_some(), "left": [r.left.0, r.left.1],
         // a list that stands on longer bars than the test's is another test: said beside the clock
@@ -522,13 +533,15 @@ fn asks(x: &Head) -> Option<Value> {
 /// Why nothing of a list can be priced, when that is so. Times that stand on no bar are moments, and need no candle.
 fn shut(h: &Host, x: &Head) -> Option<String> {
     if own(x) || x.step.is_none() { return None; }
+    // only the clock somebody named was tried, so that one can be the reason
+    let named = x.zoned || x.zone_by.as_deref() == Some("you");
     match x.source.as_ref()? {
         Found::Off(..) if x.slip == Some(false) => Some("Then these orders filled inside their bars, at moments the file does not give. Nothing can be checked, and no figure is guessed.".into()),
         Found::Yes(_) | Found::Off(..) => None,
         Found::Mixed(r) => Some(format!("The prices are {}'s, but more than 1 entry in 20 filled inside its bar, by a stop or limit order. The file does not say when, so nothing can be checked.", name_of(&r.venue))),
         Found::Few => Some("It takes at least 8 separate entries to tell which venue a test was made on.".into()),
-        Found::No if !asks_binance(h) => Some("Too few entries match the prices of OKX perpetuals exactly. Binance is not available in this version, so a test made there can't be checked. No figure is guessed.".into()),
-        Found::No => Some("Too few entries match the prices of OKX or Binance perpetuals exactly. The test ran on another venue, or its bot enters by stops or limits. No figure is guessed.".into()),
+        Found::No if !asks_binance(h) => Some(format!("Too few entries match the prices of OKX perpetuals exactly. Look at the market{} first. Binance is not available in this version, so a test made there can't be checked. No figure is guessed.", if named { " and the clock" } else { "" })),
+        Found::No => Some(format!("Too few entries match the prices of OKX or Binance perpetuals exactly. The test ran on another venue or market{}, or its bot enters by stops or limits. No figure is guessed.", if named { ", its times are on another clock" } else { "" })),
     }
 }
 
@@ -572,7 +585,7 @@ const TIMED: usize = 12;
 /// hardly traded at all can be silent for longer, and then the silence counts as a hole and its trades get no price.
 const SILENT: i64 = 30_000;
 
-fn no_binance(e: Fail) -> Fail { Fail::new(e.code, format!("These prices are not OKX's, and Binance could not be asked. {}", e.message)) }
+fn no_binance(e: Fail) -> Fail { Fail::new(e.code, format!("OKX's prices alone do not tell where this list was made, and Binance could not be asked. {}", e.message)) }
 
 /// Find the venue a list was made on, and the clock it was written in when nobody has said it, or keep that neither was found.
 fn traced(h: &Arc<Host>, x: Head, job: &Run) -> Result<Head, Fail> {
@@ -747,16 +760,16 @@ fn sentence(u: Unpriced) -> String {
     match u {
         Unpriced::NoBook => "No book for that day",
         Unpriced::Beside => BESIDE,
-        Unpriced::Failed(FillError::Outside, _) => "The book ends before that",
-        Unpriced::Failed(FillError::Gap, _) => "A hole in the book there",
-        Unpriced::Failed(FillError::NoBook, _) => "The book was empty there",
-        Unpriced::Failed(FillError::Crossed, _) => "The book is broken there",
-        Unpriced::Failed(FillError::Thin, _) => "Larger than the whole book",
+        Unpriced::Failed(FillError::Outside, _) => GAP[0],
+        Unpriced::Failed(FillError::Gap, _) => GAP[1],
+        Unpriced::Failed(FillError::NoBook, _) => GAP[2],
+        Unpriced::Failed(FillError::Crossed, _) => GAP[3],
+        Unpriced::Failed(FillError::Thin, _) => THIN[0],
         Unpriced::Failed(FillError::BadOrder, _) => "Its size makes no sense",
         // Bring trades sets no price limit: here for the match only
         Unpriced::Failed(FillError::Limit | FillError::Held, _) => "Outside its price limit",
         Unpriced::Failed(FillError::Untouched, _) => UNTOUCHED,
-        Unpriced::Failed(FillError::Turn, _) => "Too thin to close, so no turn",
+        Unpriced::Failed(FillError::Turn, _) => THIN[1],
         Unpriced::Failed(FillError::Unfilled, _) => UNFILLED,
         Unpriced::Failed(FillError::Part, share) => return format!("{:.0}{PART}", (share * 100.0).clamp(1.0, 99.0)),
     }.into()

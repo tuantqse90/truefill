@@ -60,16 +60,27 @@ pub fn lighter(msg: &Value, market_id: u64) -> Vec<Event> {
             asks.into_iter().map(|(price, size)| Event::Level { t, side: -1, price, size })
                 .chain(bids.into_iter().map(|(price, size)| Event::Level { t, side: 1, price, size })).collect()
         }
-        "update/trade" if about("trade") => ["trades", "liquidation_trades"].iter()
+        // The venue lists the newest trade first, and a liquidation in both lists: by number, each once, they are in the order they
+        // happened (31 Dec 2026: 3,002 of 3,002 messages with several trades). A taker that went through a price took all of it first.
+        "update/trade" if about("trade") => in_order(["trades", "liquidation_trades"].iter()
             .flat_map(|k| msg.get(*k).and_then(Value::as_array).into_iter().flatten())
             .filter(|x| x.get("market_id").and_then(Value::as_u64).is_none_or(|id| id == market_id))
             .filter_map(|x| {
                 let (price, size) = (num(x.get("price")?)?, num(x.get("size")?)?);
                 if !(price > 0.0 && size > 0.0) { return None; }
-                Some(Event::Trade { t: time(x.get("timestamp")?)?, price, size, side: if x.get("is_maker_ask")?.as_bool()? { 1 } else { -1 } })
-            }).collect(),
+                Some((x.get("trade_id").and_then(Value::as_u64), Event::Trade { t: time(x.get("timestamp")?)?, price, size, side: if x.get("is_maker_ask")?.as_bool()? { 1 } else { -1 }, hidden: false }))
+            }).collect()),
         _ => Vec::new(),
     }
+}
+
+/// Trades by their number, each once. Without numbers they stay as they came.
+fn in_order(mut list: Vec<(Option<u64>, Event)>) -> Vec<Event> {
+    if list.iter().all(|x| x.0.is_some()) {
+        list.sort_by_key(|x| x.0);
+        list.dedup_by_key(|x| x.0);
+    }
+    list.into_iter().map(|x| x.1).collect()
 }
 
 /// The sequence numbers of a Lighter order book message: (`begin_nonce`, `nonce`). Each message's `begin_nonce`
@@ -95,7 +106,7 @@ pub fn hyperliquid(msg: &Value, coin: &str) -> Vec<Event> {
             let (price, size) = (num(x.get("px")?)?, num(x.get("sz")?)?);
             if !(price > 0.0 && size > 0.0) { return None; }
             let side = match x.get("side")?.as_str()? { "B" => 1, "A" => -1, _ => return None };
-            Some(Event::Trade { t: time(x.get("time")?)?, price, size, side })
+            Some(Event::Trade { t: time(x.get("time")?)?, price, size, side, hidden: false })
         }).collect();
     }
     if data.get("coin").and_then(Value::as_str) != Some(coin) { return Vec::new(); }

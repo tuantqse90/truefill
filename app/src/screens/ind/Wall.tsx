@@ -30,7 +30,8 @@ const Tile = memo(function Tile({ x, name, cat, sm, tw, d, ans, back, on, venue,
   const plots: Plot[] | null = useMemo(() => (ans && !ans.error ? fixPlots(ans.plots) : null), [ans]);
   const ok = !!(d && plots && ans && ans.n === d.n);
   const none = ok ? ans!.none : null, i = ok ? d!.n - 1 - (back || 0) : -1, v = !ok || none ? null : back ? ans!.value[i] : newest(ans!), side = ok && !none && ans!.vote ? ans!.vote[i] : 0;
-  // nothing to show at all: the market has no such data (open interest on a venue that does not publish it)
+  // nothing to show at all: the market has no such data (open interest on a venue that does not publish it), or Sessions on long
+  // bars (`sess_f` in lvl.rs draws none over 2 hours)
   const blank = ok && ans!.value.every((q) => q === null) && !plots!.some((e) => e.m?.length || e.bx?.length || e.sg?.length || e.zs?.length || e.q?.length);
   return (
     <div data-tile={x.id} onPointerEnter={() => setOver(true)} onPointerLeave={() => setOver(false)} style={{ position: 'relative', background: 'var(--pan)', borderRadius: 12, overflow: 'hidden', display: 'flex', flexDirection: 'column', minWidth: 0, minHeight: 0 }}>
@@ -40,7 +41,7 @@ const Tile = memo(function Tile({ x, name, cat, sm, tw, d, ans, back, on, venue,
         <span data-v="" style={{ fontSize: sm ? 11.5 : 13, fontWeight: 600, whiteSpace: 'nowrap', color: side > 0 ? 'var(--up)' : side < 0 ? 'var(--dn)' : 'var(--mid)' }}>{v === null || v === undefined ? '' : short(v, x.unit)}</span>
       </div>
       <div style={{ flex: 1, minHeight: 0, padding: '4px 0 6px', position: 'relative' }}>
-        {ans?.error || none || blank ? <div style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', padding: '0 14px', textAlign: 'center', fontSize: 12, color: 'var(--low)' }}>{ans?.error ? ans.error.message : none || `${venue} has no data for it`}</div> : null}
+        {ans?.error || none || blank ? <div style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', padding: '0 14px', textAlign: 'center', fontSize: 12, color: 'var(--low)' }}>{ans?.error ? ans.error.message : none || (x.id === 'sess' ? 'Shows on bars of up to 2 hours' : `${venue} has no data for it`)}</div> : null}
         <Surface label={`${name}: ${x.about}`} style={{ cursor: 'pointer', touchAction: 'auto' }}
           paint={(g, w, h) => {
             if (!ok || none) return;

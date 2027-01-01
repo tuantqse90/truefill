@@ -13,7 +13,12 @@
 //! other side at or through it. A cancel takes `cancel_ms`, and the quote can fill until it lands. Nothing here
 //! prices a fill: every fill is the venue's. The fee is computed here (`maker_fee` on a resting fill).
 //!
-//! What it says: every fill, the inventory and the profit marked to the mid over time, cash, fees, how each fill
+//! A book whose sides stand more than 2 % apart, or that has one side only, or is crossed, has no middle that is a
+//! price ([`Book::middle`]). What is held is then worth the newest price heard: the last middle that was one, or a
+//! public trade since. The rule sends nothing in such a book and, at its next look, takes back what it has resting
+//! (`cancel_ms` as ever, and it can fill until then); it quotes again at the first moment there is a middle.
+//!
+//! What it says: every fill, the inventory and the profit marked to that price over time, cash, fees, how each fill
 //! looked 1 s, 10 s and 60 s later (markouts: the mid then against the fill's price, for the side that filled), and
 //! the share of the stream's time each side had a quote resting. Profit = `edge` (each fill against the mid when it
 //! came) + `moves` (what the inventory made as the price moved) - fees.
@@ -130,7 +135,7 @@ pub struct QFill {
     pub maker: bool,
     /// USD, negative is a rebate.
     pub fee: f64,
-    /// The mid just before the fill, when the book was known.
+    /// The price just before the fill (the mid, or what stands in for it), when one was known.
     pub mid: Option<f64>,
     /// Coins held after it.
     pub inv: f64,
@@ -173,9 +178,28 @@ pub struct Quoted {
     pub ask_ms: i64,
     pub bid_share: Option<f64>,
     pub ask_share: Option<f64>,
+    /// Of the time covered, how long the book had no middle that is a price, its share, and how often that began. `None`: an
+    /// answer from before 0.1.8, which took the middle however far apart the two sides stood.
+    #[serde(default)]
+    pub apart_ms: Option<i64>,
+    #[serde(default)]
+    pub apart_share: Option<f64>,
+    #[serde(default)]
+    pub apart_n: u64,
+    /// Of that time, how long the rule stood still: none of its quotes rested or was on its way, and the last cancel had
+    /// landed. Shorter than `apart_ms` by the wait for its next look and `cancel_ms`. 0 for a maker bot, which keeps its quotes.
+    #[serde(default)]
+    pub still_ms: i64,
+    #[serde(default)]
+    pub still_share: Option<f64>,
     /// Fills, and how many of them were resting; coins bought and sold; USD traded.
     pub fills_n: u64,
     pub maker_n: u64,
+    /// Of the fills, how many came from the other side of the book moving to or through the quote, not from a trade: the ones a
+    /// real quote is least sure of. The most it can be, since a trade may be shown after the book it made, and a quote a trade had
+    /// filled in part counts here with its rest. `None`: an answer from before 0.1.8, which did not count them.
+    #[serde(default)]
+    pub no_trade_n: Option<u64>,
     pub bought: f64,
     pub sold: f64,
     pub volume: f64,
@@ -183,18 +207,18 @@ pub struct Quoted {
     pub inv: f64,
     pub cash: f64,
     pub fees: f64,
-    /// Each fill against the mid just before it (USD), summed: what the quotes earned on the spread.
+    /// Each fill against the price just before it (USD), summed: what the quotes earned on the spread.
     pub edge: f64,
-    /// The mid now (the last known), what is held at it, the profit marked to it (`cash + inv * mid`), and the
+    /// The price now (the mid, or what stands in for it while there is none), what is held at it, the profit marked to it (`cash + inv * mid`), and the
     /// part of it the inventory made as the price moved (`pnl - edge + fees`); the profit in bps of what traded.
     pub mid: Option<f64>,
     pub inv_usd: Option<f64>,
     pub pnl: Option<f64>,
     pub moves: Option<f64>,
     pub pnl_bps: Option<f64>,
-    /// The book's spread now in bps of the mid. A wide one (a side that emptied, a far level left alone) puts the mid
-    /// far from any price a trade could happen at; then the profit marked to the touch says more: what is held valued
-    /// at the best price on the side it would be closed on (the bid when long, the ask when short), before a fee.
+    /// The book's spread now in bps of the middle of its two best prices, and the profit marked to the touch: what is
+    /// held valued at the best price on the side it would be closed on (the bid when long, the ask when short), before
+    /// a fee. In a thin book that is the figure that says what closing would bring.
     #[serde(default)]
     pub spread_bps: Option<f64>,
     #[serde(default)]
@@ -351,7 +375,7 @@ impl Grid {
 
 fn gcd(a: u64, b: u64) -> u64 { if b == 0 { a } else { gcd(b, a % b) } }
 
-/// The mid of a book that can be priced on: both sides there and not crossed.
+/// The mid of a book with both sides there and not crossed, however far apart they stand.
 fn sound_mid(book: &Book) -> Option<f64> { if book.is_empty() || book.crossed() { None } else { book.mid() } }
 
 /// A quote the venue may still speak of.
@@ -380,6 +404,10 @@ pub struct Quoter {
     cfg: QuoteCfg,
     q: Quoted,
     book: Book,
+    /// What a coin is worth now: the book's middle, or the newest price heard while it has none.
+    price: Option<f64>,
+    /// The book has no middle now, though one was seen.
+    apart: bool,
     /// The last moment taken in.
     last: Option<i64>,
     /// The next moment comes after a hole whatever its time (a restart, a reader that fell behind).
@@ -411,9 +439,11 @@ impl Quoter {
             every_ms: FIRST_STEP_MS,
             tick: grid.map(|g| g.tick),
             tick_from: grid.map(|_| "set".to_string()),
+            apart_ms: Some(0),
+            no_trade_n: Some(0),
             ..Quoted::default()
         };
-        Quoter { cfg, q, book: Book::default(), last: None, broke: false, held: Vec::new(), held_t: i64::MIN, sim: None, orders: BTreeMap::new(),
+        Quoter { cfg, q, book: Book::default(), price: None, apart: false, last: None, broke: false, held: Vec::new(), held_t: i64::MIN, sim: None, orders: BTreeMap::new(),
             cur: [Vec::new(), Vec::new()], next_look: i64::MIN, grid, dues: Default::default(), next_point: i64::MIN,
             maker: None, heard: VecDeque::new(), touch: None, failed: None }
     }
@@ -435,7 +465,9 @@ impl Quoter {
         me.next_point = kept.points.last().map_or(i64::MIN, |p| p.t.saturating_add(kept.every_ms.max(1)));
         me.last = if kept.fills_n > 0 || kept.covered_ms > 0 || kept.to > 0 { Some(kept.to) } else { None };
         me.broke = me.last.is_some();
-        me.q = Quoted { markouts: if kept.markouts.len() == AFTER_MS.len() { kept.markouts.clone() } else { me.q.markouts.clone() }, every_ms: kept.every_ms.max(FIRST_STEP_MS), ..kept };
+        me.price = kept.mid;
+        me.q = Quoted { markouts: if kept.markouts.len() == AFTER_MS.len() { kept.markouts.clone() } else { me.q.markouts.clone() }, every_ms: kept.every_ms.max(FIRST_STEP_MS), apart_ms: kept.apart_ms.or(Some(0)),
+            no_trade_n: kept.no_trade_n.or((kept.fills_n == 0).then_some(0)), ..kept };
         me
     }
 
@@ -467,16 +499,15 @@ impl Quoter {
     pub fn finish(&mut self) {
         self.close();
         let Some(last) = self.last else { return };
-        let mid = sound_mid(&self.book);
-        self.mark(|at| at <= last, mid);
+        self.mark(|at| at <= last, self.price);
         for d in self.dues.iter_mut() { d.clear(); }
-        if let (Some(m), Some(p)) = (mid, self.q.points.last()) {
+        if let (Some(m), Some(p)) = (self.price, self.q.points.last()) {
             if p.t < last { self.q.points.push(Point { t: last, inv: self.q.inv, pnl: self.q.cash + self.q.inv * m }); }
         }
     }
 
     pub fn glance(&self) -> Glance {
-        let pnl = sound_mid(&self.book).map(|m| self.q.cash + self.q.inv * m);
+        let pnl = self.price.map(|m| self.q.cash + self.q.inv * m);
         Glance { t: self.last, fills: self.q.fills_n, inv: self.q.inv, pnl }
     }
 
@@ -484,7 +515,7 @@ impl Quoter {
     pub fn answer(&self) -> Quoted {
         let mut a = self.q.clone();
         if a.fills.len() > KEEP_FILLS { a.fills.drain(..a.fills.len() - KEEP_FILLS); }
-        if let Some(m) = sound_mid(&self.book) { a.mid = Some(m); }
+        if self.price.is_some() { a.mid = self.price; }
         a.inv_usd = a.mid.map(|m| a.inv * m);
         a.pnl = a.mid.map(|m| a.cash + a.inv * m);
         a.moves = a.pnl.map(|p| p - a.edge + a.fees);
@@ -495,7 +526,7 @@ impl Quoter {
         }
         a.pnl_touch = a.touch.map(|x| a.cash + a.inv * x);
         let share = |ms: i64| if a.covered_ms > 0 { Some(ms as f64 / a.covered_ms as f64) } else { None };
-        (a.bid_share, a.ask_share) = (share(a.bid_ms), share(a.ask_ms));
+        (a.bid_share, a.ask_share, a.apart_share, a.still_share) = (share(a.bid_ms), share(a.ask_ms), a.apart_ms.and_then(share), share(a.still_ms));
         for m in a.markouts.iter_mut() { m.bps = if m.notional > 0.0 { Some(m.usd / m.notional * 1e4) } else { None }; }
         a
     }
@@ -503,7 +534,7 @@ impl Quoter {
     // ---- one moment
 
     fn moment(&mut self, t: i64, ev: &[Event]) {
-        let before = sound_mid(&self.book);
+        let before = self.price;
         match self.last {
             Some(last) if self.broke || t - last > self.cfg.gap_ms => self.hole(last, t),
             Some(last) => {
@@ -512,7 +543,11 @@ impl Quoter {
                 self.q.covered_ms += gap;
                 if self.rests(1) { self.q.bid_ms += gap; }
                 if self.rests(-1) { self.q.ask_ms += gap; }
-                // the markouts due before this moment: the book as it stood then
+                if self.apart {
+                    *self.q.apart_ms.get_or_insert(0) += gap;
+                    if self.maker.is_none() && self.orders.is_empty() { self.q.still_ms += gap; }
+                }
+                // the markouts due before this moment: the price as it stood then
                 self.mark(|at| at < t, before);
             }
             None => self.q.from = t,
@@ -523,13 +558,16 @@ impl Quoter {
 
         if self.maker.is_some() {
             for e in ev {
-                if let Event::Trade { t, price, size, side } = e {
+                if let Event::Trade { t, price, size, side, .. } = e {
                     if self.heard.len() >= HEARD { self.heard.pop_front(); }
                     self.heard.push_back(Heard { t: *t, price: *price, coins: *size, side: *side });
                 }
             }
         }
         for e in ev { self.book.apply(e); }
+        let middle = self.book.middle();
+        let traded = ev.iter().rev().find_map(|e| match e { Event::Trade { price, .. } => Some(*price), _ => None });
+        self.price = middle.or(traded).or(self.price);
         match self.sim.as_mut() {
             Some(sim) => sim.feed_at(t, ev),
             None => {
@@ -545,8 +583,12 @@ impl Quoter {
                 }
             }
         }
+        let apart = middle.is_none() && self.sim.is_some();
+        if apart && !self.apart { self.q.apart_n += 1; }
+        self.apart = apart;
         let said = match self.sim.as_mut() { Some(sim) => { sim.settle(t); sim.said() } None => Vec::new() };
         let filled = said.iter().any(|s| matches!(s, Said::Filled { id, .. } if self.orders.contains_key(id)));
+        self.count();
         for s in said { self.take(s, before); }
 
         let (refresh, why) = match self.maker.as_ref() {
@@ -559,10 +601,11 @@ impl Quoter {
                 (m.refresh_ms(), why)
             }
         };
-        if t >= self.next_look && self.sim.is_some() && self.failed.is_none() && self.look(t, why) {
-            self.next_look = t.saturating_add(refresh.max(0));
-            // a quote with no delay is on the book at once; one with a delay joins at the first event after it lands
+        if t >= self.next_look && self.sim.is_some() && self.failed.is_none() {
+            if self.look(t, why) { self.next_look = t.saturating_add(refresh.max(0)); }
+            // a quote with no delay is on the book at once, and a cancel with none is done; one with a delay joins at the first event after it lands
             let said = match self.sim.as_mut() { Some(sim) => { sim.settle(t); sim.said() } None => Vec::new() };
+            self.count();
             for s in said { self.take(s, before); }
         }
         self.point(t);
@@ -573,8 +616,8 @@ impl Quoter {
 
     /// A hole from `last` to `t`: what happened in it is not known.
     fn hole(&mut self, last: i64, t: i64) {
-        let mid = sound_mid(&self.book);
-        self.mark(|at| at <= last, mid);
+        self.mark(|at| at <= last, self.price);
+        self.apart = false;
         for d in self.dues.iter_mut() { while d.front().is_some_and(|x| x.at < t) { d.pop_front(); } }
         self.sim = None;
         self.orders.clear();
@@ -585,7 +628,7 @@ impl Quoter {
         self.touch = None;
     }
 
-    /// The markouts whose time `due` says has come, on the mid `mid` (not known when `None`).
+    /// The markouts whose time `due` says has come, on the price `mid` (not known when `None`).
     fn mark(&mut self, due: impl Fn(i64) -> bool, mid: Option<f64>) {
         for k in 0..AFTER_MS.len() {
             while let Some(d) = self.dues[k].front().copied() {
@@ -605,9 +648,14 @@ impl Quoter {
         }
     }
 
+    /// The fills just handed over that no trade explains. A tally kept by an older version does not know them, and stays that way.
+    fn count(&mut self) {
+        if let (Some(sim), Some(n)) = (self.sim.as_mut(), self.q.no_trade_n.as_mut()) { *n += sim.crossed(); }
+    }
+
     fn forget(&mut self, id: u64) { for c in self.cur.iter_mut() { c.retain(|x| *x != id); } }
 
-    /// What the venue said. `mid` is the mid just before this moment.
+    /// What the venue said. `mid` is the price just before this moment.
     fn take(&mut self, s: Said, mid: Option<f64>) {
         match s {
             Said::Rested { id, .. } => { if let Some(o) = self.orders.get_mut(&id) { o.rested = true; } }
@@ -645,12 +693,18 @@ impl Quoter {
     /// The quotes looked at again at `t`. False when the book can not be quoted on now (it is tried again at the
     /// next moment).
     fn look(&mut self, t: i64, why: Why) -> bool {
+        // the rule needs a middle: without one it takes back what it has, and it is asked again at every moment
+        if self.maker.is_none() && self.book.middle().is_none() {
+            self.work(t, 1, &[]);
+            self.work(t, -1, &[]);
+            return false;
+        }
         let (Some(grid), Some(mid)) = (self.grid, sound_mid(&self.book)) else { return false };
         let (Some((bb, _)), Some((ba, _))) = (self.book.bid(), self.book.ask()) else { return false };
         let wants: [Vec<(f64, f64)>; 2] = match self.maker.take() {
             Some(mut m) => {
                 let quotes = [0usize, 1].iter().flat_map(|&k| self.cur[k].iter().filter_map(|id| self.orders.get(id))).map(|o| Working { side: o.side, price: o.price, coins: o.left, resting: o.rested }).collect();
-                let seen = Seen { t, book: &self.book, tick: grid.tick, inv: self.q.inv, cash: self.q.cash, fees: self.q.fees, fills: self.q.fills_n, pnl: self.q.cash + self.q.inv * mid, quotes, trades: &self.heard, why };
+                let seen = Seen { t, book: &self.book, tick: grid.tick, inv: self.q.inv, cash: self.q.cash, fees: self.q.fees, fills: self.q.fills_n, pnl: self.q.cash + self.q.inv * self.price.unwrap_or(mid), quotes, trades: &self.heard, why };
                 let said = m.decide(&seen);
                 self.maker = Some(m);
                 self.q.looks += 1;
@@ -716,7 +770,7 @@ impl Quoter {
 
     fn point(&mut self, t: i64) {
         if t < self.next_point { return; }
-        let Some(m) = sound_mid(&self.book) else { return };
+        let Some(m) = self.price else { return };
         self.q.points.push(Point { t, inv: self.q.inv, pnl: self.q.cash + self.q.inv * m });
         if self.q.points.len() >= 2 * POINTS {
             let kept: Vec<Point> = self.q.points.iter().step_by(2).copied().collect();
@@ -795,7 +849,7 @@ mod tests {
     fn rule(spread: Spread, size: Size) -> Rule { Rule { spread, size, refresh_ms: 1_000_000, max_inv: 0.0, skew_bps: 0.0, sides: Sides::Both } }
     fn book(t: i64, bids: &[(f64, f64)], asks: &[(f64, f64)]) -> Event { Event::Book { t, bids: bids.to_vec(), asks: asks.to_vec() } }
     fn lv(t: i64, side: i8, price: f64, size: f64) -> Event { Event::Level { t, side, price, size } }
-    fn tr(t: i64, price: f64, size: f64, side: i8) -> Event { Event::Trade { t, price, size, side } }
+    fn tr(t: i64, price: f64, size: f64, side: i8) -> Event { Event::Trade { t, price, size, side, hidden: false } }
 
     #[test]
     fn the_grid_is_the_books_own() {
@@ -854,6 +908,72 @@ mod tests {
         // both sides rested from the first moment to the end
         assert_eq!((a.covered_ms, a.bid_ms, a.ask_ms), (13_000, 2_000, 13_000));
         assert_eq!((a.orders, a.cancels, a.refused, a.holes), (2, 0, 0, 0));
+    }
+
+    /// A trade with an order the public book never shows (`hidden`): the book did not lose anything, so nobody ahead of us is
+    /// gone. Only a quote of ours at a better price than it would have been met first, at our own price and up to its size.
+    #[test]
+    fn a_trade_with_a_hidden_order_moves_no_queue() {
+        let hid = |t: i64, price: f64, size: f64, side: i8| Event::Trade { t, price, size, side, hidden: true };
+        let first = book(1_000, &[(99.0, 5.0), (98.0, 10.0)], &[(101.0, 5.0), (102.0, 10.0)]);
+        let end = lv(9_000, -1, 102.0, 9.0);
+        let c = cfg(rule(Spread::Ticks(1.0), Size::Coins(2.0)), 0, 0);
+        let run = |mid: Vec<Event>| quote(&[vec![first.clone()], mid, vec![end.clone()]].concat(), &c);
+        // 4 sold at our price to a hidden order, 5 rest ahead of us before and after; then 3 to the book: still 2 ahead
+        let seen = |h: bool| vec![Event::Trade { t: 2_000, price: 99.0, size: 4.0, side: -1, hidden: h }, lv(2_100, 1, 98.0, 9.0), tr(3_000, 99.0, 3.0, -1), lv(3_000, 1, 99.0, 2.0)];
+        assert_eq!(run(seen(true)).fills_n, 0, "a hidden order's trade was taken from the queue");
+        // the same four taken for an ordinary trade: ours fills too early (what 0.1.7 did)
+        assert_eq!((run(seen(false)).fills_n, run(seen(false)).fills[0].t), (1, 3_000));
+        // however large, one at our own price is not ours
+        assert_eq!(run(vec![hid(2_000, 99.0, 50.0, -1)]).fills_n, 0);
+        // one inside the spread is nobody's business
+        assert_eq!(run(vec![hid(2_000, 99.5, 50.0, -1), hid(2_001, 100.5, 50.0, 1)]).fills_n, 0);
+        // one below our bid: the seller would have met us first. Our price, not more than it sold, and the book keeps its 5
+        let a = run(vec![hid(2_000, 98.5, 1.5, -1), lv(2_100, 1, 98.0, 9.0), hid(2_200, 98.5, 3.0, -1)]);
+        assert_eq!(a.fills.iter().map(|f| (f.t, f.price, f.coins, f.maker)).collect::<Vec<_>>(), [(2_000, 99.0, 1.5, true), (2_200, 99.0, 0.5, true)]);
+        // the other side the same way
+        let b = run(vec![hid(2_000, 101.0, 50.0, 1), hid(2_100, 101.5, 0.5, 1)]);
+        assert_eq!(b.fills.iter().map(|f| (f.t, f.side, f.price, f.coins)).collect::<Vec<_>>(), [(2_100, -1, 101.0, 0.5)]);
+    }
+
+    /// A quote the other side of the book moves to is filled, and it is said that no trade was seen there. The profit is what it was.
+    #[test]
+    fn fills_that_no_trade_explains_are_counted() {
+        let first = book(1_000, &[(99.0, 5.0), (98.0, 10.0)], &[(101.0, 5.0), (102.0, 10.0)]);
+        let c = cfg(rule(Spread::Ticks(1.0), Size::Coins(2.0)), 0, 0);
+        // the asks come down to our bid at 99: filled, no trade
+        let down = [first.clone(), lv(2_000, 1, 99.0, 0.0), lv(2_000, -1, 99.0, 3.0), lv(3_000, -1, 102.0, 9.0)];
+        let a = quote(&down, &c);
+        assert_eq!((a.fills_n, a.no_trade_n, a.fills[0].side, a.fills[0].coins), (1, Some(1), 1, 2.0), "{:?}", a.fills);
+        // sellers come to it instead: a trade
+        let b = quote(&[first.clone(), tr(2_000, 99.0, 7.0, -1), lv(2_000, 1, 99.0, 0.0), lv(3_000, -1, 102.0, 9.0)], &c);
+        assert_eq!((b.fills_n, b.no_trade_n), (1, Some(0)));
+        // both, with a hole between them (a new venue after it): the count goes on
+        let late = |e: &Event| match e.clone() {
+            Event::Book { t, bids, asks } => Event::Book { t: t + 60_000, bids, asks },
+            Event::Level { t, side, price, size } => Event::Level { t: t + 60_000, side, price, size },
+            Event::Trade { t, price, size, side, hidden } => Event::Trade { t: t + 60_000, price, size, side, hidden },
+        };
+        let twice = quote(&down.iter().cloned().chain(down.iter().map(late)).collect::<Vec<_>>(), &c);
+        assert_eq!((twice.holes, twice.fills_n, twice.no_trade_n), (1, 2, Some(2)));
+        // a trade fills a part, then the book moves there: the rest counts, the part does not
+        let part = quote(&[book(1_000, &[(99.0, 5.0), (98.0, 10.0)], &[(101.0, 5.0), (102.0, 10.0)]), tr(2_000, 99.0, 6.0, -1), lv(2_500, 1, 99.0, 0.0), lv(2_500, -1, 99.0, 3.0), lv(3_000, -1, 102.0, 9.0)], &c);
+        assert_eq!((part.fills_n, part.no_trade_n, part.bought), (2, Some(1), 2.0), "{:?}", part.fills);
+        // a live tally that goes on after a restart keeps its count
+        let mut on = Quoter::resume(c, a.clone());
+        on.push(&down.iter().map(late).collect::<Vec<_>>());
+        on.finish();
+        assert_eq!((on.answer().fills_n, on.answer().no_trade_n), (2, Some(2)));
+        // an answer an older version kept has no such figure: not 0, and it does not begin to count in the middle
+        let mut old = serde_json::to_value(&b).unwrap();
+        old.as_object_mut().unwrap().remove("no_trade_n");
+        let old: Quoted = serde_json::from_value(old).unwrap();
+        assert_eq!(old.no_trade_n, None);
+        let mut q = Quoter::resume(c, old);
+        q.push(&down.iter().map(late).collect::<Vec<_>>());
+        q.finish();
+        let q = q.answer();
+        assert_eq!((q.fills_n, q.no_trade_n), (2, None));
     }
 
     /// Hyperliquid sends the book of a block first and the block's trades after it, with one time. The book already
@@ -956,6 +1076,115 @@ mod tests {
         assert!(prices.contains(&(1, 99.4)) && prices.contains(&(-1, 100.0)), "{prices:?}");
     }
 
+    /// The asks are gone but for one far away: no middle. By hand: the bid at 99 fills at 3 000, held at 100, the mid
+    /// then. At 4 000 the asks go, and only 200 is left: a middle of 149.5 would make the coin worth half as much
+    /// again. It stays at 100, then at the trade of 99.5; the rule takes its ask back at its next look, sends nothing,
+    /// and quotes again at the first moment the asks are back.
+    #[test]
+    fn a_book_with_one_side_has_no_price_of_its_own() {
+        let ev = vec![
+            book(1_000, &[(99.0, 5.0), (98.0, 5.0)], &[(101.0, 5.0), (200.0, 1.0)]),
+            tr(3_000, 99.0, 6.0, -1), lv(3_000, 1, 99.0, 1.0),
+            lv(4_000, -1, 101.0, 0.0),
+            lv(5_000, 1, 98.0, 4.0),
+            tr(6_000, 99.5, 0.1, -1),
+            lv(7_000, 1, 98.0, 3.0),
+            lv(8_000, -1, 101.0, 5.0),
+            lv(9_000, 1, 98.0, 2.0),
+        ];
+        let mut r = rule(Spread::Ticks(1.0), Size::Coins(1.0));
+        r.refresh_ms = 1_500;
+        let c = cfg(r, 0, 0);
+        let mut q = Quoter::new(c);
+        let mut seen: Vec<(i64, f64, Vec<(i8, f64)>)> = Vec::new();
+        for e in &ev {
+            q.push(std::slice::from_ref(e));
+            if e.t() == 3_000 && matches!(e, Event::Trade { .. }) { continue; }
+            q.close();
+            let mut on: Vec<(i8, f64)> = q.orders.values().map(|o| (o.side, o.price)).collect();
+            on.sort_by_key(|x| -x.0);
+            seen.push((e.t(), q.answer().mid.unwrap(), on));
+        }
+        assert_eq!(seen, vec![
+            (1_000, 100.0, vec![(1, 99.0), (-1, 101.0)]),
+            (3_000, 100.0, vec![(1, 99.0), (-1, 101.0)]),
+            // no middle: the price stays; the rule looks at 4 500 and later, so its quotes still rest
+            (4_000, 100.0, vec![(1, 99.0), (-1, 101.0)]),
+            (5_000, 100.0, vec![]),
+            (6_000, 99.5, vec![]),
+            (7_000, 99.5, vec![]),
+            (8_000, 100.0, vec![(1, 99.0), (-1, 101.0)]),
+            (9_000, 100.0, vec![(1, 99.0), (-1, 101.0)]),
+        ]);
+        let a = q.answer();
+        assert_eq!((a.fills_n, a.inv, a.apart_ms, a.apart_n, a.apart_share), (1, 1.0, Some(4_000), 1, Some(0.5)));
+        // its quotes rested until the look at 5 000: it stood still from there to 8 000
+        assert_eq!((a.still_ms, a.still_share), (3_000, Some(0.375)));
+        // 1 s after the fill the asks were gone: the markout is on 100, not on 149.5
+        assert_eq!((a.markouts[0].n, a.markouts[0].usd), (1, 1.0));
+        assert!((a.pnl.unwrap() - (a.cash + 100.0)).abs() < 1e-9);
+    }
+
+    /// A quote that rests when the asks go can still fill until its cancel lands, and a book that is always further
+    /// apart than 2 % is never quoted.
+    #[test]
+    fn a_quote_taken_back_can_fill_on_the_way() {
+        let first = book(1_000, &[(99.0, 1.0), (98.0, 5.0)], &[(101.0, 5.0), (200.0, 1.0)]);
+        let ev = [first.clone(), lv(2_000, -1, 101.0, 0.0), tr(2_200, 99.0, 2.0, -1), lv(2_200, 1, 99.0, 0.0), lv(3_000, 1, 98.0, 4.0), tr(4_000, 98.0, 9.0, -1)];
+        let mut r = rule(Spread::Ticks(1.0), Size::Coins(1.0));
+        r.refresh_ms = 500;
+        let a = quote(&ev, &cfg(r, 0, 300));
+        assert_eq!(a.fills.iter().map(|f| (f.t, f.price, f.coins)).collect::<Vec<_>>(), vec![(2_200, 99.0, 1.0)]);
+        assert_eq!((a.orders, a.cancels, a.mid), (2, 2, Some(98.0)));
+        // no asks from 2 000 to 4 000; the bid filled at 2 200, but the ask's cancel, sent at 2 000, is seen landed at 3 000
+        assert_eq!((a.apart_ms, a.still_ms), (Some(2_000), 1_000));
+        // sent back at once, it is gone before the seller comes
+        assert_eq!(quote(&ev, &cfg(r, 0, 100)).fills_n, 0);
+        let far = [book(1_000, &[(97.0, 1.0)], &[(101.0, 5.0)]), tr(2_000, 97.0, 9.0, -1), lv(3_000, 1, 97.0, 2.0)];
+        let a = quote(&far, &cfg(r, 0, 0));
+        assert_eq!((a.orders, a.fills_n, a.apart_share, a.mid), (0, 0, Some(1.0), Some(97.0)));
+    }
+
+    /// A maker bot keeps its quotes and is asked as ever in such a book: only what it holds is valued at the price.
+    struct Fixed(std::sync::Arc<std::sync::Mutex<Vec<(i64, f64)>>>);
+    impl Maker for Fixed {
+        fn refresh_ms(&self) -> i64 { 0 }
+        fn on_fill(&self) -> bool { false }
+        fn on_touch(&self) -> bool { false }
+        fn decide(&mut self, seen: &Seen) -> Result<Option<Vec<Want>>, String> {
+            self.0.lock().unwrap().push((seen.t, seen.pnl));
+            Ok(Some(vec![Want { side: 1, price: 99.0, coins: 1.0 }, Want { side: -1, price: 103.0, coins: 1.0 }]))
+        }
+    }
+
+    #[test]
+    fn a_maker_bot_keeps_its_quotes_in_a_book_with_one_side() {
+        let ev = [
+            book(1_000, &[(99.0, 1.0), (98.0, 5.0)], &[(101.0, 5.0), (200.0, 1.0)]),
+            tr(2_000, 99.0, 2.0, -1), lv(2_000, 1, 99.0, 1.0),
+            lv(3_000, -1, 101.0, 0.0),
+            lv(4_000, 1, 98.0, 4.0),
+            tr(5_000, 103.0, 0.4, 1),
+            lv(6_000, 1, 98.0, 3.0),
+        ];
+        let heard = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut c = cfg(rule(Spread::Ticks(1.0), Size::Coins(1.0)), 0, 0);
+        c.maker_fee = 0.0;
+        let mut q = Quoter::new(c).with_maker(Box::new(Fixed(heard.clone())));
+        q.push(&ev);
+        q.finish();
+        let a = q.answer();
+        // the bid filled at 2 000 and was sent again; the ask was never taken back and sold 0.4 while the asks were gone
+        assert_eq!(a.fills.iter().map(|f| (f.t, f.side, f.price, f.coins)).collect::<Vec<_>>(), vec![(2_000, 1, 99.0, 1.0), (5_000, -1, 103.0, 0.4)]);
+        assert_eq!((a.orders, a.cancels, a.apart_n, a.apart_ms, a.still_ms), (3, 0, 1, Some(3_000), 0));
+        // asked at every moment; one coin bought at 99 is worth 100, not the 149.5 halfway to the ask at 200
+        let seen = heard.lock().unwrap().clone();
+        assert_eq!(seen.iter().map(|x| x.0).collect::<Vec<_>>(), vec![1_000, 2_000, 3_000, 4_000, 5_000, 6_000]);
+        assert!(seen[1..4].iter().all(|x| (x.1 - 1.0).abs() < 1e-9), "{seen:?}");
+        // after the trade at 103: 0.4 sold at 103 and 0.6 held at 103, for 99
+        assert!((a.pnl.unwrap() - 4.0).abs() < 1e-9, "{:?}", a.pnl);
+    }
+
     /// A hole forgets every quote, starts the venue again from the book after it, and its time is not counted.
     #[test]
     fn a_hole_is_not_quoted() {
@@ -963,7 +1192,7 @@ mod tests {
             book(1_000, &[(99.0, 1.0)], &[(101.0, 1.0)]),
             lv(2_000, 1, 99.0, 2.0),
             // nine seconds of nothing, then the book again; a trade through our old bid fills nothing
-            book(11_000, &[(98.0, 1.0)], &[(100.0, 1.0)]),
+            book(11_000, &[(98.0, 1.0)], &[(99.0, 1.0)]),
             tr(11_500, 99.0, 5.0, -1),
             lv(12_000, 1, 98.0, 2.0),
         ];

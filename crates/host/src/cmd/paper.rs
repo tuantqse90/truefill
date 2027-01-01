@@ -58,19 +58,61 @@ fn market_for(h: &Arc<Host>, a: &Value, file: &str) -> Result<Key, Fail> {
     serde_json::from_value(super::bots::market_of(h, file)).map_err(|_| bad("market is {venue, symbol, tf}"))
 }
 
+/// The money a run of a bot is made on. Two runs say something of each other only on the same one: a bot that buys for dollars
+/// makes the same dollars on any deposit, leverage multiplies every order, and the fee is taken off every trade.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Account { cap: f64, lev: f64, fee: f64, funding: bool }
+
+impl Account {
+    /// The one a saved test ran on: the fee is the one it paid, whoever set it. A test from before there was leverage has none.
+    fn of(t: &Value) -> Option<Account> {
+        Some(Account { cap: t["cap"].as_f64()?, lev: t["lev"].as_f64().unwrap_or(1.0), fee: t["fee"].as_f64()?, funding: t["funding"].as_bool().unwrap_or(true) })
+    }
+
+    /// What sets a test on this account apart from a paper bot on `bot`, as a sentence. Nothing when both ran on the same.
+    fn unlike(&self, bot: &Account) -> Option<String> {
+        let near = |a: f64, b: f64| (a - b).abs() <= 1e-6 * a.abs().max(b.abs());
+        let num = |x: f64| { let s = format!("{x:.4}"); s.trim_end_matches('0').trim_end_matches('.').to_string() };
+        let usd = |x: f64| run::usd0(x).trim_start_matches('+').to_string();
+        let charged = |on: bool| if on { "funding" } else { "no funding" }.to_string();
+        let mut v: Vec<(String, String)> = Vec::new();
+        if !near(self.cap, bot.cap) { v.push((format!("a deposit of {}", usd(self.cap)), usd(bot.cap))); }
+        if !near(self.lev, bot.lev) { v.push((format!("{}x leverage", num(self.lev)), format!("{}x", num(bot.lev)))); }
+        if !near(self.fee, bot.fee) { v.push((format!("a fee of {}%", num(self.fee * 100.0)), format!("{}%", num(bot.fee * 100.0)))); }
+        if self.funding != bot.funding { v.push((charged(self.funding), charged(bot.funding))); }
+        if v.is_empty() { return None; }
+        let (test, paper): (Vec<String>, Vec<String>) = v.into_iter().unzip();
+        Some(format!("No comparison: its last test had {}, this bot has {}.", test.join(" and "), paper.join(" and ")))
+    }
+}
+
+/// The accounts of the saved tests looked at so far, by id: a saved test does not change, and its file can be large.
+#[derive(Default)]
+struct Accounts(Mutex<HashMap<String, Account>>);
+
+fn account_of(h: &Host, id: &str) -> Option<Account> {
+    let seen = h.state::<Accounts>();
+    if let Some(a) = seen.0.lock().unwrap().get(id) { return Some(*a); }
+    let a = Account::of(&h.read::<Value>(&format!("tests/{id}.json"))?)?;
+    seen.0.lock().unwrap().insert(id.to_string(), a);
+    Some(a)
+}
+
 /// The newest saved test of a bot file on this market: what the test promised. With `values`, the newest one that
-/// ran with those numbers, so a paper bot is never held against a test of other numbers.
-fn last_test(h: &Host, file: &str, key: &Key, values: Option<&Map<String, Value>>) -> Value {
+/// ran with those numbers, so a paper bot is never held against a test of other numbers. With `on`, the newest one on that
+/// account too.
+fn last_test(h: &Host, file: &str, key: &Key, values: Option<&Map<String, Value>>, on: Option<&Account>) -> Value {
     let same = |t: &Value| values.is_none_or(|v| v.iter().all(|(k, x)| match (x.as_f64(), t["params"][k].as_f64()) {
         (Some(a), Some(b)) => (a - b).abs() <= 1e-9 * a.abs().max(1.0),
         _ => *x == t["params"][k],
     }));
-    let Some(t) = super::test::lines(h).into_iter().find(|t| t["file"] == file && t["market"] == json!(key) && same(t)) else { return Value::Null };
-    let full = t["id"].as_str().and_then(|id| h.read::<Value>(&format!("tests/{id}.json"))).unwrap_or(Value::Null);
-    let cap = full["cap"].as_f64();
+    let account = |t: &Value| t["id"].as_str().and_then(|id| account_of(h, id));
+    let fits = |t: &Value| on.is_none_or(|on| account(t).is_some_and(|a| a.unlike(on).is_none()));
+    let Some(t) = super::test::lines(h).into_iter().find(|t| t["file"] == file && t["market"] == json!(key) && same(t) && fits(t)) else { return Value::Null };
+    let a = account(&t);
     let (net, days) = (f(&t, "net"), f(&t, "days"));
     json!({ "id": t["id"], "t": t["t"], "net": net, "n": t["n"], "days": days, "dd": t["dd"], "win": t["win"], "unseen": t["unseen"], "score": t["score"], "of": t["of"],
-        "params": t["params"], "cap": cap, "lev": full["lev"].as_f64().unwrap_or(1.0), "funding": full["funding"].as_bool().unwrap_or(true),
+        "params": t["params"], "cap": a.map(|a| a.cap), "lev": a.map_or(1.0, |a| a.lev), "fee": a.map(|a| a.fee), "funding": a.is_none_or(|a| a.funding),
         "per_day": if days > 0.0 { Some(net / days) } else { None } })
 }
 
@@ -125,7 +167,7 @@ fn plan(h: &Arc<Host>, a: &Value) -> Res {
     let set = super::app::settings(h);
     let now = st.now();
     let step = data::step_ms(&key.tf).unwrap_or(3_600_000);
-    let test = last_test(h, &file, &key, None);
+    let test = last_test(h, &file, &key, None, None);
     // the parameters of the test it shows, else the ones the code says
     let params: Vec<Value> = bot.and_then(|b| b["params"].as_array()).map(|ps| ps.iter().map(|p| {
         let tested = p["name"].as_str().map(|n| &test["params"][n]).filter(|v| !v.is_null());
@@ -134,7 +176,7 @@ fn plan(h: &Arc<Host>, a: &Value) -> Res {
     let same: Vec<Value> = st.bots.lock().unwrap().values().filter(|b| b.file == file && b.market == key && b.running()).map(|b| json!(b.id)).collect();
     Ok(json!({
         "file": file, "name": bot.map(|b| b["name"].clone()), "market": key, "venue_name": venue_name(&key.venue),
-        "cash": set["cash"], "fee": set["fees"][&key.venue].as_f64().unwrap_or(0.00028),
+        "cash": set["cash"], "fee": super::app::taker_fee(h, &key.venue, &key.symbol).unwrap_or(0.00028),
         // a paper bot runs as its test ran
         "lev": test["lev"].as_f64().unwrap_or(1.0), "funding": test["funding"].as_bool().unwrap_or(true),
         "params": params, "from_test": !test.is_null(), "test": test,
@@ -164,7 +206,7 @@ fn start(h: &Arc<Host>, a: &Value) -> Res {
     let set = super::app::settings(h);
     let cap = num_or(a, "cap", set["cash"].as_f64().unwrap_or(10_000.0));
     if !(1.0..=1e9).contains(&cap) { return Err(bad("Paper money is between $1 and $1,000,000,000.")); }
-    let fee = a["fee"].as_f64().or_else(|| set["fees"][&key.venue].as_f64()).unwrap_or(0.00028);
+    let fee = a["fee"].as_f64().or_else(|| super::app::taker_fee(h, &key.venue, &key.symbol)).unwrap_or(0.00028);
     let limit = num_or(a, "limit", 0.0);
     if !(0.0..=0.95).contains(&limit) { return Err(bad("The loss limit is a share between 0 and 0.95.")); }
     if st.bots.lock().unwrap().len() >= MOST { return Err(bad(format!("{MOST} paper bots is the most. Delete one first."))); }
@@ -175,8 +217,8 @@ fn start(h: &Arc<Host>, a: &Value) -> Res {
     // it decides for the first time when the bar that is forming now has closed, and fills at the open after it
     let t0 = now.div_euclid(step) * step + step;
     let values: Map<String, Value> = known.iter().filter_map(|p| p["name"].as_str().map(|n| (n.to_string(), params.get(n).cloned().unwrap_or_else(|| p["value"].clone())))).collect();
-    let test = last_test(h, &file, &key, Some(&values));
-    // it runs as the test it is compared with ran, unless told otherwise
+    let test = last_test(h, &file, &key, Some(&values), None);
+    // it runs as its last test ran, unless told otherwise
     let lev = num_or(a, "lev", test["lev"].as_f64().unwrap_or(1.0));
     if !(lev >= 1.0 && lev <= super::test::LEV_MOST) { return Err(bad(format!("Leverage is between 1x and {:.0}x.", super::test::LEV_MOST))); }
     let funding = a["funding"].as_bool().unwrap_or_else(|| test["funding"].as_bool().unwrap_or(true));
@@ -424,30 +466,36 @@ fn summary(h: &Arc<Host>) -> Res {
 
 // ---- one bot
 
-/// What a saved test says about stretches as long as the paper run, kept until the run grows by a bar.
+/// What a saved test says about stretches as long as the paper run, kept by bot until the run grows by a bar or another test
+/// is the one to look at.
 #[derive(Default)]
-struct Versus(Mutex<HashMap<String, (usize, Value)>>);
+struct Versus(Mutex<HashMap<String, (usize, Value, Value)>>);
 
 /// Paper against what the test promised: the average a day of each, and where the paper run stands among every
-/// stretch of the same length inside the test (`rank` = the share of them it beats, `bins` = how they spread).
+/// stretch of the same length inside the test (`rank` = the share of them it beats, `bins` = how they spread). The test is one
+/// on the paper bot's own account. When there is none, there is no figure, and `differs` says what sets its last test apart.
 fn versus(h: &Host, b: &Bot) -> Value {
     let bars = b.bars();
     let days = bars as f64 * b.step() as f64 / DAY;
     let net = b.value() - b.cap;
     // an average a day is said once the run is a day long: before that it would be a guess stretched out
     let paper = json!({ "net": net, "days": days, "bars": bars, "per_day": if days >= 1.0 { Some(net / days) } else { None } });
-    // a test saved after the bot started is its test too, when it ran with the same numbers
-    let later = if b.test.is_null() { last_test(h, &b.file, &b.market, b.values.as_object()) } else { Value::Null };
-    if b.test.is_null() && later.is_null() { return json!({ "paper": paper, "test": null, "spread": null }); }
-    let b = &if b.test.is_null() { Bot { test: later, ..b.clone() } } else { b.clone() };
-    // the test's money may not be the paper money: its average a day is scaled to the paper money
-    let scale = b.test["cap"].as_f64().filter(|c| *c > 0.0).map(|c| b.cap / c).unwrap_or(1.0);
-    let test = json!({ "id": b.test["id"], "t": b.test["t"], "net": f(&b.test, "net") * scale, "days": b.test["days"], "n": b.test["n"], "per_day": b.test["per_day"].as_f64().map(|x| x * scale) });
+    // the test it was started from, else the newest one with its numbers: one saved after the bot started is its test too
+    let mine = Account { cap: b.cap, lev: b.lev, fee: b.fee, funding: b.funding };
+    let account = |t: &Value| t["id"].as_str().and_then(|id| account_of(h, id)).or_else(|| Account::of(t));
+    let last = |on: Option<&Account>| last_test(h, &b.file, &b.market, b.values.as_object(), on);
+    let of = if account(&b.test).is_some_and(|a| a.unlike(&mine).is_none()) { b.test.clone() } else { last(Some(&mine)) };
+    if of.is_null() {
+        let newest = last(None);
+        let differs = account(if newest.is_null() { &b.test } else { &newest }).and_then(|a| a.unlike(&mine));
+        return json!({ "paper": paper, "test": null, "spread": null, "differs": differs });
+    }
+    let test = json!({ "id": of["id"], "t": of["t"], "net": f(&of, "net"), "days": of["days"], "n": of["n"], "per_day": of["per_day"] });
     let cache = h.state::<Versus>();
-    if let Some((n, v)) = cache.0.lock().unwrap().get(&b.id) { if *n == bars { return json!({ "paper": paper, "test": test, "spread": v }); } }
+    if let Some((n, id, v)) = cache.0.lock().unwrap().get(&b.id) { if *n == bars && *id == of["id"] { return json!({ "paper": paper, "test": test, "spread": v, "differs": null }); } }
     let spread = (|| {
         if bars == 0 { return None; }
-        let full: Value = h.read(&format!("tests/{}.json", b.test["id"].as_str()?))?;
+        let full: Value = h.read(&format!("tests/{}.json", of["id"].as_str()?))?;
         if full["market"]["tf"] != b.market.tf.as_str() { return None; }
         let eq: Vec<f64> = full["all"]["eq"].as_array()?.iter().filter_map(|x| x.as_f64()).collect();
         if eq.len() < bars + 12 { return None; }
@@ -463,8 +511,8 @@ fn versus(h: &Host, b: &Bot) -> Value {
         Some(json!({ "rank": rs.iter().filter(|x| **x < me).count() as f64 / rs.len() as f64, "lo": lo, "hi": hi, "bins": bins, "me": bin(me), "n": rs.len(), "bars": bars, "days": days }))
     })();
     let spread = json!(spread);
-    cache.0.lock().unwrap().insert(b.id.clone(), (bars, spread.clone()));
-    json!({ "paper": paper, "test": test, "spread": spread })
+    cache.0.lock().unwrap().insert(b.id.clone(), (bars, of["id"].clone(), spread.clone()));
+    json!({ "paper": paper, "test": test, "spread": spread, "differs": null })
 }
 
 fn the_id(a: &Value) -> Result<String, Fail> { safe_name(str_of(a, "id")?, "") }
@@ -657,6 +705,56 @@ fn retry(h: &Arc<Host>, a: &Value) -> Res {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A bot that buys for $1,000 makes $10 a day on any deposit: its test on $10,000 says nothing in percent of a paper run on $1,000.
+    #[test]
+    fn a_paper_bot_is_held_against_a_test_on_its_own_account_only() {
+        let root = std::env::temp_dir().join(format!("truefill-versus-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let h = Host::open(crate::ctx::Config { root: root.clone(), python: "python3".into(), pythonpath: None }).unwrap();
+        let market = json!({ "venue": "okx", "symbol": "SOL-USDT-SWAP", "tf": "1h" });
+        // tests of 50 days and +$500, newest first, on the accounts named here
+        let save = |tests: &[(&str, f64, f64, f64, bool)]| {
+            let lines: Vec<Value> = tests.iter().map(|(id, cap, ..)| json!({ "id": id, "t": 1, "file": "x.py", "market": market, "params": { "fast": 9 }, "net": 500.0, "n": 40, "days": 50.0, "cap": cap })).collect();
+            for (id, cap, lev, fee, funding) in tests {
+                // two steps up and one down an hour, never two stretches alike
+                let eq: Vec<f64> = (0..1200).map(|k| cap + 500.0 * k as f64 / 1200.0 + (k % 3) as f64 * 4.0 + (k * k % 7) as f64).collect();
+                h.write(&format!("tests/{id}.json"), &json!({ "id": id, "market": market, "cap": cap, "lev": lev, "fee": fee, "funding": funding, "all": { "eq": eq } })).unwrap();
+            }
+            h.write("tests/index.json", &lines).unwrap();
+        };
+        // ten days on paper with $1,000: +$100, exactly what the test makes in ten days
+        let bot = |id: &str, test: Value| -> Bot {
+            let ts: Vec<i64> = (0..240).map(|k| k * 3_600_000).collect();
+            serde_json::from_value(json!({ "id": id, "file": "x.py", "name": "X", "market": market, "params": {}, "values": { "fast": 9 }, "cap": 1000.0, "lev": 1.0, "fee": 0.0005, "funding": true, "created": 0, "state": "running", "test": test,
+                "segs": [{ "t0": 0, "cap": 1000.0, "ts": ts, "eq": (0..240).map(|k| 1000.0 + 100.0 * (k + 1) as f64 / 240.0).collect::<Vec<_>>() }] })).unwrap()
+        };
+        let says = |v: &Value| (v["test"].is_null(), v["spread"].is_null(), v["differs"].as_str().unwrap_or("").to_string());
+
+        // the only test is on another deposit: no figure, no rank, and it is said, also when the bot was started from that very test
+        save(&[("ten", 10_000.0, 1.0, 0.0005, true)]);
+        let from = last_test(&h, "x.py", &serde_json::from_value(market.clone()).unwrap(), None, None);
+        assert_eq!((from["id"].as_str(), from["cap"].as_f64(), from["fee"].as_f64()), (Some("ten"), Some(10_000.0), Some(0.0005)));
+        for (id, test) in [("a", Value::Null), ("b", from)] {
+            assert_eq!(says(&versus(&h, &bot(id, test))), (true, true, "No comparison: its last test had a deposit of $10,000, this bot has $1,000.".to_string()));
+        }
+        // leverage, the fee it ran with, funding: each is named, and two together
+        for (lev, fee, funding, words) in [(5.0, 0.0005, true, "5x leverage, this bot has 1x."), (1.0, 0.0, true, "a fee of 0%, this bot has 0.05%."), (1.0, 0.0005, false, "no funding, this bot has funding."), (5.0, 0.00028, true, "5x leverage and a fee of 0.028%, this bot has 1x and 0.05%.")] {
+            let id = format!("t{lev}{fee}{funding}");
+            save(&[(id.as_str(), 1000.0, lev, fee, funding)]);
+            assert_eq!(says(&versus(&h, &bot("c", Value::Null))), (true, true, format!("No comparison: its last test had {words}")));
+        }
+        // one on its own account behind a newer one of another: that is the one, with its own dollars a day and a rank
+        save(&[("five", 1000.0, 5.0, 0.0005, true), ("own", 1000.0, 1.0, 0.0005, true)]);
+        let v = versus(&h, &bot("d", Value::Null));
+        assert_eq!((v["test"]["id"].as_str(), v["test"]["per_day"].as_f64(), v["differs"].is_null()), (Some("own"), Some(10.0), true), "{v}");
+        let rank = v["spread"]["rank"].as_f64().unwrap();
+        assert!(rank > 0.0 && rank < 1.0, "the run is one of its test's own stretches: {rank}");
+        // no test at all is no sentence about one
+        save(&[]);
+        assert_eq!(says(&versus(&h, &bot("e", Value::Null))), (true, true, String::new()));
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn a_long_position_becomes_chords_links() {

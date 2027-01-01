@@ -215,6 +215,8 @@ fn lighter_sol_1h_400_days_against_the_reference() {
     let thousandths = |x: f64| (x * 1000.0).round() as i64;
     let (mut both, mut bars_equal, mut fund_equal) = (0, 0, 0);
     let (mut bars_differ, mut fund_differ) = (Vec::new(), Vec::new());
+    // 10 March 2026, 00:00 UTC: Lighter's record had no rate for this hour until 26 Dec 2026 and has had one since, that of the hours around it
+    const FILLED_IN: i64 = 1_773_100_800_000;
     for (r, rf) in ref_bars.iter().zip(&ref_fund) {
         let Ok(i) = d.t.binary_search(&r[0]) else { continue };
         both += 1;
@@ -225,7 +227,7 @@ fn lighter_sol_1h_400_days_against_the_reference() {
             bars_differ.push((r[0], *r, got));
         }
         let got_f = (f[i] * 10_000.0).round() as i64;
-        if got_f == *rf {
+        if got_f == *rf || (r[0] == FILLED_IN && (*rf, got_f) == (0, 12)) {
             fund_equal += 1;
         } else {
             fund_differ.push((r[0], *rf, got_f));
@@ -600,7 +602,7 @@ fn kuru_markets_and_candles() {
     let mut names: Vec<&str> = list.iter().map(|m| m.symbol.as_str()).collect();
     names.sort();
     assert_eq!(names, ["ANTx", "EWYx", "MON", "NVDAx", "QQQx", "SPYx", "TSLAx", "WETH", "XAUt0", "cbBTC"]);
-    assert!(list.iter().all(|m| m.price > 0.0 && m.funding.is_nan() && m.taker_fee == 0.0002));
+    assert!(list.iter().all(|m| m.price > 0.0 && m.funding.is_nan() && m.taker_fee == 0.00045));
     // what each market charges, from its contracts: a new account's rates under the market's caps
     for name in &names {
         let f = k.fees(name).unwrap();

@@ -62,6 +62,8 @@ pub struct Setup {
     pub i0: usize,
     pub i1: usize,
     pub split: usize,
+    /// Bars left out at the end because numbers are being tried (`seen`): the answer names them and has no figure of theirs.
+    pub kept: usize,
     pub save: bool,
 }
 
@@ -83,17 +85,32 @@ impl Setup {
         // the range: bar numbers (`i0`, `i1`) or times (`from`, `to`), else everything after the warm-up
         let at = |t: i64| d.t.partition_point(|x| *x < t);
         let i0 = a["i0"].as_u64().map(|x| x as usize).or_else(|| a["from"].as_i64().map(at)).unwrap_or(warm).clamp(2.min(d.n), d.n);
-        let end = closed(d, step).max(i0);
+        let end = closed(h, &key, d, step).max(i0);
         let i1 = a["i1"].as_u64().map(|x| x as usize).or_else(|| a["to"].as_i64().map(|t| at(t + 1))).unwrap_or(end).clamp(i0, end);
-        if i1 <= i0 + 1 { return Err(bad("the range holds no bars to trade")); }
+        if i1 <= i0 + 1 {
+            // the dates the person typed hold none: say which ones there are
+            if let (true, Some(x), Some(y)) = (a["from"].as_i64().or(a["to"].as_i64()).is_some(), d.t.first(), d.t.last()) {
+                let on = |t: i64| { let (y, m, d, ..) = civil(t); format!("{d} {} {y}", super::market::MON[m as usize - 1]) };
+                return Err(bad(format!("No candles to test between those dates. This market has them from {} to {}.", on(*x), on(*y))));
+            }
+            return Err(bad("the range holds no bars to trade"));
+        }
         let days = num_or(a, "unseen_days", set["unseen_days"].as_f64().unwrap_or(100.0)).max(0.0);
         let unseen = ((days * DAY) / step as f64).round() as usize;
         // the unseen stretch is never more than half the range, and none at all on a range too short to split
         let split = if unseen == 0 || i1 - i0 < 40 { i1 } else { i1 - unseen.min((i1 - i0) / 2) };
-        let fee = a["fee"].as_f64().or_else(|| set["fees"][&key.venue].as_f64()).unwrap_or(0.00028);
+        let fee = a["fee"].as_f64().or_else(|| super::app::taker_fee(h, &key.venue, &key.symbol)).unwrap_or(0.00028);
         let lev = lev_of(a, &set)?;
-        Ok(Setup { path, file, class: a["name"].as_str().map(String::from), key, params: if a["params"].is_object() { a["params"].clone() } else { json!({}) },
-            cap: num_or(a, "cap", set["cash"].as_f64().unwrap_or(10_000.0)), fee, lev, funding: a["funding"].as_bool().unwrap_or(true), i0, i1, split, save: flag(a, "save") })
+        let s = Setup { path, file, class: a["name"].as_str().map(String::from), key, params: if a["params"].is_object() { a["params"].clone() } else { json!({}) },
+            cap: num_or(a, "cap", set["cash"].as_f64().unwrap_or(10_000.0)), fee, lev, funding: a["funding"].as_bool().unwrap_or(true), i0, i1, split, kept: 0, save: flag(a, "save") };
+        // `seen`: the Report while its sliders are off the bot's numbers. Such a run is never a saved test
+        Ok(if flag(a, "seen") { Setup { kept: i1 - split, save: false, ..s.seen(d).0 } } else { s })
+    }
+
+    /// The same without the days kept unseen, and how many days those are: what a screen shows while a bot is chosen or
+    /// its numbers are tuned (New bot, Code). The Report shows the whole range and both parts.
+    pub fn seen(&self, d: &Data) -> (Setup, f64) {
+        (Setup { i1: self.split, ..self.clone() }, (self.i1 - self.split) as f64 * step_of(&self.key, d) as f64 / DAY)
     }
 }
 
@@ -112,9 +129,12 @@ pub fn step_of(key: &Key, d: &Data) -> i64 {
     truefill_data::step_ms(&key.tf).unwrap_or_else(|| match d.step_ms() { 0 => 3_600_000, s => s })
 }
 
-/// How many bars have closed. One that has not is not history yet (a download may have stored it half made): no test
-/// trades it, and nothing that shows a test's figure does (`combine.rs`).
-pub fn closed(d: &Data, step: i64) -> usize { d.t.partition_point(|x| x.saturating_add(step) <= now_ms()) }
+/// How many bars had closed when they were saved. One that had not is not history yet, and stays half made on the disk until the next
+/// download, also after its end: no test trades it, and nothing that shows a test's figure does (`combine.rs`).
+pub fn closed(h: &Host, key: &Key, d: &Data, step: i64) -> usize {
+    let saved = h.store.whole_to(&key.venue, &key.symbol, &key.tf).map_or_else(now_ms, |t| t.min(now_ms()));
+    d.t.partition_point(|x| x.saturating_add(step) <= saved)
+}
 
 fn one(h: &Arc<Host>, s: &Setup, path: &str, data: &str, i0: usize, i1: usize, limit: Duration, cancel: Option<&AtomicBool>, on_event: &mut dyn FnMut(&Value)) -> Result<Value, Fail> {
     h.workers.call(&json!({ "cmd": "test", "file": path, "data": data, "params": s.params, "i0": i0, "i1": i1, "cap": s.cap, "fee": s.fee, "lev": s.lev, "funding": s.funding, "name": s.class }), limit, cancel, on_event)
@@ -213,16 +233,18 @@ pub fn run(h: &Arc<Host>, (s, d): &(Setup, Arc<Data>), limit: Duration, cancel: 
     let (big, gone) = larger(trades, s.cap, s.lev);
     let small = tiny(trades, s.cap, s.lev);
     let twice = both(trades, d, s.fee);
+    let stock_split = super::split::seen(h, &s.key, d, step_of(&s.key, d), s.i0, s.i1, trades);
 
     // can you trust it: profit on the unseen days, better than holding, enough trades, and (once checked) true fill
     let un = unseen["net"].as_f64();
     let fill = h.read::<Value>(&format!("fills/{}.json", s.file.trim_end_matches(".py"))).filter(|v| (v["params"] == s.params || v["params"] == r["params"]) && v["market"] == json!(s.key));
+    let account = json!({ "cap": s.cap, "lev": s.lev, "fee": s.fee, "funding": s.funding });
     let mut checks = vec![
         json!({ "key": "unseen", "label": "Profit on unseen days", "ok": un.map(|x| x > 0.0), "value": un }),
         json!({ "key": "hold", "label": format!("Beats holding {}", super::tell::coin(&s.key.symbol)), "ok": net > hold_net, "value": hold_net }),
         json!({ "key": "trades", "label": "Enough trades", "ok": n >= 30, "value": n }),
     ];
-    checks.push(fill_check(fill.as_ref(), &s.key.venue, &r["trades"]));
+    checks.push(fill_check(fill.as_ref(), &s.key.venue, &r["trades"], &account));
     // no figure for the unseen days because the bot stopped there, and not because none were kept
     if let Some(e) = alone.iter().find(|e| e["stretch"] == "unseen") { checks[0]["stopped"] = json!(format!("{}: {}", e["type"].as_str().unwrap_or("Error"), e["message"].as_str().unwrap_or(""))); }
     // a check that has not been made is not a pass: the score is out of all four
@@ -245,10 +267,17 @@ pub fn run(h: &Arc<Host>, (s, d): &(Setup, Arc<Data>), limit: Duration, cancel: 
         "data": { "bars": d.n, "first": d.t[0], "last": d.t[d.n - 1] }, "times": &d.t[s.i0..s.i1],
         "all": r, "ret": net / s.cap, "search": search, "unseen": unseen, "hold": hold.iter().map(|x| (x * 100.0).round() / 100.0).collect::<Vec<_>>(), "hold_net": hold_net, "months": months,
         "money": { "gross": net + f("fees") + f("fund"), "fees": f("fees"), "fund": f("fund"), "net": net },
-        "sides": { "long": side(1), "short": side(-1) }, "larger": big, "tiny": small, "both": twice, "gone": gone, "checks": checks, "score": score, "of": checks.len(),
+        "sides": { "long": side(1), "short": side(-1) }, "larger": big, "tiny": small, "both": twice, "stock_split": stock_split, "gone": gone, "checks": checks, "score": score, "of": checks.len(),
         "log": r["log"], "printed": all["printed"], "t": now_ms(),
     });
     if !alone.is_empty() { out["alone"] = json!(alone); }
+    // numbers being tried: how many days this leaves out, and where the range they were asked for ends
+    if s.kept > 0 {
+        let end = (s.i1 + s.kept).min(d.n);
+        out["kept"] = json!(days(s.i1, end));
+        out["span"]["unseen"] = out["kept"].clone();
+        out["t_end"] = json!(d.t[end - 1]);
+    }
     // the curves are for drawing: cents and millionths are enough, and a saved test stays small
     let (e2, d2) = (rounded(&r["eq"], 100.0), rounded(&r["dn"], 1e6));
     if let Some(o) = out["all"].as_object_mut() { o.remove("log"); o.remove("params"); o.remove("bot"); o.insert("eq".into(), e2); o.insert("dn".into(), d2); }
@@ -270,7 +299,7 @@ pub fn run(h: &Arc<Host>, (s, d): &(Setup, Arc<Data>), limit: Duration, cancel: 
 /// The fourth check: the bot's true fill check on this market, once one was made. One made by a Truefill that priced
 /// the venue, a stop or a turn another way is not counted (`ok` null) and says so (`old`: `fill::old_check`, #879, #844). `trades`
 /// are the test's own; `made_by` is kept so that the check of a saved test can be told from an older one.
-fn fill_check(fill: Option<&Value>, venue: &str, trades: &Value) -> Value {
+fn fill_check(fill: Option<&Value>, venue: &str, trades: &Value, account: &Value) -> Value {
     let label = "Keeps half at true fill";
     let Some(v) = fill else { return json!({ "key": "fill", "label": label, "ok": null, "value": null }) };
     // with which price limit it was made, how many trades that left out, and what it says without the trades filled far away
@@ -279,12 +308,27 @@ fn fill_check(fill: Option<&Value>, venue: &str, trades: &Value) -> Value {
         Some(old) => json!({ "key": "fill", "label": label, "ok": null, "value": v["kept"], "made": true, "made_by": v["made_by"], "old": old }),
         None => json!({ "key": "fill", "label": label, "ok": v["kept"].as_f64().map(|k| k >= 0.5), "value": v["kept"], "made": true, "made_by": v["made_by"] }),
     };
+    // made with another deposit, leverage or fee: what it kept is not what this account keeps
+    if !one_account(v, account, trades) { out["ok"] = Value::Null; out["account"] = json!(true); }
     // under a limit most trades may not have been made at all: what the few others kept says nothing about this test
     let few = !v["limit_bps"].is_null() && v["covered"].as_u64().unwrap_or(0) * 2 < v["inside"].as_u64().unwrap_or(0);
     if few { out["ok"] = Value::Null; out["few"] = json!(true); }
     // a check from before these were written has none of them
     if let (Some(o), Value::Object(m)) = (out.as_object_mut(), more) { o.extend(m.into_iter().filter(|(k, x)| !x.is_null() && (k != "trades" && k != "left_out" || !v["limit_bps"].is_null()))); }
     out
+}
+
+/// The same deposit, fee or leverage, however its last digits were worked out.
+fn near(a: &Value, b: &Value) -> bool { match (a.as_f64(), b.as_f64()) { (Some(a), Some(b)) => (a - b).abs() <= 1e-6 * a.abs().max(b.abs()), _ => false } }
+
+/// Whether the saved true fill check `v` was made on the account of the test it stands beside: at ten times the leverage the same
+/// book takes ten times as much, and a check at 1x says nothing of that. One from before 0.1.8 names no deposit and no leverage: there
+/// the size of a trade that both hold tells.
+fn one_account(v: &Value, account: &Value, trades: &Value) -> bool {
+    if !near(&v["fee"], &account["fee"]) { return false; }
+    if v["cap"].is_number() { return near(&v["cap"], &account["cap"]) && near(&v["lev"], &account["lev"]) && v["funding"] == account["funding"]; }
+    let all = trades.as_array().map(Vec::as_slice).unwrap_or_default();
+    v["rows"].as_array().into_iter().flatten().any(|r| all.iter().any(|t| t["t_in"] == r["t_in"] && t["side"] == r["side"] && near(&t["q"], &r["q"])))
 }
 
 /// A saved test of a venue that a later Truefill priced anew reads the bot's true fill check as it is now, and its
@@ -296,12 +340,15 @@ fn fill_now(h: &Host, mut t: Value) -> Value {
     // 0.1.0 and 0.1.1 wrote no `made`: there a check with a figure was made
     let made_before = t["checks"].as_array().into_iter().flatten().any(|c| c["key"] == "fill" && (c["made"] == true || !c["value"].is_null()) && super::fill::before_stops_and_turns(c["made_by"].as_str()));
     let touched = made_before && (super::fill::stops(&trades) || super::fill::turns(&trades).is_none_or(|t| !t.is_empty()));
-    if super::fill::out_of_date(&venue, None).is_none() && !touched { return t; }
     let file = t["bot"]["file"].as_str().unwrap_or("").trim_end_matches(".py").to_string();
     // the numbers the test ran with: a saved test keeps those, not the ones it was asked with
     let fill = h.read::<Value>(&format!("fills/{file}.json")).filter(|v| v["params"] == t["params"] && v["market"] == t["market"]);
+    let account = json!({ "cap": t["cap"], "lev": t["lev"].as_f64().unwrap_or(1.0), "fee": t["fee"], "funding": t["funding"].as_bool().unwrap_or(true) });
+    // the very check it was saved with, made on another account: saved as passed by 0.1.7 and before
+    let other = |v: &Value| t["checks"].as_array().into_iter().flatten().any(|c| c["key"] == "fill" && c["ok"].is_boolean() && c["value"] == v["kept"]) && !one_account(v, &account, &trades);
+    if super::fill::out_of_date(&venue, None).is_none() && !touched && !fill.as_ref().is_some_and(other) { return t; }
     let Some(checks) = t.get_mut("checks").and_then(Value::as_array_mut) else { return t };
-    for c in checks.iter_mut().filter(|c| c["key"] == "fill") { *c = fill_check(fill.as_ref(), &venue, &trades); }
+    for c in checks.iter_mut().filter(|c| c["key"] == "fill") { *c = fill_check(fill.as_ref(), &venue, &trades, &account); }
     let score = checks.iter().filter(|c| c["ok"] == true).count();
     t["score"] = json!(score);
     t
@@ -419,10 +466,11 @@ fn start(h: &Arc<Host>, a: &Value) -> Res {
         let (total, began) = ((s.0.i1 - s.0.i0) * if s.0.split < s.0.i1 { 2 } else { 1 }, now_ms());
         let r = run(h, &s, Duration::from_secs(1800), Some(&job.cancel), &mut |e| { job.progress(json!({ "done": e["done"], "total": total, "equity": e["equity"], "trades": e["trades"], "t": e["t"] })); })?;
         if !job.cancelled() {
-            let name = r["bot"]["name"].as_str().map(String::from).unwrap_or_else(|| s.0.file.trim_end_matches(".py").to_string());
+            // the file's name, as every screen: two copies of one bot have the same class
+            let (name, late) = (s.0.file.trim_end_matches(".py"), if s.0.split < s.0.i1 { ", unseen days in it" } else { "" });
             let link = format!("bot/{}/report", s.0.file);
             match (r["error"].is_null(), r["all"]["net"].as_f64()) {
-                (true, Some(net)) => super::tell::done(h, began, format!("{name}: the test is done"), match (r["all"]["n"].as_u64().unwrap_or(0), r["all"]["note"].as_str()) { (0, Some(why)) => why.to_string(), (n, _) => format!("{} in {n} trades", super::paper::run::usd0(net)) }, link, Some(if net >= 0.0 { "up" } else { "dn" })),
+                (true, Some(net)) => super::tell::done(h, began, format!("{name}: the test is done"), match (r["all"]["n"].as_u64().unwrap_or(0), r["all"]["note"].as_str()) { (0, Some(why)) => why.to_string(), (n, _) => format!("{} in {n} {}{late}", super::paper::run::usd0(net), if n == 1 { "trade" } else { "trades" }) }, link, Some(if net >= 0.0 { "up" } else { "dn" })),
                 _ => super::tell::done(h, began, format!("{name}: the test stopped"), r["error"]["message"].as_str().unwrap_or("The bot made a mistake").to_string(), link, Some("dn")),
             }
         }
@@ -443,6 +491,7 @@ fn values(v: &Value) -> Result<Vec<Value>, Fail> {
 
 /// Try every combination of `grid` on the search stretch, then run each on the unseen days too: a job.
 /// Result: `{keys, values, rows: [{params, search: {net, n, dd, …}, unseen: {…}}], best, honest, both, top, days}`.
+/// A combination that stops only on the unseen days has `unseen: null` and `stopped`, the reason: the search is kept.
 /// `best` is the row that earned most in the search; `honest` the one that earned on both stretches and whose
 /// weaker stretch (profit a day) is the strongest; `both` how many rows earned on both; `top` the nine best of the
 /// search; `asked` the grid as it was asked (to fill the form again). `order` names the parameters in the order
@@ -466,12 +515,13 @@ fn optimise(h: &Arc<Host>, a: &Value) -> Res {
         let data = pinned.path();
         let mut bot = Frozen::new(&s.path, h.path("cache").join(format!("run-{}", h.id())));
         let grid: Map<String, Value> = keys.iter().cloned().zip(vals.iter().map(|v| Value::Array(v.clone()))).collect();
-        let two = s.split < s.i1;
+        // one bar alone is no test, there as in `part` of `run`
+        let two = s.split + 1 < s.i1;
         let total = if two { cells * 2 } else { cells };
         job.progress(json!({ "done": 0, "total": total }));
         let mut ask = |i0: usize, i1: usize, base: usize, job: &crate::jobs::Run| -> Result<Vec<Value>, Fail> {
             let path = bot.copy()?.unwrap_or_else(|| s.path.clone());
-            let cmd = json!({ "cmd": "optimise", "file": path, "data": data, "grid": grid, "fixed": s.params, "i0": i0, "i1": i1, "cap": s.cap, "fee": s.fee, "lev": s.lev, "funding": s.funding, "name": s.class });
+            let cmd = json!({ "cmd": "optimise", "file": path, "data": data, "grid": grid, "fixed": s.params, "i0": i0, "i1": i1, "cap": s.cap, "fee": s.fee, "lev": s.lev, "funding": s.funding, "name": s.class, "soft": base > 0 });
             let a = h.workers.call(&cmd, Duration::from_secs(3600), Some(&job.cancel), &mut |e| { job.progress(json!({ "done": base + e["done"].as_u64().unwrap_or(0) as usize * cells / 100, "total": total })); })?;
             if a["ok"] != true { return Err(Fail::new("bot", a["error"]["message"].as_str().unwrap_or("the bot failed").to_string()).with(a["error"].clone())); }
             Ok(a["result"]["rows"].as_array().cloned().unwrap_or_default())
@@ -479,7 +529,12 @@ fn optimise(h: &Arc<Host>, a: &Value) -> Res {
         let search = ask(s.i0, s.split, 0, job)?;
         let unseen = if two { ask(s.split, s.i1, cells, job)? } else { Vec::new() };
         if job.cancelled() { return Err(Fail::new("cancelled", "Stopped")); }
-        let rows: Vec<Value> = search.iter().enumerate().map(|(k, r)| json!({ "params": r["params"], "search": brief(r), "unseen": unseen.get(k).map(brief) })).collect();
+        let rows: Vec<Value> = search.iter().enumerate().map(|(k, r)| {
+            let (late, why) = (unseen.get(k), unseen.get(k).and_then(|u| u["stopped"].as_str()));
+            let mut row = json!({ "params": r["params"], "search": brief(r), "unseen": late.filter(|_| why.is_none()).map(brief) });
+            if let Some(w) = why { row["stopped"] = json!(w); }
+            row
+        }).collect();
         let net = |r: &Value, k: &str| r[k]["net"].as_f64();
         let best = rows.iter().enumerate().max_by(|a, b| net(a.1, "search").unwrap_or(f64::MIN).total_cmp(&net(b.1, "search").unwrap_or(f64::MIN))).map(|(k, _)| k);
         let step = step_of(&s.key, d);
@@ -494,8 +549,8 @@ fn optimise(h: &Arc<Host>, a: &Value) -> Res {
             "i0": s.i0, "split": s.split, "i1": s.i1, "t0": d.t[s.i0], "t1": d.t[s.i1 - 1], "market": s.key, "file": s.file, "fixed": s.params, "cap": s.cap, "fee": s.fee, "lev": s.lev, "funding": s.funding,
             "numbers": numbers(super::bots::describe(h, &s.file).unwrap_or(Value::Null), &json!(s.class), None), "asked": asked, "t": now_ms() });
         { let _one = WRITES.lock().unwrap_or_else(|e| e.into_inner()); h.write(&format!("optimise/{}.json", s.file.trim_end_matches(".py")), &out)?; }
-        super::tell::done(h, began, format!("{}: the optimise run is done", s.class.as_deref().unwrap_or(s.file.trim_end_matches(".py"))),
-            format!("{cells} combinations, {both} earned on both stretches"), format!("bot/{}/optimise", s.file), None);
+        super::tell::done(h, began, format!("{}: the optimise run is done", s.file.trim_end_matches(".py")),
+            if two { format!("{cells} combinations, {both} earned on both stretches") } else { format!("{cells} combinations tested, no days kept unseen") }, format!("bot/{}/optimise", s.file), None);
         Ok(out)
     });
     Ok(json!({ "job": id }))
@@ -578,16 +633,34 @@ fn replay(h: &Arc<Host>, a: &Value) -> Res {
 }
 
 /// Two saved tests side by side: both (with their equity lines), the figures row by row with which one is better,
-/// and the numbers that differ between them.
+/// and the numbers that differ between them. `same` says what else they share. On two accounts (another deposit, leverage or fee,
+/// funding charged or not) no figure is called better: $5,000 made on $50,000 is no more than $1,000 on $10,000. Neither is one over
+/// other days (`same.days`): $1,000 in 300 days is no more than $500 in 30. The candle that came between two tests is not other days.
 fn compare(h: &Arc<Host>, a: &Value) -> Res {
     let (mut x, mut y) = (saved(h, &a["a"])?, saved(h, &a["b"])?);
-    // a row: its key, where the figure is, and whether more of it is better (1), less (-1) or neither (0)
-    let rows: [(&str, &[&str], i32); 8] = [("search", &["search", "net"], 1), ("unseen", &["unseen", "net"], 1), ("dd", &["all", "dd"], -1), ("sharpe", &["all", "sharpe"], 1),
-        ("pf", &["all", "pf"], 1), ("n", &["all", "n"], 0), ("win", &["all", "win"], 1), ("fees", &["all", "fees"], -1)];
-    let at = |t: &Value, path: &[&str]| -> Option<f64> { let mut v = t; for k in path { v = &v[*k]; } v.as_f64() };
+    // one of the two is kept: they are compared on the days before the unseen ones. A test without such days has only its whole range
+    let on = if x["search"].is_object() && y["search"].is_object() { "search" } else { "all" };
+    // a row: its key, where the figure is, and whether more of it is better (1), less (-1) or neither (0). The unseen days name no better one
+    let rows: [(&str, &[&str], i32); 8] = [("search", &["search", "net"], 1), ("unseen", &["unseen", "net"], 0), ("dd", &[on, "dd"], -1), ("sharpe", &[on, "sharpe"], 1),
+        ("pf", &[on, "pf"], 1), ("n", &[on, "n"], 0), ("win", &[on, "win"], 1), ("fees", &[on, "fees"], -1)];
+    let at = |t: &Value, path: &[&str]| -> Option<f64> {
+        // only the whole test's Sharpe ratio is worked out again for a test from before `REV` 2 (`again`)
+        if path == ["search", "sharpe"] && t["rev"].is_null() && t["step"].as_i64() != Some(3_600_000) { return None; }
+        let mut v = t; for k in path { v = &v[*k]; } v.as_f64()
+    };
+    // a test saved before there was a leverage or a switch for funding ran without the one and with the other
+    let (lev, funding) = (|t: &Value| json!(t["lev"].as_f64().unwrap_or(1.0)), |t: &Value| t["funding"].as_bool().unwrap_or(true));
+    let (cap, lev, fee, funding) = (near(&x["cap"], &y["cap"]), near(&lev(&x), &lev(&y)), near(&x["fee"], &y["fee"]), funding(&x) == funding(&y));
+    // the days the rows are of. A new candle moves the end (and the split with it), so both ends may lie 1% of the shorter stretch apart
+    let end = if on == "search" { "t_split" } else { "t1" };
+    let days = match (x["t0"].as_i64(), x[end].as_i64(), y["t0"].as_i64(), y[end].as_i64()) {
+        (Some(p0), Some(p1), Some(q0), Some(q1)) => (p0 - q0).abs().max((p1 - q1).abs()) <= (p1 - p0).min(q1 - q0) / 100,
+        _ => x["t0"] == y["t0"] && x[end] == y[end],
+    };
+    let one = cap && lev && fee && funding && days;
     let rows: Vec<Value> = rows.iter().map(|(key, path, way)| {
         let (p, q) = (at(&x, path), at(&y, path));
-        let better = match (p, q) { (Some(p), Some(q)) if *way != 0 && p != q => Some(if (q - p) * *way as f64 > 0.0 { "b" } else { "a" }), _ => None };
+        let better = match (p, q) { (Some(p), Some(q)) if one && *way != 0 && p != q => Some(if (q - p) * *way as f64 > 0.0 { "b" } else { "a" }), _ => None };
         json!({ "key": key, "a": p, "b": q, "better": better })
     }).collect();
     let none = Map::new();
@@ -596,12 +669,13 @@ fn compare(h: &Arc<Host>, a: &Value) -> Res {
     let mut names: Vec<&String> = pa.keys().collect();
     for k in pb.keys() { if !pa.contains_key(k) { names.push(k); } }
     let changed: Vec<Value> = names.iter().filter(|k| pa.get(**k) != pb.get(**k)).map(|k| json!({ "name": k, "a": pa.get(*k), "b": pb.get(*k), "percent": percent(k) })).collect();
-    let same = json!({ "bot": x["bot"]["file"] == y["bot"]["file"], "market": x["market"] == y["market"], "range": x["t0"] == y["t0"] && x["t1"] == y["t1"], "split": x["t_split"] == y["t_split"] });
+    let same = json!({ "bot": x["bot"]["file"] == y["bot"]["file"], "market": x["market"] == y["market"], "range": x["t0"] == y["t0"] && x["t1"] == y["t1"], "split": x["t_split"] == y["t_split"],
+        "days": days, "cap": cap, "lev": lev, "fee": fee, "funding": funding });
     for t in [&mut x, &mut y] {
         if let Some(o) = t.as_object_mut() { for k in ["hold", "months", "log", "printed"] { o.remove(k); } }
         if let Some(o) = t["all"].as_object_mut() { o.remove("dn"); o.remove("trades"); }
     }
-    Ok(json!({ "a": x, "b": y, "rows": rows, "changed": changed, "same": same }))
+    Ok(json!({ "a": x, "b": y, "on": on, "rows": rows, "changed": changed, "same": same }))
 }
 
 /// A saved test as a file a spreadsheet opens: the figures, then every trade. Written to `exports/` in the app's
@@ -619,7 +693,8 @@ fn export(h: &Arc<Host>, a: &Value) -> Res {
     line("Market", format!("{} {} {}", t["market"]["symbol"].as_str().unwrap_or(""), t["market"]["tf"].as_str().unwrap_or(""), t["market"]["venue"].as_str().unwrap_or("")));
     line("From (UTC)", when(&t["t0"]));
     line("To (UTC)", when(&t["t1"]));
-    line("Unseen from (UTC)", when(&t["t_split"]));
+    // with no days kept unseen `t_split` is the bar after the range
+    line("Unseen from (UTC)", if t["split"].as_u64() < t["i1"].as_u64() { when(&t["t_split"]) } else { String::new() });
     line("Deposit", num(&t["cap"], 2));
     line("Taker fee", num(&t["fee"], 6));
     line("Leverage", num(&json!(t["lev"].as_f64().unwrap_or(1.0)), 2));
@@ -671,8 +746,9 @@ pub fn moved(h: &Host, old: &str, new: &str) -> Result<(), Fail> {
         let (from, to) = (format!("{dir}/{}.json", old.trim_end_matches(".py")), format!("{dir}/{}.json", new.trim_end_matches(".py")));
         let Some(mut kept) = h.read::<Value>(&from) else { continue };
         if kept["file"].is_string() { kept["file"] = json!(new); }
+        // moved, then written: where A and a are one name, taking the old file away after the write would take the new one too
+        std::fs::rename(h.path(&from), h.path(&to))?;
         h.write(&to, &kept)?;
-        let _ = std::fs::remove_file(h.path(&from));
     }
     Ok(())
 }
@@ -695,12 +771,16 @@ fn index(h: &Host) -> Vec<Value> {
     v
 }
 
+/// Does the figure of this line hold days kept unseen? `unseen` alone does not say it: it is empty too when the bot stopped on
+/// those days run by themselves. Lines from before 0.1.8 have only that.
+pub fn holds_unseen(line: &Value) -> bool { line["unseen_days"].as_f64().map(|d| d > 0.0).unwrap_or(!line["unseen"].is_null()) }
+
 fn index_add(h: &Host, t: &Value) -> Result<(), Fail> {
     let mut v: Vec<Value> = index(h).into_iter().filter(|x| x["id"] != t["id"]).collect();
     // which of the numbers are shares, so a list can write 0.02 as 2%
     let percent: Vec<&Value> = t["numbers"].as_array().map(|n| n.iter().filter(|p| p["percent"] == true).map(|p| &p["name"]).collect()).unwrap_or_default();
     v.insert(0, json!({ "id": t["id"], "t": t["t"], "file": t["bot"]["file"], "name": t["bot"]["name"], "market": t["market"], "params": t["params"], "net": t["all"]["net"], "n": t["all"]["n"],
-        "dd": t["all"]["dd"], "win": t["all"]["win"], "unseen": t["unseen"]["net"], "rev": t["rev"], "days": t["days"], "score": t["score"], "of": t["of"],
+        "dd": t["all"]["dd"], "win": t["all"]["win"], "unseen": t["unseen"]["net"], "unseen_days": t["span"]["unseen"], "rev": t["rev"], "days": t["days"], "score": t["score"], "of": t["of"],
         "sig": t["sig"], "t0": t["t0"], "t1": t["t1"], "cap": t["cap"], "percent": percent }));
     // keep the newest 500; older result files go with their lines
     for old in v.drain(500.min(v.len())..).collect::<Vec<_>>() { if let Some(id) = old["id"].as_str() { let _ = std::fs::remove_file(h.path(&format!("tests/{id}.json"))); } }
@@ -737,13 +817,15 @@ pub fn latest(h: &Host) -> HashMap<String, Value> {
 mod tests {
     use super::*;
 
+    fn account() -> Value { json!({ "cap": 10_000.0, "lev": 1.0, "fee": 0.0005, "funding": true }) }
+
     #[test]
     fn a_true_fill_check_of_an_older_truefill_is_not_counted_where_its_venue_was_priced_anew() {
         let now = super::super::update::VERSION;
         let check = |made_by: Option<&str>, venue: &str, kept: f64| {
-            let mut v = json!({ "kept": kept, "rows": [], "covered": 0, "trades": 0 });
+            let mut v = json!({ "kept": kept, "rows": [], "covered": 0, "trades": 0, "cap": 10_000.0, "lev": 1.0, "fee": 0.0005, "funding": true });
             if let Some(m) = made_by { v["made_by"] = json!(m); }
-            fill_check(Some(&v), venue, &json!([]))
+            fill_check(Some(&v), venue, &json!([]), &account())
         };
         // Kuru before 0.1.4: shown with what it said, counted as not checked, and why
         let c = check(None, "kuru", 0.8);
@@ -756,16 +838,59 @@ mod tests {
         assert!(check(None, "okx", 0.8)["old"].is_null());
         // but not one with a stop in it from before 0.1.5
         let stopped = json!({ "kept": 0.8, "rows": [{ "side": 1, "t_in": 1, "t_out": 2, "q": 1.0, "why": "Stop" }], "covered": 1, "trades": 1 });
-        let c = fill_check(Some(&stopped), "okx", &json!([]));
+        let c = fill_check(Some(&stopped), "okx", &json!([]), &account());
         assert_eq!((c["ok"].clone(), c["value"].as_f64(), c["old"]["stop"].clone()), (Value::Null, Some(0.8), json!(true)));
         // not checked at all
-        assert_eq!(fill_check(None, "kuru", &json!([])), json!({ "key": "fill", "label": "Keeps half at true fill", "ok": null, "value": null }));
+        assert_eq!(fill_check(None, "kuru", &json!([]), &account()), json!({ "key": "fill", "label": "Keeps half at true fill", "ok": null, "value": null }));
         // with a price limit it names the limit and what was left out, and is no pass when fewer than half of the trades were made
-        let limited = |covered: u64| fill_check(Some(&json!({ "kept": 1.17, "made_by": "0.1.6", "limit_bps": 100.0, "inside": 11, "covered": covered, "skipped": 11 - covered, "far": null, "rows": [] })), "okx", &json!([]));
+        let limited = |covered: u64| fill_check(Some(&json!({ "cap": 10_000.0, "lev": 1.0, "fee": 0.0005, "funding": true, "kept": 1.17, "made_by": "0.1.6", "limit_bps": 100.0, "inside": 11, "covered": covered, "skipped": 11 - covered, "far": null, "rows": [] })), "okx", &json!([]), &account());
         assert_eq!(limited(1), json!({ "key": "fill", "label": "Keeps half at true fill", "ok": null, "value": 1.17, "made": true, "made_by": "0.1.6", "few": true, "limit_bps": 100.0, "trades": 11, "left_out": 10 }));
         assert_eq!((limited(6)["ok"].as_bool(), limited(6)["few"].is_null(), limited(5)["ok"].is_null()), (Some(true), true, true));
         // without one, as before
-        assert_eq!(fill_check(Some(&json!({ "kept": 0.7, "made_by": "0.1.6", "limit_bps": null, "inside": 11, "covered": 1, "skipped": 10, "far": null, "rows": [] })), "okx", &json!([])), json!({ "key": "fill", "label": "Keeps half at true fill", "ok": true, "value": 0.7, "made": true, "made_by": "0.1.6" }));
+        assert_eq!(fill_check(Some(&json!({ "cap": 10_000.0, "lev": 1.0, "fee": 0.0005, "funding": true, "kept": 0.7, "made_by": "0.1.6", "limit_bps": null, "inside": 11, "covered": 1, "skipped": 10, "far": null, "rows": [] })), "okx", &json!([]), &account()), json!({ "key": "fill", "label": "Keeps half at true fill", "ok": true, "value": 0.7, "made": true, "made_by": "0.1.6" }));
+    }
+
+    /// A check at 1x said "passed" beside a test at 10x, where the same book takes ten times as much.
+    #[test]
+    fn a_true_fill_check_made_on_another_account_is_shown_and_not_counted() {
+        let trades = json!([{ "side": 1, "t_in": 1_000, "t_out": 2_000, "q": 5.0, "why": "Signal" }]);
+        let made = |v: &Value| { let c = fill_check(Some(v), "okx", &trades, &account()); (c["ok"].as_bool(), c["account"].as_bool(), c["value"].as_f64()) };
+        let with = |k: &str, x: Value| { let mut v = json!({ "kept": 0.8, "made_by": "0.1.8", "rows": [], "cap": 10_000.0, "lev": 1.0, "fee": 0.0005, "funding": true }); v[k] = x; v };
+        assert_eq!(made(&with("kept", json!(0.8))), (Some(true), None, Some(0.8)));
+        for (k, x) in [("lev", json!(10.0)), ("cap", json!(1_000.0)), ("fee", json!(0.0002)), ("funding", json!(false))] {
+            assert_eq!(made(&with(k, x)), (None, Some(true), Some(0.8)), "another {k}");
+        }
+        // one from before 0.1.8 names its fee, no deposit and no leverage: the size of a trade both hold tells
+        let old = |q: f64| json!({ "kept": 0.8, "made_by": "0.1.7", "fee": 0.0005, "rows": [{ "side": 1, "t_in": 1_000, "t_out": 2_000, "q": q, "why": "Signal" }], "covered": 1, "trades": 1 });
+        assert_eq!(made(&old(5.0)), (Some(true), None, Some(0.8)));
+        assert_eq!(made(&old(0.5)), (None, Some(true), Some(0.8)));
+    }
+
+    /// A day's candle downloaded at 14:00 counted as a finished day the next morning, with the price of 14:00 as its close.
+    #[test]
+    fn a_bar_saved_while_it_was_forming_is_no_history_after_its_end_either() {
+        let root = std::env::temp_dir().join(format!("tf-half-bar-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let h = Host::open(crate::Config { root: root.clone(), python: "python3".into(), pythonpath: None }).unwrap();
+        // SOL holds the sample the app comes with
+        let (hour, t0) = (3_600_000, 1_797_379_200_000 - 40 * DAY as i64);
+        let bar = |t: i64| truefill_data::Bar { t, o: 1.0, h: 1.0, l: 1.0, c: 1.0, v: 1.0 };
+        let put = |tf: &str, step: i64, n: i64, at: i64| {
+            h.store.merge("lighter", "ETH", tf, &(0..n).map(|i| bar(t0 + i * step)).collect::<Vec<_>>()).unwrap();
+            let f = std::fs::File::options().write(true).open(root.join(format!("data/markets/lighter/ETH/{tf}.bars"))).unwrap();
+            f.set_modified(std::time::UNIX_EPOCH + Duration::from_millis(at as u64)).unwrap();
+        };
+        let count = |tf: &str| { let (k, d) = h.market(&json!({ "market": { "venue": "lighter", "symbol": "ETH", "tf": tf } })).unwrap(); let step = step_of(&k, &d); (d.n, closed(&h, &k, &d, step)) };
+        // 60 hours, the last one saved half way through
+        put("1h", hour, 60, t0 + 59 * hour + hour / 2);
+        assert_eq!(count("1h"), (60, 59));
+        // 4h is built of them: its last bar has two whole hours and a half one
+        assert_eq!(count("4h"), (15, 14));
+        // saved again after the end of that hour: 60 whole hours, and 15 whole bars of four
+        put("1h", hour, 60, t0 + 60 * hour + 3_000);
+        assert_eq!((count("1h"), count("4h")), ((60, 60), (15, 15)));
+        h.workers.stop();
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

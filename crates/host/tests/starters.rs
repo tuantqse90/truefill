@@ -37,7 +37,10 @@ fn every_starter_runs_and_trades_on_the_sample() {
         assert!(!doc.contains('\u{2014}') && !doc.contains('\n'), "{}: one line, no long dash", t.0);
     }
 
+    // the whole sample, as the golden figure has it: New bot leaves the days kept unseen out (tests/unseen.rs)
+    call(&h, "settings.set", json!({ "unseen_days": 0 }));
     let r = call(&h, "bots.starters", json!({ "market": market }));
+    assert_eq!(r["kept"], json!(0.0));
     let list = r["list"].as_array().unwrap();
     assert_eq!(list.len(), TEMPLATES.len());
     let mut bad = Vec::new();

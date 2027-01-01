@@ -19,9 +19,11 @@ type Side = { n: number; win: number; avg: number; net: number };
 export type Check = { key: 'unseen' | 'hold' | 'trades' | 'fill'; label: string; ok: boolean | null; value: number | null; /** true fill only: a check of this bot at these numbers is kept */ made?: boolean; /** unseen only: why the bot stopped when those days ran alone */ stopped?: string;
   /** true fill only: the kept check was made by a Truefill that priced the venue another way, so it is not counted (#879) */ old?: Old;
   /** true fill only: the price limit it was made with, the trades it looked at and those left out of it, and what it says without the trades filled far away */ limit_bps?: number; trades?: number; left_out?: number; far?: Far;
-  /** true fill only: under its limit fewer than half of the trades were made, so it is not counted */ few?: boolean };
+  /** true fill only: under its limit fewer than half of the trades were made, so it is not counted */ few?: boolean;
+  /** true fill only: it was made with another deposit, leverage, fee or funding than this test, so it is not counted */ account?: boolean };
 /** The answer of `test.run` / `test.get`: one bot on one market over one range. */
 export type Test = {
+  /** none in a test saved before 0.1.4 */ rev?: number;
   id?: string; bot: { file: string; name: string }; market: Market; params: Record<string, number>; numbers: Num[]; cap: number; fee: number; lev?: number; funding?: boolean;
   i0: number; i1: number; split: number; t0: number; t1: number; t_split: number | null; step: number; days: number; span: { all: number; search: number; unseen: number };
   data: { bars: number; first: number; last: number }; times: number[];
@@ -30,6 +32,8 @@ export type Test = {
   all: Brief & { eq: number[]; dn: number[]; trades: Trade[]; orders?: { asked: number; held: number; room: number; unpaid: number }; note?: string | null }; ret: number; search: Brief | null; unseen: Brief | null; hold: number[]; hold_net: number;
   months: { t: number; start: number; end: number; ret: number }[]; money: { gross: number; fees: number; fund: number; net: number }; sides: { long: Side; short: Side };
   checks: Check[]; score: number; of: number; t: number; error?: undefined;
+  /** Numbers being tried (`seen`): this many days at the end are in no figure here, and the range asked for ends at `t_end`. */
+  kept?: number; t_end?: number;
   /** Orders larger than the balance at this leverage, and when a loss took the whole balance (a test saved by 0.1.1 has neither). */
   larger?: { n: number; most: number } | null; gone?: number | null;
   /** The Sharpe ratio this test was saved with, when 0.1.4 works out another one from the same account. */
@@ -40,6 +44,8 @@ export type Test = {
   tiny?: number | null;
   /** Trades whose last bar reached the stop and the take, and what they would have made more with the take first. */
   both?: { n: number; more: number } | null;
+  /** Splits of a stock in these candles, the first at `t`, and the trades held over one. `sure` is false where it may be one. */
+  stock_split?: { n: number; t: number; times: number; sure: boolean; trades: number } | null;
 };
 
 export const isFailed = (x: unknown): x is Failed => !!x && typeof x === 'object' && !!(x as Failed).error;
@@ -51,6 +57,14 @@ export const yearlyText = (names: string[], step: number, m: Market) => {
   const k = Math.sqrt(step / 3_600_000), x = k > 1 ? k : 1 / k;
   return `${names.join(' and ')} now ${names.length > 1 ? 'read' : 'reads'} ${+x.toFixed(1)}x ${k > 1 ? 'lower' : 'higher'} on ${tfName(m.tf)}`;
 };
+/** A stock split in the candles, or a rebase of a contract on a company not listed yet, in a line over the curve. */
+export const splitLine = (s: { sure: boolean; trades: number }, on: string) => !s.sure ? `Maybe a stock split or rebase on ${on}. If so, this result is wrong`
+  : s.trades ? `Stock split or rebase on ${on}, counted as a price move: this result is wrong` : `Stock split or rebase on ${on}: the indicators of this test read it as a price move`;
+/** What it did to the result, for the line's tooltip. */
+export const splitText = (s: { n: number; times: number; sure: boolean; trades: number }) => {
+  const x = +s.times.toFixed(1), first = s.sure ? `The price changed about ${x} times.` : `The price changed about ${x} times at once. It may be a split or rebase, or a real move: check the date.`;
+  return `${first} A venue changes the size of a position with it, so it makes no profit or loss there. These candles are the plain prices, so the test counts the jump as one${s.trades ? `, in ${s.trades === 1 ? '1 trade' : `${s.trades.toLocaleString('en-US')} trades`}` : ''}.${s.n > 1 ? ` ${s.n} such jumps are in these candles.` : ''} Test the days before or after it.`;
+};
 /** A parameter's name as a label: "fast" -> "Fast", "take_profit" -> "Take profit". */
 export const paramName = (s: string) => { const t = s.replace(/_/g, ' '); return t.charAt(0).toUpperCase() + t.slice(1); };
 const trim = (x: number, d = 6) => String(+x.toFixed(d));
@@ -60,8 +74,11 @@ export const numText = (v: number, n?: { percent?: boolean; whole?: boolean }) =
   const p = v * 100;
   return (Math.abs(p * 10 - Math.round(p * 10)) < 1e-7 ? p.toFixed(1) : trim(p, 3)) + '%';
 };
-/** Whole days of a stretch: 387.5 -> "388 days". */
-export const daysText = (d: number) => { const n = Math.round(d); return n === 1 ? '1 day' : n.toLocaleString('en-US') + ' days'; };
+/** A stretch in whole days: 387.5 -> "388 days". Under a day in hours, under an hour in minutes. */
+export const daysText = (d: number) => {
+  const [n, unit]: [number, string] = d > 0.98 ? [Math.round(d), 'day'] : d * 24 >= 1 ? [Math.round(d * 24), 'hour'] : [Math.round(d * 1440), 'minute'];
+  return `${n.toLocaleString('en-US')} ${unit}${n === 1 ? '' : 's'}`;
+};
 /** The values of some parameters in one line: "15 / 140". */
 export const pairText = (names: string[], values: Record<string, number>, info: Num[]) => names.map((k) => numText(values[k], info.find((n) => n.name === k))).join(' / ');
 
@@ -120,7 +137,7 @@ export function Say({ icon, tone, title, children, actions }: { icon?: IconName;
 export function BotTrouble({ file, error, printed, more }: { file: string; error: BotError; printed?: string | null; more?: React.ReactNode }) {
   const where = error.line ? `Line ${error.line}${error.function && error.function !== '<module>' ? `, in ${error.function}` : ''}` : null;
   return (
-    <Say icon="warn" tone="dn" title={`${file} did not run`} actions={<><B2 kind="ink" icon="code" to={botPath(file, 'code')}>Open the code</B2>{more}</>}>
+    <Say icon="warn" tone="dn" title={error.type === 'Timeout' ? `${file} took too long` : `${file} did not run`} actions={<><B2 kind="ink" icon="code" to={botPath(file, 'code')}>Open the code</B2>{more}</>}>
       <div style={{ color: 'var(--ink)', fontWeight: 600 }}>{error.type}: {error.message}</div>
       {where ? <div style={{ marginTop: 4 }}>{where}</div> : null}
       {error.text ? <pre style={{ margin: '10px 0 0', padding: '8px 12px', borderRadius: 8, background: 'var(--well)', color: 'var(--ink)', font: '12.5px/1.5 var(--mono)', textAlign: 'left', whiteSpace: 'pre-wrap' }}>{error.text.trim()}</pre> : null}

@@ -1,8 +1,10 @@
 // Add data: a sheet over the Data screen. Pick a venue, its markets, the timeframes and how far back; the host says
 // what that comes to (`market.plan`), then downloads it as one job (`market.download`) whose progress is shown per
-// market and timeframe. When it is done the chart opens on what arrived.
+// market and timeframe. When it is done the chart opens on what arrived. With `bot=` in the address (True fill sends a
+// bot here whose own venue has no past order books) the bot moves to that market and is tested on it.
 import { useEffect, useRef, useState } from 'react';
 import { useApp } from '../../app';
+import { botPath } from '../../bot';
 import { bytes, dfull, dtime, parseDay, tfName } from '../../fmt';
 import { go, Params } from '../../router';
 import { Market, rpc, RpcError, useRpc } from '../../rpc';
@@ -15,7 +17,7 @@ type Listed = { venue: string; symbol: string; name: string; price: number | nul
 type List = { venue: string; t: number; fresh: boolean; why: string | null; problem: Problem | null; banned_until: number | null; markets: Listed[] };
 type Plan = {
   venue: string; venue_name: string; markets: number; bars: number; held: number; bars_new: number; requests: number; seconds: number; bytes: number;
-  cut: { tf: string; bars: number; from: number; days: number | null }[]; open_ended: boolean; banned_until: number | null; free: number | null;
+  items: { held: number }[]; cut: { tf: string; bars: number; from: number; days: number | null }[]; open_ended: boolean; banned_until: number | null; free: number | null;
 };
 type Len = '3m' | '1y' | 'all' | 'own';
 const LEN: [Len, string][] = [['3m', '3 months'], ['1y', '1 year'], ['all', 'Everything'], ['own', 'Dates']];
@@ -69,6 +71,8 @@ export default function Add({ query }: { params: Params; query: URLSearchParams 
   const want = JSON.stringify([venue, picked, tfs, len, len === 'own' ? own : 0]), settled = useDebounced(want, 140);
   const plan = useRpc<Plan>(picked.length && tfs.length ? 'market.plan' : null, { venue, symbols: picked, tfs, ...how }, [settled]);
   const p = plan.data && settled === want && picked.length && tfs.length ? plan.data : null;
+  // nothing of a market is here yet: how old it is comes with its candles, so the figures are the most there can be
+  const most = !!p && (p.open_ended || p.items.some((x) => !x.held));
   // when a download ends, what is here has changed: the tiles and the estimate are asked for again
   const dl = useDownload(() => { asked.reload(); plan.reload(); void reloadApp(); });
 
@@ -93,7 +97,11 @@ export default function Add({ query }: { params: Params; query: URLSearchParams 
     void reloadApp();
   };
   const toggle = <T,>(list: T[], x: T) => (list.includes(x) ? list.filter((y) => y !== x) : [...list, x]);
-  const close = () => go('data');
+  const bot = query.get('bot'), [why, setWhy] = useState<string | null>(null);
+  const close = () => go(bot ? botPath(bot, 'fill') : 'data');
+  // opened from a bot's True fill: the form says what the candles are for
+  const title = <span style={{ fontSize: 28, fontWeight: 650, letterSpacing: '-.035em', maxWidth: 340, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{bot ? `Candles for ${bot.replace(/\.py$/, '')}` : 'Add data'}</span>;
+  const testOn = async (file: string, m: Market) => { setWhy(null); try { await rpc('bots.meta', { file, market: m }); go(botPath(file, 'report')); } catch (e) { setWhy((e as RpcError).message); } };
 
   const all = list?.markets || [], ql = q.trim().toLowerCase();
   const shown = (ql ? all.filter((m) => m.symbol.toLowerCase().includes(ql) || m.name.toLowerCase().includes(ql)) : [...all.filter((m) => picked.includes(m.symbol)), ...all.filter((m) => !picked.includes(m.symbol))]).slice(0, SHOWN);
@@ -112,7 +120,7 @@ export default function Add({ query }: { params: Params; query: URLSearchParams 
         <DataBody />
         <Sheet w={820} top={76} label="Add data" onClose={close}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 14, padding: '18px 18px 14px 24px' }}>
-            <span style={{ fontSize: 28, fontWeight: 650, letterSpacing: '-.035em' }}>Add data</span>
+            {title}
             <span style={{ fontSize: 14, color: 'var(--mid)', marginLeft: 8 }}>{v?.name}</span>
             <span style={{ flex: 1 }} /><Close />
           </div>
@@ -133,7 +141,8 @@ export default function Add({ query }: { params: Params; query: URLSearchParams 
               );
             })}
           </div>
-          {job.state === 'failed' && job.error ? <div role="alert" style={{ padding: '4px 24px 14px', fontSize: 13.5, color: 'var(--mid)', lineHeight: 1.45 }}>{/os error (28|112)\b/.test(job.error.message) ? 'The disk is full. Make room on it, then try again.' : job.error.message}</div> : null}
+          {job.state === 'failed' && job.error ? <div role="alert" style={{ padding: '4px 24px 14px', fontSize: 13.5, color: 'var(--mid)', lineHeight: 1.45 }}>{job.error.message}</div> : null}
+          {why ? <div role="alert" style={{ padding: '4px 24px 14px', fontSize: 13.5, color: 'var(--dn)', lineHeight: 1.45 }}>{why}</div> : null}
           <div style={{ display: 'flex', alignItems: 'center', gap: 14, padding: '14px 20px 16px 24px', borderTop: '1px solid var(--ln)' }}>
             <span style={{ fontSize: 48, lineHeight: 1, fontWeight: 650, letterSpacing: '-.036em', whiteSpace: 'nowrap' }}>{running ? `${Math.round((pr?.share || 0) * 100)}%` : num(got)}</span>
             <span style={{ fontSize: 14, color: job.state === 'failed' ? 'var(--dn)' : 'var(--mid)', minWidth: 0 }}>
@@ -143,7 +152,8 @@ export default function Add({ query }: { params: Params; query: URLSearchParams 
             <span style={{ flex: 1 }} />
             {running ? <B2 icon="stop" h={50} style={{ fontSize: 17, borderRadius: 11, padding: '0 28px' }} onClick={dl.stop}>Stop</B2> : <>
               <B2 h={50} style={{ fontSize: 16, borderRadius: 11 }} onClick={dl.clear}>{job.state === 'done' ? 'Add more' : 'Back'}</B2>
-              {first ? <B2 kind="main" icon="chart" h={50} style={{ fontSize: 17, borderRadius: 11, padding: '0 28px' }} onClick={() => openChart(first.market)}>Open the chart</B2> : null}
+              {first && bot ? <B2 kind="main" icon="flask" h={50} style={{ fontSize: 17, borderRadius: 11, padding: '0 28px' }} onClick={() => void testOn(bot, first.market)}>Test the bot on it</B2>
+                : first ? <B2 kind="main" icon="chart" h={50} style={{ fontSize: 17, borderRadius: 11, padding: '0 28px' }} onClick={() => openChart(first.market)}>Open the chart</B2> : null}
             </>}
           </div>
         </Sheet>
@@ -157,7 +167,7 @@ export default function Add({ query }: { params: Params; query: URLSearchParams 
       <DataBody />
       <Sheet w={820} top={76} label="Add data" onClose={close}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 14, padding: '18px 18px 14px 24px' }}>
-          <span style={{ fontSize: 28, fontWeight: 650, letterSpacing: '-.035em' }}>Add data</span>
+          {title}
           <div role="group" aria-label="Venue" style={{ display: 'flex', gap: 2, marginLeft: 8 }}>{venues.map((x) => <Opt key={x.id} on={x.id === venue} onClick={() => pickVenue(x.id)} off="none" fg="mid" style={{ height: 34 }}>{x.name}</Opt>)}</div>
           <span style={{ flex: 1 }} /><Close />
         </div>
@@ -208,16 +218,16 @@ export default function Add({ query }: { params: Params; query: URLSearchParams 
         ) : lost ? (
           <div role="status" style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '0 24px 16px', fontSize: 13.5, lineHeight: 1.45 }}><Icon n="warn" s={16} c="var(--dn)" w={1.8} /><span style={{ minWidth: 0 }}><b style={{ fontWeight: 650 }}>{trouble(v?.name || 'The venue', lost)}.</b> <span style={{ color: 'var(--mid)' }}>These are its markets as of {dtime(list!.t)} UTC.</span></span><span style={{ flex: 1 }} /><B2 h={30} onClick={() => void retry()} disabled={asking}>Try again</B2></div>
         ) : p && p.free != null && p.bytes > p.free ? (
-          <div role="status" style={{ display: 'flex', gap: 10, padding: '0 24px 16px', fontSize: 13.5, lineHeight: 1.45 }}><Icon n="warn" s={16} c="var(--dn)" w={1.8} style={{ marginTop: 2 }} /><span><b style={{ fontWeight: 650 }}>Not enough room.</b> <span style={{ color: 'var(--mid)' }}>This takes {p.open_ended ? 'up to ' : ''}{bytes(p.bytes)} and {bytes(p.free)} is free on this disk. Pick fewer markets, fewer days or a longer timeframe.</span></span></div>
+          <div role="status" style={{ display: 'flex', gap: 10, padding: '0 24px 16px', fontSize: 13.5, lineHeight: 1.45 }}><Icon n="warn" s={16} c="var(--dn)" w={1.8} style={{ marginTop: 2 }} /><span><b style={{ fontWeight: 650 }}>Not enough room.</b> <span style={{ color: 'var(--mid)' }}>This takes {most ? 'up to ' : ''}{bytes(p.bytes)} and {bytes(p.free)} is free on this disk. Pick fewer markets, fewer days or a longer timeframe.</span></span></div>
         ) : p && p.cut.length ? (
           <div role="status" style={{ display: 'flex', gap: 10, padding: '0 24px 16px', fontSize: 13.5, lineHeight: 1.45, color: 'var(--tr)' }}><Icon n="warn" s={16} w={1.8} style={{ marginTop: 2 }} /><span>On {p.venue_name} {p.cut.map((c) => `${tfName(c.tf)} goes back ${c.days ? reachText(c.days * 86_400_000) : 'less'}`).join(', ')}. The download starts there.</span></div>
         ) : null}
         {dl.error && dl.error.code !== 'banned' ? <div role="alert" style={{ padding: '0 24px 16px', fontSize: 13.5, color: 'var(--dn)' }}>{(dl.error as RpcError).message}</div> : null}
         <div style={{ display: 'flex', alignItems: 'center', gap: 14, padding: '14px 20px 16px 24px', borderTop: '1px solid var(--ln)' }}>
           <span style={{ fontSize: 48, lineHeight: 1, fontWeight: 650, letterSpacing: '-.036em', whiteSpace: 'nowrap', color: p ? 'var(--ink)' : 'var(--low)' }}>{p ? bytes(p.bytes) : bytes(0)}</span>
-          <span style={{ fontSize: 14, color: 'var(--mid)', lineHeight: 1.4 }}>
+          <span title={p ? 'Candles and funding. The figures of Binance and Hyperliquid that follow a download are not counted here.' : undefined} style={{ fontSize: 14, color: 'var(--mid)', lineHeight: 1.4 }}>
             {p ? <>
-              <span style={{ display: 'block' }}>{plural(p.markets, 'market')}, {p.open_ended ? 'up to ' : ''}{plural(p.bars_new, 'bar')}{p.held ? `, ${num(p.held)} here already` : ''}</span>
+              <span style={{ display: 'block' }}>{plural(p.markets, 'market')}, {most ? 'up to ' : ''}{plural(p.bars_new, 'bar')}{p.held ? `, ${num(p.held)} here already` : ''}</span>
               <span style={{ display: 'block' }}>{plural(p.requests, 'request')}, {about(p.seconds)}</span>
             </> : plan.error ? <span style={{ color: 'var(--dn)' }}>{plan.error.message}</span> : !picked.length ? 'Pick a market' : !tfs.length ? 'Pick a timeframe' : ''}
           </span>

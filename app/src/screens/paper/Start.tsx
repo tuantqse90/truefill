@@ -67,9 +67,10 @@ export default function Start({ params }: { params: Record<string, string> }) {
           {row('Runs with', <span style={{ ...strong, gap: 10 }} title={p.from_test ? 'The settings of its last test on this market' : 'The settings written in its code'}><span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{p.params.length ? p.params.map(show).join(', ') : 'No settings'}</span><span style={{ fontWeight: 500, color: 'var(--low)', fontSize: 13 }}>{p.from_test ? 'as last tested' : 'as in the code'}</span></span>)}
           {p.lev !== 1 || !p.funding ? row('As in its test', <span style={strong}>{[p.lev !== 1 ? `Leverage ${+p.lev.toFixed(2)}x` : '', p.funding ? '' : 'no funding charged'].filter(Boolean).join(', ')}</span>) : null}
           {row('Fill orders at', <span style={strong}>Candle price<span style={{ fontWeight: 500, color: 'var(--low)', fontSize: 13 }}>the open of the next bar, as in a test</span></span>)}
-          {row('First bar', <span style={strong}>{dtime(p.first_bar)} UTC<span style={{ fontWeight: 500, color: 'var(--low)', fontSize: 13 }}>first fills when it closes</span></span>)}
+          {row('Taker fee', <span style={strong} title="A test can have another fee. Then the two are not compared.">{+(p.fee * 100).toFixed(4)}%<span style={{ fontWeight: 500, color: 'var(--low)', fontSize: 13 }}>from Settings</span></span>)}
+          {row('First bar', <span style={strong} title="As of when this screen opened. If you wait, it is the next bar after you press Start.">{dtime(p.first_bar)} UTC<span style={{ fontWeight: 500, color: 'var(--low)', fontSize: 13 }}>first fills when it closes</span></span>)}
           {row('Stop the bot after losing', (
-            <span style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+            <span title="Looked at when a bar closes, so the loss can be larger. After Start again it counts from what was left." style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
               <input aria-label="Loss limit" type="range" min={2} max={50} step={1} value={cut} onChange={(e) => setCut(+e.target.value)} style={{ width: 150 }} />
               <span style={{ fontWeight: 650, width: 36, textAlign: 'right' }}>{cut}%</span>
               <span style={{ color: 'var(--mid)', width: 64, textAlign: 'right' }}>{money(money_ * cut / 100, 0, false)}</span>

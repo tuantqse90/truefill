@@ -4,6 +4,57 @@ What changed in Truefill, newest first. The download page (getchord.xyz/truefill
 so a new entry goes here, in the same shape: `## <version> · <day> <month> <year>`, one line that says what the version
 is, then one bullet per change.
 
+## 0.1.8 · 1 Jan 2027
+
+Unseen days, stock dividends, hidden orders, and results put right.
+
+- **Some figures are lower than before, because the last days no longer count while you choose: 100 of them unless you set another number, and at most half of the range.** They are your unseen days: the check that a bot was not only fitted to the past. The figure beside the code, New bot, all of Combine and the Report's sliders leave them out now, and say so. Compare measures by the days before them and shows them in a row of their own. The Report of the finished bot shows them as before, and saved tests keep their figures. On the sample, MaCross shows +$3,846.54 in 88 trades beside the code, and still +$5,066.73 in 118 on the whole range in the Report. Where a figure does hold those days, it says so: on the chart, in All bots, at true fill, in the bell and in `--json` (`unseen_note`). The "Last 100 days" view is gone from Ready made and Pairs in Combine: the one you pick has a line with its unseen days.
+- **A stock's dividend is now paid in a test on Binance.** A stock market there pays it as a second funding payment right beside the regular one, and Truefill kept only the first. A long of $10,000 in KOUSDT held from 1 to 30 December 2026 showed +$1.77 of funding, and +$56.93 is right; a short showed -$1.77, and -$56.93 is right. It changes tests that held a stock or a fund over such a day, the first in May 2026: SPY, QQQ, AAPL, MSFT, NVDA and KO among them. On two funds one payment was more than a tenth of the position. Coins have no such payment. Truefill asks once more for the days already on your computer soon after it starts, and the bell names each market that changed: run its tests again, a saved one keeps its old figure. A paper bot that held one over such a day shows its right profit from the next candle on. Without a network it tries again later. Dividends on other venues are not counted yet.
+- **Some results were wrong until now. When one of the next lines is about a bot of yours, test it again: a saved test keeps its old figure.**
+- A bot that computes something in `__init__` saw every bar of the test there, the later ones too, so its result could be too good. Now it sees no later bar.
+- A bot that kept `bar` on self, as in `self.entry_bar = bar`, read the newest bar there instead of the one it kept, so it could close late or never.
+- Optimise, for a bot with a list, dict or set in its class or its file: what was in it was carried from one combination to the next, so every combination after the first could be wrong. Run such a search again, in the Python library too.
+- A bot made in Combine with a volume rule whose average you had moved used 20 bars all the same. Make it again there, or write your number into its code: `busy(1.5, bars=50)`.
+- Kuru raised its fees on 22 December 2026: a taking order now pays 0.045% a side, before 0.02%. New tests use that; a fee you set yourself stays. A paper bot already running keeps the fee it began with.
+- Funding stayed 0 for candles whose download you stopped or whose network was lost, so a position held over them was free. The next download or update of that market brings it: test on it again after that.
+- A candle saved before it closed counted as a closed one later. It was the last candle of a test, until the next update. Now a test leaves it out until an update has brought it whole.
+- **Market making tests on recordings of Lighter give other figures than in 0.1.7.** Lighter lists the trades of one moment newest first, and a liquidation twice, and Truefill read them that way: when a large order went through a price, a quote there was filled by coins that others ahead of it had taken, so it filled too often. The trades are now read in the order they happened. Recordings you have are turned around as they are read, but a liquidation stays in them twice. Resting orders under true fill use the same rule. Run such tests again.
+- **Binance's contracts on stocks, metals and currencies cost less than Truefill took.** A regular account pays 0.04% on a taking order there and nothing on a resting one; until now it was 0.05% and 0.02%, as on coins. Tests, true fill, Paper and Market making take the right fee now, unless you set your own in Settings. Paper bots that run keep the fee they started with.
+- **The line to Lighter no longer drops every two minutes.** Lighter closes a line it hears nothing on, and Truefill said nothing. Every recording and live quote bot there missed about a second each time, and the test did not say so.
+- **A stock split or a rebase in the candles is named on the Report.** A test counts it as a price move, so its result is wrong; until now nothing said so. Test the days before or after it. Tests saved before do not have the line: run them again to see it.
+- A bot that closes with its own word "Stop", "Take" or "End" was priced at true fill as if the venue had closed it. Run its test again, then its true fill check: a saved test still has the old words. Its trades say "Own stop", "Own take" and "Own end" now.
+- "Keeps half at true fill" on the Report counted also for a check on another deposit, leverage, fee or funding. Now it counts for the same ones only: check such a test again.
+- Compare called the test with more dollars the better one also when the two had another deposit, leverage or fee, or ran over other days. It now shows what differs and names none.
+- Paper compared a bot with a test of another deposit, leverage or fee. It now says so instead.
+- A paper bot on Binance could decide on a candle whose last trades were still missing. It now waits 10 seconds for them.
+- Bring trades: a file whose fees are written with a minus was paid its fees at the real fill. Bring it again.
+- Bring trades: a file whose profit is before its fees was compared with a real fill after them, so it kept too little. The fees are now taken off both, and the screen says so.
+- Bring trades: a TradingView list whose account has another currency than its prices gave a wrong kept percentage. Both figures are now by its prices, before fees.
+- Bring trades: a file whose sizes are dollars or contracts was read as if they were coins. When its profits do not fit its sizes, it now shows no kept percentage and says why. The same when a file has profits after fees and no column for the fees.
+- A recording that could not start with the app, or that met a full disk, stayed off while the screens said Recording. It is now tried again every minute. Until it runs, the screens say "Not recording" with the reason, and the bell says it once.
+- **Trades with hidden orders no longer move your place in the queue.** On some venues part of the trades fill orders that the public order book never shows. Truefill took them for trades against the orders ahead of yours, so a resting order could fill too early; on one venue it left them out, also of the trade list and the volume. Now they are there, and such a trade fills your order only when your price was better. A recording made before this version does not know which trades these were: under Past days, pick a day you have and download it again, or record anew. What you recorded yourself stays, and where such a recording began before that day and runs into it, it is still the one used.
+- An older Truefill can not read the parts of a new recording that hold such a trade, and leaves them out without a word: do not go back to one with new recordings. From this version on, a recording that can not be read says so where its figures would stand.
+- Market making says how many of its fills came from the other side of the order book moving to the quote, not from a trade. A real quote may not fill then.
+- **Tests of the built-in quoting rule on a thin market such as MON on Kuru give another result than in 0.1.7.** While the two sides of the order book stand more than 2% apart, or one is empty, the rule now takes its quotes back and waits. Before, it went on quoting around the middle of that book, far from any trade. Its losses there are smaller, and most of that comes from standing still, not from better fills. A result says how long the rule stood still, when it did.
+- In such a book, what is held is now valued at the last price, not at the middle of the book. A maker bot of your own keeps its quotes, and only its profit changes, unless it decides by `self.pnl`: that is the new figure too.
+- A saved test keeps its figures. One on Kuru, and one that ended in such a book, says which version made it.
+- Once you have looked at the unseen days they are no longer unseen. For a fresh check, get newer candles. Optimise opens on the search alone; switch to Unseen to see those days, and from then on, until you close Truefill, every setting you pick in that search says so. The list of tests to compare has no unseen column any more.
+- **The Mac app is now the command `truefill` too.** `truefill test my_bot.py --data candles.csv` tests a bot on your own candles, without the window and without building anything. With `--fill --market SOL`, or `truefill fill trades.csv --market SOL`, it prices the trades on a real order book: it first says how much it would download, and `--yes` reads it. Homebrew puts the command on your path; with the disk image, make a link once (README).
+- On a computer with several users, only you can look into the folder a command's run works in.
+- **True fill shows where a bot can be checked today.** When its venue gives no past order books and you have recorded none, the screen names the venues that do and takes the bot there. The first start says it too.
+- Past days says how many trades of the bot's last test opened on each day, and how many more can be checked with the days you pick.
+- Lists of trades say Long and Short, not Buy and Sell. The exported file keeps Buy and Sell. The Report's months have a % sign, and the bar over a bot, its Report, Compare and the bell name its file, so two copies can be told apart.
+- A bot that stops only in the unseen days no longer loses the whole Optimise run: the search is kept, and those days say why they have no figure. In the Python library `truefill.test` and `truefill.optimise` keep days back with the new `unseen_days=100`; without it they use every day, as before.
+- At the first start, the markets you picked are kept when their download stops or fails, and a market that is already on your computer shows its whole name.
+- A venue that does not serve your region says so. Before, it looked like one that was not asked yet.
+- New bot says that it is testing the ready bots while it does.
+- Hyperliquid's market list shows the mark price. Before, it was the middle of the book.
+- Code: closing it with a change nobody kept no longer loses the version before.
+- What you wrote into an error report is still there when you close the report and open it again.
+- Building the library or the command from the source needs Rust 1.95 now.
+- The order book simulator under true fill is its newest release, of 31 December 2026.
+- The licence notice in the app named an older version of that simulator in 0.1.5, 0.1.6 and 0.1.7. It is right again.
+
 ## 0.1.7 · 24 Dec 2026
 
 True fill from the command line.

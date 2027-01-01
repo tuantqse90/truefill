@@ -94,7 +94,7 @@ pub fn look(events: &[Event], t0: i64, t1: i64, cols: usize, set: &Set) -> Looke
             let e = &events[i];
             match e {
                 Event::Book { .. } => whole = true,
-                Event::Trade { t, price, size, side } if *t >= t0 => {
+                Event::Trade { t, price, size, side, .. } if *t >= t0 => {
                     delta += *size * *side as f64;
                     o.trades += 1;
                     if *size >= set.bubble_min { o.bubbles.push((*t, *price, *size, *side)); }
@@ -133,7 +133,7 @@ pub fn look(events: &[Event], t0: i64, t1: i64, cols: usize, set: &Set) -> Looke
 pub const LIST: [(&str, &str, &str, &str); 9] = [
     ("heat", "Book heatmap", "Every resting order over time. Bright lines are big orders.", ""),
     ("walls", "Walls", "The biggest order on each side, close to price.", ""),
-    ("bub", "Trade bubbles", "Each market order as a circle, sized by amount.", ""),
+    ("bub", "Trade bubbles", "Market orders of 5 coins or more, as circles sized by amount.", ""),
     ("spr", "Spread", "What it costs to cross from bid to ask.", " bps"),
     ("imb", "Imbalance", "Over 50, more buyers are waiting than sellers.", "%"),
     ("dep", "Depth", "Dollars resting on each side near price.", ""),
@@ -198,7 +198,7 @@ mod tests {
 
     #[test]
     fn the_series_by_hand() {
-        let ev = vec![book(0), Event::Trade { t: 500, price: 100.01, size: 7.0, side: 1 }, Event::Trade { t: 600, price: 99.99, size: 2.0, side: -1 }, Event::Level { t: 900, side: -1, price: 100.01, size: 0.0 }];
+        let ev = vec![book(0), Event::Trade { t: 500, price: 100.01, size: 7.0, side: 1, hidden: false }, Event::Trade { t: 600, price: 99.99, size: 2.0, side: -1, hidden: false }, Event::Level { t: 900, side: -1, price: 100.01, size: 0.0 }];
         let o = look(&ev, 0, 1000, 3, &Set { walls_bps: 10.0, imb_bps: 5.0, depth_bps: 10.0, cost_usd: 4_000.0, bubble_min: 5.0 });
         assert_eq!(o.t, vec![0, 500, 1000]);
         let near_eq = |a: f64, b: f64| (a - b).abs() < 1e-9;

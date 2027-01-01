@@ -105,7 +105,7 @@ fn one_traded_volume_fills_a_take_once() {
     // the market stands around 100.5, and a coin and a half is bought there in the bar of the take
     let ev: Vec<Event> = (0..=10i64).flat_map(|s| {
         let book = Event::Book { t: s * 1_000, bids: vec![(100.3, 5.0)], asks: vec![(100.7, 5.0)] };
-        if s == 5 { vec![book, Event::Trade { t: 5_500, price: 100.5, size: 1.5, side: 1 }] } else { vec![book] }
+        if s == 5 { vec![book, Event::Trade { t: 5_500, price: 100.5, size: 1.5, side: 1, hidden: false }] } else { vec![book] }
     }).collect();
     let cfg = Cfg::new(0, 0.0);
     let take = trade(1, 2_000, 5_000, 1.0, 100.7, 100.5, "Take");
@@ -215,7 +215,7 @@ fn under_a_price_limit_nothing_opens_before_the_old_position_is_closed() {
         // refused at 5 s and 6 s, then the recording is silent from 6.5 s to 12 s: nobody knows what became of the close, so it has no
         // price; until the last order that was refused the bot held the position, so what opens at 6 s is not made
         let mut hole: Vec<Event> = far_close(side, 60_000).into_iter().filter(|e| e.t() <= 6_000 || e.t() == 12_000).collect();
-        hole.insert(hole.len() - 1, Event::Trade { t: 6_500, price: 100.0, size: 1.0, side: 1 });
+        hole.insert(hole.len() - 1, Event::Trade { t: 6_500, price: 100.0, size: 1.0, side: 1, hidden: false });
         let next = [list[0].clone(), trade(side, 6_000, 6_200, 1.0, 100.0, 100.0, "Close"), trade(side, 12_000, 12_000, 1.0, 100.0, 100.0, "Close")];
         let c = both_on(&hole, &next, &cfg, Some(&bars));
         assert_eq!(said(&c)[..2], [(0, "exit", FillError::Gap), (1, "entry", FillError::Held)], "{c:?}");
@@ -228,7 +228,7 @@ fn under_a_price_limit_nothing_opens_before_the_old_position_is_closed() {
         let mut stopped = list.clone();
         stopped[0] = trade(side, 2_000, 4_000, 2.0, 100.0, if side > 0 { 98.0 } else { 102.0 }, "Stop");
         let mut ev = far_close(side, 7_500);
-        ev.insert(ev.iter().position(|e| e.t() == 5_000).unwrap(), Event::Trade { t: 4_900, price: if side > 0 { 98.0 } else { 102.0 }, size: 1.0, side: -side });
+        ev.insert(ev.iter().position(|e| e.t() == 5_000).unwrap(), Event::Trade { t: 4_900, price: if side > 0 { 98.0 } else { 102.0 }, size: 1.0, side: -side, hidden: false });
         let c = both_on(&ev, &stopped, &Cfg { limit: Some(Limit { share: 0.001, mid: false }), ..free }, Some(&bars));
         assert_eq!(said(&c).first(), Some(&(0, "entry", FillError::Limit)), "{c:?}");
         let c = both_on(&ev, &stopped, &Cfg { limit: Some(Limit { share: 0.004, mid: false }), ..free }, Some(&bars));
@@ -243,7 +243,7 @@ fn once_a_second(side: i8, then: f64) -> Vec<Event> {
     let far = |d: f64| 100.0 - s * d;
     let book = |t: i64| { let (own, other) = (vec![(far(0.1), 1.0), (far(0.3), 2.0), (far(1.0), 5.0)], vec![(far(-0.1), 9.0)]); if side > 0 { Event::Book { t, bids: own, asks: other } } else { Event::Book { t, bids: other, asks: own } } };
     let mut ev: Vec<Event> = (0..=4).map(|k| book(k * 1_000)).collect();
-    ev.push(Event::Trade { t: 4_500, price: far(0.25), size: 1.0, side: -side });
+    ev.push(Event::Trade { t: 4_500, price: far(0.25), size: 1.0, side: -side, hidden: false });
     let level = |d: f64, size: f64| Event::Level { t: 5_000, side, price: far(d), size };
     ev.extend([level(0.1, 0.0), level(0.3, 0.0), level(1.0, 0.0), level(then, 1.0), level(then + 0.2, 2.0)]);
     if then < 0.0 { ev.insert(6, Event::Level { t: 5_000, side: -side, price: far(-0.1), size: 0.0 }); ev.push(Event::Level { t: 5_000, side: -side, price: far(-3.0), size: 9.0 }); }

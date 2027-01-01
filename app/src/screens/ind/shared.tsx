@@ -16,8 +16,10 @@ export type BookInfo = { id: string; name: string; label: string; about: string 
 export type ListAnswer = { indicators: Info[]; groups: [string, string][]; counts: Record<string, number>; total: number; mt5: string[]; book: BookInfo[] };
 /** One of the person's own indicators on the chart has the id `own:<file>`: the file, or null for any other id. */
 export const ownFile = (id: string) => (id.startsWith('own:') ? id.slice(4) : null);
+/** What an indicator from Stacked (Combine) reads in place of the price: the line of another one, and so on down. */
+export type Under = { id: string; p?: Record<string, number | string>; on?: Under };
 /** One indicator on the chart, as `settings.chart.indicators` keeps it and `ind.many` reads it. */
-export type Spec = { id: string; p?: Record<string, number | string>; col?: Record<string, string>; lv?: number[]; tfs?: string[]; hide?: boolean };
+export type Spec = { id: string; p?: Record<string, number | string>; col?: Record<string, string>; lv?: number[]; tfs?: string[]; hide?: boolean; on?: Under };
 /** What price did after a set of bars (`ind.rs` `after`). `higher` and `move` are shares; null when nothing could be measured yet. */
 export type After = { times: number; measured: number; higher: number | null; move: number | null; days: number; ahead: number };
 export type Cross = After & { own: boolean; /** it has a top and a bottom, and price leaves it at one of them */ edge?: boolean; /** it has several lines and the first one is watched */ first?: boolean; level: number; dir: 1 | -1; slider: { min: number; max: number; step: number } | null; unit: string; events: number[];

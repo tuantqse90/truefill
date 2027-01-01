@@ -97,6 +97,23 @@ else
   rm -f "$CODE"
   codesign --verify --deep --strict "$BUNDLE"
 fi
+# the app is the command line too (`truefill test`, Homebrew links it as `truefill`): through a link from another folder, with the
+# app's own Python and nothing of this machine, the sample as a CSV gives its figure, and a wrong file ends with 2. No window opens
+TRY=$(mktemp -d)
+APPDIR=$(cd "$BUNDLE" && pwd -P)
+BOT=$(pwd -P)/bots/ma_cross.py
+ln -s "$APPDIR/Contents/MacOS/truefill-app" "$TRY/truefill"
+# -B: with -I Python does not read PYTHONDONTWRITEBYTECODE, and what it writes into the bundle breaks the signature
+"$APPDIR/Contents/Resources/python/bin/python3" -I -B scripts/sample_csv.py crates/host/assets/sample_sol_lighter_1h.tfd "$TRY/SOL_1H.csv"
+command_line() { ( cd "$TRY" && env -i HOME="$TRY" TMPDIR="$TRY" PATH=/usr/bin:/bin ./truefill "$@" ); }
+SAID=$(command_line test "$BOT" --data SOL_1H.csv) || { echo "truefill test does not run from the app" >&2; exit 1; }
+case "$SAID" in *'MaCross  +$5,181.41  118 trades'*) ;; *) echo "$SAID" >&2; echo "truefill test gives another figure from the app" >&2; exit 1 ;; esac
+CODE=0; command_line test "$BOT" --data nothing.csv 2>/dev/null || CODE=$?
+[ "$CODE" = 2 ] || { echo "a missing file ended with $CODE, not 2" >&2; exit 1; }
+rm -rf "$TRY"
+# none of this may have changed the signed bundle
+codesign --verify --deep --strict "$BUNDLE"
+echo "the command line: MaCross on the sample as a CSV, +\$5,181.41 in 118 trades"
 # the app in the image must run the starter bot with its own Python and get the golden figure
 "$BUNDLE/Contents/MacOS/truefill-app" --self-check
 if [ -n "$ID" ]; then

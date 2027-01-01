@@ -16,7 +16,8 @@ export type Param = { name: string; line?: number; col?: number; end?: number; v
 export type About = { bots: { name: string; params: Param[]; doc: string }[]; makers?: { name: string; params: Param[]; doc: string }[]; error?: Trouble | null };
 export type Done = { code: boolean; report: boolean; optimise: boolean; fill: boolean };
 /** The line of a saved test in the index (`test.rs` `index_add`). */
-export type Last = { id: string; t: number; market: Market; net: number; n: number; dd: number; days: number };
+/** `unseen`: the profit of the days kept unseen, null when none were. `net` holds those days. */
+export type Last = { id: string; t: number; market: Market; net: number; n: number; dd: number; days: number; unseen?: number | null };
 export type BotRow = { file: string; modified: number; name: string | null; helper?: boolean; used_by?: string[]; bots?: { name: string }[] | null; makers?: { name: string }[] | null; error: Trouble | null; market: Market; done: Done; numbers?: number; last: Last | null; spark: number[] | null };
 /** A file of maker bots only: Market making runs it, not a test on candles. */
 export const makerOnly = (b: { bots?: unknown[] | null; makers?: unknown[] | null }) => !b.bots?.length && !!b.makers?.length;
@@ -27,6 +28,9 @@ export const marketName = (m: Market) => `${baseOf(m.symbol)} ${tfName(m.tf)}, $
 export const sameMarket = (a: Market, b: Market) => a.venue === b.venue && a.symbol === b.symbol && a.tf === b.tf;
 /** "Line 9, Bar has no attribute funding_rate" */
 export const troubleLine = (e: Trouble) => (e.here && e.line ? `Line ${e.line}, ` : '') + e.short;
+
+/** The days a test keeps unseen, as the start of a sentence. On a short range they are half of it. */
+export const keptText = (days: number) => (days < 1 ? 'The newest bars are' : Math.round(days) === 1 ? 'The last day is' : `The last ${Math.round(days)} days are`);
 
 /** The kit's `line`: a small equity picture that fills its box, with a soft fill under it. */
 export function Spark({ v, w = 260, h = 58, c, sw = 2 }: { v: number[]; w?: number; h?: number; c: string; sw?: number }) {

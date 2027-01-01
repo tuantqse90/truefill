@@ -2,11 +2,12 @@
 // starts with, the look. Every pick is saved when it is made; the button downloads what was picked and opens the chart.
 import { CSSProperties, ReactNode, useEffect, useState } from 'react';
 import { useApp } from '../../app';
-import { bytes, price, tfName } from '../../fmt';
+import { and, bytes, price, tfName } from '../../fmt';
 import { go } from '../../router';
 import { Market, useJob, useRpc } from '../../rpc';
 import { Theme } from '../../theme';
 import { B2, Coin, Grow, Icon, IconName, Named, Pills, baseOf, useDebounced } from '../../ui';
+import { noRegion, trouble } from '../data/kit';
 import { many } from '../settings/api';
 import { H1, Lights, LINK, useEnter, Wrong } from './parts';
 import { HERE, SYSTEM } from '../../ui/os';
@@ -14,8 +15,9 @@ import { HERE, SYSTEM } from '../../ui/os';
 type Css = CSSProperties;
 type Row = { venue: string; symbol: string; name: string; price: number | null; held: string[] };
 type Held = { venue: string; symbol: string; tf: string };
-/** `market.plan`: what a download comes to before it starts. `open_ended`: the figures are the most there can be. */
-type Plan = { markets: number; bytes: number; open_ended: boolean };
+/** `market.plan`: what a download comes to before it starts. Only markets that are not here yet are picked, and how old one is comes with
+ *  its candles: the size is the most it can be. */
+type Plan = { markets: number; bytes: number };
 type Item = { market: Market; state: 'waiting' | 'running' | 'done' | 'failed' | 'stopped'; error?: { message: string } | null };
 /** The progress of `market.download`: `share` is how much of the whole job is behind it, `at` the item it is on. */
 type Progress = { phase: 'waiting' | 'candles' | 'funding'; at: number; share: number; items: Item[] };
@@ -79,6 +81,8 @@ export default function Setup() {
       const end = await dl.start('market.download', ask);
       const items = end.result?.items || end.progress?.items || [];
       const failed = items.find((i) => i.state === 'failed'), first = items.find((i) => i.state === 'done');
+      // what is still missing stays picked, so that Start asks for it again
+      setPicked((l) => l.filter((sym) => !items.some((i) => i.state === 'done' && i.market.symbol === sym)));
       if (end.state === 'failed' || failed) {
         setErr(failed ? `${failed.market.symbol} on ${name(venue)}: ${failed.error?.message || 'the download failed'}` : end.error?.message || 'The download failed.');
       } else if (end.state === 'done' && !end.result?.cancelled) {
@@ -90,16 +94,15 @@ export default function Setup() {
     // stopped or failed: what arrived stays on this Mac, the tiles say so
     dl.clear();
     setBusy(false);
-    setPicked([]);
     held.reload(); list.reload(); void reload();
   };
 
-  const sample = held.data?.[0];
+  const sample = held.data?.[0], books = venues.filter((x) => x.past).map((x) => x.name);
   const p = busy ? dl.job?.progress : null, at = p?.items[p.at];
   const big = busy ? `${Math.floor((p?.share || 0) * 100)}%` : !picked.length ? 'No download' : pl ? bytes(pl.bytes) : plan.error ? many(picked.length, 'market') : '\u00a0';
   const small = busy ? (!p || p.phase === 'waiting' || !at ? `Waiting for ${name(venue)}` : <Named s={at.market.symbol} z={18} style={{ minWidth: 0 }}>{baseOf(at.market.symbol)}, {p.phase}{p.items.length > 1 ? `, ${p.at + 1} of ${p.items.length}` : ''}</Named>)
-    : picked.length ? (plan.error ? plan.error.message : `${many(picked.length, 'market')}, ${tfName(tf)} candles and funding${pl?.open_ended ? ', at most' : ''}`)
-    : sample ? <Named s={sample.symbol} z={18} style={{ minWidth: 0 }}>{baseOf(sample.symbol)} on {name(sample.venue)} is on {HERE}</Named> : 'Pick a market to start with';
+    : picked.length ? (plan.error ? plan.error.message : `${many(picked.length, 'market')}, ${tfName(tf)} candles${venue === 'kuru' ? '' : ' and funding'}${pl ? ', at most' : ''}`)
+    : sample ? <Named s={sample.symbol} z={18} style={{ minWidth: 0 }}>You have {baseOf(sample.symbol)} on {name(sample.venue)}</Named> : 'Pick a market to start with';
 
   return (
     <div style={{ flex: 1, minHeight: 0, position: 'relative', overflow: 'auto', background: 'var(--app)', color: 'var(--ink)', fontSize: 14, lineHeight: 1.45 }}>
@@ -117,24 +120,27 @@ export default function Setup() {
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(6,minmax(0,1fr))', gridAutoRows: 92, gap: 8, minHeight: 192 }}>
             {list.error && !rows.length ? (
               <div style={{ gridColumn: '1 / -1', gridRow: '1 / span 2', borderRadius: 14, background: 'var(--rai)', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 10, padding: 20, textAlign: 'center' }}>
-                <span style={{ fontSize: 18, fontWeight: 650, letterSpacing: '-.02em' }}>{name(venue)} did not answer</span>
-                <span style={{ color: 'var(--mid)', maxWidth: 560 }}>{list.error.message} You can start without a download and add markets later.</span>
-                <B2 onClick={list.reload}>Try again</B2>
+                <span style={{ fontSize: 18, fontWeight: 650, letterSpacing: '-.02em' }}>{trouble(name(venue), list.error)}</span>
+                <span style={{ color: 'var(--mid)', maxWidth: 560 }}>{noRegion(list.error) ? 'Pick another venue.' : list.error.message} You can start without a download and add markets later.</span>
+                {noRegion(list.error) ? null : <B2 onClick={list.reload}>Try again</B2>}
               </div>
             ) : rows.length ? rows.map((r) => {
               const here = r.held.includes(tf), on = picked.includes(r.symbol);
               return (
                 <Opt key={r.symbol} on={on} disabled={here || busy} onClick={() => flip(r.symbol)} label={here ? `${r.name}, on ${HERE}` : r.name} style={{ ...TILE, height: 92 }}>
-                  <Coin s={r.symbol} z={30} />
+                  <span style={{ display: 'flex', width: '100%', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                    <Coin s={r.symbol} z={30} />
+                    {here ? <span style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 12.5, fontWeight: 500, color: 'var(--mid)', whiteSpace: 'nowrap' }}><Icon n="check" s={13} c="var(--up)" w={2.2} />Downloaded</span> : null}
+                  </span>
                   <span style={{ display: 'flex', width: '100%', alignItems: 'baseline', justifyContent: 'space-between', gap: 8 }}>
                     <span style={{ fontSize: 18, fontWeight: 650, letterSpacing: '-.02em', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{r.name}</span>
-                    {here ? <span style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 12.5, fontWeight: 500, color: 'var(--mid)', whiteSpace: 'nowrap' }}><Icon n="check" s={13} c="var(--up)" w={2.2} />On {HERE}</span>
-                      : <span style={{ fontSize: 12.5, fontWeight: 500, whiteSpace: 'nowrap' }}>{r.price === null ? '' : price(r.price)}</span>}
+                    {here ? null : <span style={{ fontSize: 12.5, fontWeight: 500, whiteSpace: 'nowrap' }}>{r.price === null ? '' : price(r.price)}</span>}
                   </span>
                 </Opt>
               );
             }) : Array.from({ length: TILES }, (_, i) => <div key={i} style={{ borderRadius: 14, background: 'var(--rai)', opacity: list.loading ? 0.5 : 1 }} />)}
           </div>
+          {books.length ? <div style={{ fontSize: 13.5, color: 'var(--mid)' }}>True fill checks a bot on real order books. {and(books)} {books.length === 1 ? 'has' : 'have'} past ones to load. On the others you record one first.</div> : null}
         </div>
 
         <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0,1fr) minmax(0,1.6fr)', gap: 24 }}>
@@ -167,7 +173,7 @@ export default function Setup() {
             <span style={{ display: 'flex', gap: 16, fontSize: 14, color: 'var(--mid)' }}>
               {venues.map((x) => <span key={x.id} title={x.why || undefined} style={{ display: 'flex', gap: 7, alignItems: 'center', whiteSpace: 'nowrap' }}>
                 {x.state === 'ok' ? <Icon n="check" s={14} c="var(--up)" w={2.2} /> : x.state === 'unknown' ? <span style={{ width: 6, height: 6, borderRadius: '50%', background: 'var(--low)' }} /> : <Icon n="warn" s={14} c="var(--dn)" w={2} />}
-                {x.name}{x.state === 'offline' ? ', offline' : x.state === 'banned' ? ', paused by the venue' : ''}
+                {x.name}{x.state === 'offline' ? ', offline' : x.state === 'banned' ? ', paused' : x.state === 'region' ? ', not in your region' : ''}
               </span>)}
             </span>
           )}

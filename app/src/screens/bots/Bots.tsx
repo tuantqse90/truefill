@@ -1,11 +1,12 @@
 // All bots: every bot file with what its last saved test made, how far it is checked, and whether it runs on paper.
 import { useState } from 'react';
 import { botPath } from '../../bot';
-import { money, pct, tone } from '../../fmt';
+import { holdsUnseen, money, pct, tone } from '../../fmt';
 import { A } from '../../router';
 import { rpc, RpcError, useRpc } from '../../rpc';
 import { B2, Coin, Confirm, Grow, Icon, Named, Note } from '../../ui';
 import { BRING } from '../bring';
+import { daysText } from '../test/common';
 import { BotRow, makerOnly, marketName, sameMarket, Spark, troubleLine } from './parts';
 import { HERE } from '../../ui/os';
 
@@ -15,12 +16,17 @@ const FILTERS: Filter[] = ['All', 'On paper', 'Tested', 'Not tested'];
 const COLS = 'minmax(0,1.15fr) 190px minmax(0,1fr) 190px 110px 150px 84px';
 const NONE: Record<Filter, string> = { All: 'No bots yet', 'On paper': 'No bot runs on paper', Tested: 'No bot has a saved test', 'Not tested': 'Every bot has a saved test' };
 
+/** Code gives a test 30 seconds, the Report 30 minutes: a bot that needed longer there is slow, not broken. */
+const slow = (b: BotRow) => b.error?.type === 'Timeout' && !!b.bots?.length;
 /** How far a bot is: Code, Report, Replay, Optimise, True fill, each lit when it is done, and what comes next (a bot
- *  with no numbers has nothing to optimise: its next step is true fill). */
-function steps(b: BotRow): [boolean[], string] {
+ *  with no numbers has nothing to optimise: its next step is true fill). The third is for a tooltip. */
+function steps(b: BotRow): [boolean[], string, string?] {
   const d = b.done, lit = [d.code, d.report, d.report, d.optimise, d.fill];
   if (makerOnly(b) && !b.error) return [[true, false, false, false, false], 'Next: Market making'];
-  return [lit, b.error || !d.code ? 'Not tested' : !d.report ? 'Next: test' : !d.optimise && b.numbers !== 0 ? 'Next: optimise' : !d.fill ? 'Next: true fill' : 'Checked at true fill'];
+  if (slow(b)) return [lit, 'Took over 30 s in Code', 'The Report gives it 30 minutes.'];
+  const next = b.error ? 'Stopped on an error' : !d.code ? 'Not tested' : !d.report ? 'Next: test' : !d.optimise && b.numbers !== 0 ? 'Next: optimise' : !d.fill ? 'Next: true fill' : null;
+  // only that a check is kept is known here, not whether it is of the numbers and the market the bot has now
+  return next ? [lit, next] : [lit, 'Was checked at true fill', 'With the numbers and the market the bot had then. The Report says whether it counts for the test you see.'];
 }
 
 const iconBtn = { width: 28, height: 28, display: 'grid', placeItems: 'center', border: 0, borderRadius: 7, background: 'transparent', color: 'var(--low)', padding: 0, position: 'relative', zIndex: 1 } as const;
@@ -52,7 +58,7 @@ export default function Bots() {
   };
 
   const row = (b: BotRow) => {
-    const helper = !!b.helper, name = helper ? b.file : b.name || b.file.replace(/\.py$/, ''), [lit, next] = steps(b), run = onPaper(b.file), last = b.error ? null : b.last, edit = naming && naming.file === b.file ? naming : null;
+    const helper = !!b.helper, name = helper ? b.file : b.name || b.file.replace(/\.py$/, ''), [lit, next, more] = steps(b), run = onPaper(b.file), last = b.error ? null : b.last, edit = naming && naming.file === b.file ? naming : null;
     return (
       <div key={b.file} style={{ position: 'relative', flex: 'none', minHeight: helper ? 68 : 115, display: 'grid', gridTemplateColumns: COLS, gap: 22, alignItems: 'center', borderRadius: 10, background: 'var(--pan)', padding: '0 20px', boxSizing: 'border-box' }}>
         <A to={botPath(b.file, last ? 'report' : 'code')} label={`Open ${name}`} style={{ position: 'absolute', inset: 0, borderRadius: 10 }} />
@@ -79,7 +85,7 @@ export default function Bots() {
         </span>
         {helper ? <span /> : <span style={{ display: 'flex', flexDirection: 'column', gap: 8, fontSize: 12.5, color: 'var(--mid)' }}>
           <span style={{ display: 'flex', gap: 4 }}>{lit.map((y, i) => <span key={i} style={{ width: 26, height: 6, borderRadius: 3, background: y && !b.error ? 'var(--ink)' : 'var(--ln)' }} />)}</span>
-          {next}
+          {more ? <A to={botPath(b.file, last ? 'report' : 'code')} title={more} style={{ position: 'relative', zIndex: 1, alignSelf: 'flex-start', color: 'inherit' }}>{next}</A> : next}
         </span>}
         {b.error ? (
           <span style={{ font: '500 13px/1.4 var(--mono)', color: 'var(--dn)', gridColumn: '3 / span 3', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{troubleLine(b.error)}</span>
@@ -88,13 +94,13 @@ export default function Bots() {
             <span>{b.spark ? <Spark v={b.spark} w={260} h={58} c={tone(last.net)} /> : null}</span>
             <span style={{ textAlign: 'right' }}>
               <span style={{ display: 'block', fontSize: 36, lineHeight: 1.05, fontWeight: 650, letterSpacing: '-.036em', color: tone(last.net) }}>{money(last.net, 0)}</span>
-              <span style={{ fontSize: 12.5, color: 'var(--low)' }}>{Math.round(last.days)} days{sameMarket(last.market, b.market) ? null : <>, <Named s={last.market.symbol}>{marketName(last.market)}</Named></>}</span>
+              <span style={{ fontSize: 12.5, color: 'var(--low)' }}>{daysText(last.days)}{holdsUnseen(last) ? ', unseen days in it' : ''}{sameMarket(last.market, b.market) ? null : <>, <Named s={last.market.symbol}>{marketName(last.market)}</Named></>}</span>
             </span>
             <span style={{ textAlign: 'right', fontSize: 13, color: 'var(--mid)' }}>Drop<span style={{ display: 'block', fontSize: 17, fontWeight: 650, color: 'var(--ink)' }}>{pct(last.dd, 1, false)}</span></span>
           </>
         ) : <span style={{ gridColumn: '3 / span 3' }} />}
         {b.error ? (
-          <span style={{ justifySelf: 'end', height: 30, display: 'grid', placeItems: 'center', padding: '0 14px', borderRadius: 8, background: 'var(--dn)', color: 'var(--inkon)', fontSize: 13, fontWeight: 650 }}>Fix</span>
+          <span style={{ justifySelf: 'end', height: 30, display: 'grid', placeItems: 'center', padding: '0 14px', borderRadius: 8, background: 'var(--dn)', color: 'var(--inkon)', fontSize: 13, fontWeight: 650 }}>{slow(b) ? 'Slow' : 'Fix'}</span>
         ) : run ? (
           <A to={`paper/${encodeURIComponent(run.id)}`} style={{ position: 'relative', zIndex: 1, justifySelf: 'end', display: 'flex', alignItems: 'center', gap: 8, height: 30, padding: '0 12px', borderRadius: 8, background: 'var(--sel)', color: 'var(--ink)', fontSize: 13, fontWeight: 600, whiteSpace: 'nowrap' }}>
             <span style={{ width: 8, height: 8, borderRadius: '50%', background: run.state === 'running' ? 'var(--up)' : 'var(--low)' }} />{run.state === 'running' ? 'On paper' : 'Paper waits'}
@@ -129,7 +135,7 @@ export default function Bots() {
         : !list.data ? <div style={{ flex: 1 }} />
         : !rows.length && !helpers.length ? <Note title={NONE[filter]} action={filter === 'All' ? <B2 kind="main" to="bots/new" icon="plus">New bot</B2> : <B2 onClick={() => setFilter('All')}>Show all</B2>} />
         : <div className="scroll" style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', gap: 8 }}>{[...rows, ...helpers].map(row)}</div>}
-      {gone ? <Confirm title={`Delete ${gone.file}?`} yes="Delete" onYes={remove} onNo={() => setGone(null)}>{gone.used_by?.length ? `${gone.used_by.join(', ')} ${gone.used_by.length === 1 ? 'imports' : 'import'} it. ` : ''}The file is removed from {HERE}. This can not be undone.</Confirm> : null}
+      {gone ? <Confirm title={`Delete ${gone.file}?`} yes="Delete" onYes={remove} onNo={() => setGone(null)}>{gone.used_by?.length ? `${gone.used_by.join(', ')} ${gone.used_by.length === 1 ? 'imports' : 'import'} it. ` : ''}The file is removed from {HERE}{gone.helper || makerOnly(gone) ? '' : ', and with it its saved tests, its search and its true fill check'}. This can not be undone.{onPaper(gone.file) ? ' Its paper bot goes on.' : ''}</Confirm> : null}
     </main>
   );
 }

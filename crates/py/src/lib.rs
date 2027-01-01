@@ -153,41 +153,37 @@ impl Lines {
     fn __repr__(&self) -> String { format!("{}: {}", self.what, self.names.join(", ")) }
 }
 
-/// The bar that has just closed.
+/// The bar that has just closed. It stays that bar: one a bot keeps on `self` is still the same bar later.
 #[pyclass(frozen, module = "truefill._core")]
 pub struct Bar {
     d: Arc<Data>,
-    cur: Arc<AtomicUsize>,
-}
-
-impl Bar {
-    fn i(&self) -> usize { self.cur.load(Ordering::Relaxed).saturating_sub(1).min(self.d.n.saturating_sub(1)) }
+    i: usize,
 }
 
 #[pymethods]
 impl Bar {
     /// Open time in milliseconds since 1970, UTC.
     #[getter]
-    fn time(&self) -> i64 { self.d.t[self.i()] }
+    fn time(&self) -> i64 { self.d.t[self.i] }
     /// The price it opened at.
     #[getter]
-    fn open(&self) -> f64 { self.d.o[self.i()] }
+    fn open(&self) -> f64 { self.d.o[self.i] }
     /// Its highest price.
     #[getter]
-    fn high(&self) -> f64 { self.d.h[self.i()] }
+    fn high(&self) -> f64 { self.d.h[self.i] }
     /// Its lowest price.
     #[getter]
-    fn low(&self) -> f64 { self.d.l[self.i()] }
+    fn low(&self) -> f64 { self.d.l[self.i] }
     /// The price it closed at.
     #[getter]
-    fn close(&self) -> f64 { self.d.c[self.i()] }
+    fn close(&self) -> f64 { self.d.c[self.i] }
     /// What traded during it, in coins.
     #[getter]
-    fn volume(&self) -> f64 { self.d.v[self.i()] }
+    fn volume(&self) -> f64 { self.d.v[self.i] }
     /// Its number in the data, from 0.
     #[getter]
-    fn index(&self) -> usize { self.i() }
-    fn __repr__(&self) -> String { let i = self.i(); format!("Bar(time={}, open={}, high={}, low={}, close={})", self.d.t[i], self.d.o[i], self.d.h[i], self.d.l[i], self.d.c[i]) }
+    fn index(&self) -> usize { self.i }
+    fn __repr__(&self) -> String { let i = self.i; format!("Bar(time={}, open={}, high={}, low={}, close={})", self.d.t[i], self.d.o[i], self.d.h[i], self.d.l[i], self.d.c[i]) }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -318,6 +314,14 @@ impl Session {
     /// Move the cursor: `bars` closed bars are visible. Used outside a run (drawing an indicator).
     fn seek(&self, bars: usize) { self.cur.store(bars.min(self.d.n), Ordering::Relaxed); }
 
+    /// A bot is about to be built and run: from here on `bars` closed bars are visible and what a bot may not read is refused, in
+    /// its `__init__` too. Without a number that is over, and the whole data is there again.
+    #[pyo3(signature = (bars=None))]
+    fn guard(&self, bars: Option<usize>) {
+        *self.strict.lock().unwrap() = bars.is_some();
+        self.seek(bars.unwrap_or(self.d.n));
+    }
+
     /// Run `bot` from bar `i0` to `i1`: `bot.on_bar(bar)` is called once per bar, just after the bar before it
     /// closed. Returns the report as JSON.
     /// `progress(done_bars, equity, trades, time_ms)` is called every `every` bars when given.
@@ -336,7 +340,6 @@ impl Session {
         *self.snap.lock().unwrap() = Snap { cash: cfg.cap, equity: cfg.cap, ..Default::default() };
         self.queue.lock().unwrap().clear();
         *self.strict.lock().unwrap() = true;
-        let bar = Py::new(py, Bar { d: d.clone(), cur: self.cur.clone() })?;
         let res: PyResult<()> = (|| {
             if bot.hasattr("_prime")? {
                 self.cur.store(i0 - 1, Ordering::Relaxed);
@@ -347,7 +350,7 @@ impl Session {
                 self.cur.store(i, Ordering::Relaxed);
                 // the bot is shown bar i - 1: held back when the newest pause or resume up to that bar is a pause
                 let paused = !hands.is_empty() && hands.iter().filter(|(t, w)| *t <= d.t[i - 1] && w != "close").next_back().is_some_and(|(_, w)| w == "pause");
-                if !paused { on_bar.call1((bar.clone_ref(py),))?; }
+                if !paused { on_bar.call1((Py::new(py, Bar { d: d.clone(), i: i - 1 })?,))?; }
                 for a in self.queue.lock().unwrap().drain(..) { sim.place(a); }
                 sim.step(i);
                 if hands.iter().any(|(t, w)| *t == d.t[i] && w == "close") { sim.close_now(i, "By hand"); }
@@ -414,11 +417,12 @@ impl Session {
     fn ind(&self, py: Python<'_>, name: &str, args: &Bound<'_, PyTuple>) -> PyResult<Py<PyAny>> {
         let mut key = String::from(name);
         for a in args.iter() { key.push('|'); key.push_str(&arg_key(&a)?); }
-        if let Some(o) = self.cache.lock().unwrap().get(&key) { return Ok(o.clone_ref(py)); }
         let x: &'static Ind = registry().by_py(name).ok_or_else(|| PyValueError::new_err(format!("there is no indicator called {name}")))?;
+        // before the ones already worked out: a drawing made on these bars earlier is no way around it
         if *self.strict.lock().unwrap() && x.lookahead() {
             return Err(PyValueError::new_err(format!("{name}() reads bars that have not closed yet or redraws old ones, so a bot can not use it")));
         }
+        if let Some(o) = self.cache.lock().unwrap().get(&key) { return Ok(o.clone_ref(py)); }
         self.figures(x)?;
         // an optional series first, then the parameters in the order of the settings sheet
         let mut it = args.iter().peekable();
@@ -472,16 +476,17 @@ impl Session {
     }
 
     /// A rule's vote at the last closed bar: 1 up, -1 down, 0 nothing, 2 a filter that passes.
-    /// `way` is side, over, dip, gate, cap or busy.
-    #[pyo3(signature = (way, x=None, level=None))]
-    fn rule(&self, way: &str, x: Option<&Bound<'_, PyAny>>, level: Option<f64>) -> PyResult<i8> {
+    /// `way` is side, over, dip, gate, cap or busy. `bars`: the average busy compares with.
+    #[pyo3(signature = (way, x=None, level=None, bars=None))]
+    fn rule(&self, way: &str, x: Option<&Bound<'_, PyAny>>, level: Option<f64>, bars: Option<f64>) -> PyResult<i8> {
         let w = Way::parse(way).ok_or_else(|| PyValueError::new_err("unknown rule"))?;
         let i = self.now();
         if i == 0 { return Ok(0); }
         if w == Way::Busy {
             let lv = level.unwrap_or(1.5);
-            let key = format!("busy|{lv}");
-            let v = self.vote_of(&key, || Rule::new("volu", Some(Way::Busy), Some(lv), None).map(|r| r.read(&self.d)).unwrap_or_default());
+            if bars.is_some_and(|n| !(2.0..=200.0).contains(&n)) { return Err(PyValueError::new_err("busy() averages 2 to 200 bars")); }
+            let key = format!("busy|{lv}|{bars:?}");
+            let v = self.vote_of(&key, || Rule::busy(lv, bars).map(|r| r.read(&self.d)).unwrap_or_default());
             return Ok(v.get(i - 1).copied().unwrap_or(0));
         }
         let x = x.ok_or_else(|| PyTypeError::new_err("this rule reads an indicator"))?;

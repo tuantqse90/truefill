@@ -29,6 +29,9 @@ use crate::ctx::{now_ms, Fail, Host, Key};
 
 /// How long after a bar closed the venue is asked for it.
 const GRACE_MS: i64 = 3_000;
+/// Binance's own candle is not final for some seconds after its minute: of 8 minutes of SOLUSDT asked again (31 Dec 2026) 5 changed after
+/// 3 seconds, the close in 3 of them, 1 after 6 and none after 10. The other venues' were final at 3.
+fn grace(venue: &str) -> i64 { if venue == "binance" { 10_000 } else { GRACE_MS } }
 const MINUTE: i64 = 60_000;
 const HOUR: i64 = 60 * MINUTE;
 const DAY: i64 = 24 * HOUR;
@@ -416,7 +419,7 @@ fn turn(h: &Arc<Host>, v: &dyn Venue, live: bool) {
 
 /// A developer's switch: `TRUEFILL_FAKE_OFFLINE` names a file; the venues listed in it are treated as not answering.
 /// Debug builds only: the app people get never reads it.
-fn switched_off(venue: &str) -> bool {
+pub(crate) fn switched_off(venue: &str) -> bool {
     if !cfg!(debug_assertions) { return false; }
     let Ok(p) = std::env::var("TRUEFILL_FAKE_OFFLINE") else { return false };
     std::fs::read_to_string(p).map(|s| s.split(|c: char| !c.is_ascii_alphanumeric()).any(|x| x == venue)).unwrap_or(false)
@@ -437,7 +440,7 @@ fn pass(h: &Arc<Host>, st: &Paper, v: &dyn Venue) {
         let forming = now.div_euclid(step) * step;
         let closed = forming - step;
         let (fetched, next) = st.feed(&key, |fd| (fd.fetched, fd.next));
-        if fetched < closed && now >= forming + GRACE_MS && now >= next {
+        if fetched < closed && now >= forming + grace(venue) && now >= next {
             match pull(h, st, v, &key, step, closed, fetched) {
                 // the market was deleted from this Mac: its bots can not go on, and the venue is not to blame
                 Ok(None) => {
@@ -488,6 +491,9 @@ fn pull(h: &Host, st: &Paper, v: &dyn Venue, k: &Key, step: i64, closed: i64, fe
     // the last stored bar is asked for again, since a download may have saved it while it was still forming;
     // not when this loop fetched it itself, closed
     let from = if last == fetched { last + step } else { last.min(closed) };
+    // as in a download: while candles are on the disk whose funding is not, the note that all of it was asked for is gone
+    let whole = h.store.funding_from(&k.venue, &k.symbol)?.filter(|_| from <= closed);
+    if whole.is_some() { h.store.note_funding_from(&k.venue, &k.symbol, None)?; }
     if from <= closed {
         st.gate(v.id());
         let mut fail: Option<data::Error> = None;
@@ -509,7 +515,8 @@ fn pull(h: &Host, st: &Paper, v: &dyn Venue, k: &Key, step: i64, closed: i64, fe
     let asked = st.feed(k, |fd| fd.fund_for);
     // asked again inside the same bar only while the payment charged at its close is still missing
     if due && (closed - asked >= step.max(10 * MINUTE) || !paid(h, k, step, closed)) {
-        let lo = newest.map(|t| t + 1).unwrap_or(from - 2 * DAY).max(from - 2 * DAY);
+        // from the newest one on, not after it: a stock's dividend is a second payment of the same minute, and may not have been listed yet
+        let lo = newest.unwrap_or(from - 2 * DAY).max(from - 2 * DAY);
         let span = v.funding_span().max(HOUR);
         let mut a = lo;
         while a <= end {
@@ -521,6 +528,8 @@ fn pull(h: &Host, st: &Paper, v: &dyn Venue, k: &Key, step: i64, closed: i64, fe
         }
         st.feed(k, |fd| fd.fund_for = closed);
     }
+    // back, unless the pause was so long that a part of it was not asked for here: the next download does
+    if whole.is_some() && newest.is_none_or(|t| t >= from - 2 * DAY) { h.store.note_funding_from(&k.venue, &k.symbol, whole)?; }
     Ok(Some(have))
 }
 
@@ -571,7 +580,12 @@ fn down(h: &Arc<Host>, st: &Paper, venue: &str, e: &data::Error, now: i64) {
         h.emit("venue", json!({ "venue": venue, "state": code }));
         h.emit("paper", json!({ "what": "venue", "venue": venue }));
         if wants(h, "venue_offline") {
-            let title = if code == "io" { "The disk refused a write".to_string() } else { format!("{} stopped answering", venue_name(venue)) };
+            let title = match code {
+                "io" => "The disk gave an error".to_string(),
+                "banned" | "limited" => format!("{} asks to slow down", venue_name(venue)),
+                "offline" => format!("{} stopped answering", venue_name(venue)),
+                _ => format!("{} answered with an error", venue_name(venue)),
+            };
             h.emit("notify", json!({ "kind": "venue", "tone": "dn", "title": title, "text": if n == 1 { "1 paper bot waits until it is back".to_string() } else { format!("{n} paper bots wait until it is back") }, "link": "paper", "icon": "warn" }));
         }
     }
@@ -760,7 +774,7 @@ fn run(h: &Arc<Host>, st: &Paper, id: &str, key: &Key, closed: i64) {
         if lost.is_some() {
             b.segs.last_mut().expect("a bot has a stretch").end = Some(st.now());
             b.state = "stopped".into();
-            b.why = format!("It lost {}% of its paper money", (b.limit * 100.0).round());
+            b.why = format!("It passed its loss limit of {}%", (b.limit * 100.0).round());
             b.gen = st.next_gen();
         } else if halt.is_some() { b.stop(st); }
         let after = b.fills();
@@ -774,7 +788,7 @@ fn run(h: &Arc<Host>, st: &Paper, id: &str, key: &Key, closed: i64) {
     let route = format!("paper/{id}");
     let coin = &key.symbol;
     if lost.is_some() {
-        h.emit("notify", json!({ "kind": "paper", "tone": "dn", "title": format!("{name} was stopped"), "text": format!("It lost {}% of its paper money", (job.limit * 100.0).round()), "link": route, "icon": coin }));
+        h.emit("notify", json!({ "kind": "paper", "tone": "dn", "title": format!("{name} was stopped"), "text": format!("It passed its loss limit of {}%", (job.limit * 100.0).round()), "link": route, "icon": coin }));
     }
     if fresh.len() > 3 {
         let net: f64 = fresh.iter().filter_map(|x| x.net).sum();
@@ -785,7 +799,7 @@ fn run(h: &Arc<Host>, st: &Paper, id: &str, key: &Key, closed: i64) {
         // the person closed it themselves a moment ago: the bell has nothing to tell them
         if x.why == "By hand" { continue; }
         let n = match (x.kind, x.net) {
-            ("out", Some(net)) => json!({ "kind": "paper", "tone": if net >= 0.0 { "up" } else { "dn" }, "title": format!("{name} closed {}", usd0(net)), "text": format!("{} at {}", match x.why.as_str() { "Stop" => "Stop", "Take" => "Take", _ => "Closed" }, px(x.price)), "link": route, "icon": coin, "t": x.t, "net": net }),
+            ("out", Some(net)) => json!({ "kind": "paper", "tone": if net >= 0.0 { "up" } else { "dn" }, "title": format!("{name} closed {}", usd0(net)), "text": format!("{} at {}", match x.why.as_str() { "Stop" => "Stop", "Take" => "Take", "Liquidated" => "Liquidated", _ => "Closed" }, px(x.price)), "link": route, "icon": coin, "t": x.t, "net": net }),
             _ => json!({ "kind": "paper", "tone": null, "title": format!("{name} {} {coin}", if x.side > 0 { "bought" } else { "sold" }, coin = crate::cmd::tell::coin(coin)), "text": format!("At {}", px(x.price)), "link": route, "icon": coin, "t": x.t }),
         };
         h.emit("notify", n);

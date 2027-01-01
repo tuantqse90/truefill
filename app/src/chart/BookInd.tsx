@@ -2,7 +2,7 @@
 // price over the heat map (Book heatmap, Walls, Trade bubbles); six have a pane of their own. The host computes
 // every series (`truefill_core::book`); this file draws tiles.
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { p2, price, short } from '../fmt';
+import { p2, price, recording, short, Stuck } from '../fmt';
 import { Market, rpc } from '../rpc';
 import { alpha, P } from '../theme';
 import { B2, Named, Note, tidy } from '../ui';
@@ -11,7 +11,7 @@ import { Surface } from './Surface';
 
 export type BookItem = { id: string; name: string; label: string; about: string; unit: string; own: boolean; heat: number | null; rg: [number, number] | null; lv: number[]; value: number | null; lean: number; plots: Plot[] };
 export type BookAnswer = {
-  empty?: boolean; on: boolean; venue: string; symbol: string; t0: number; t1: number; cols: number; t: number[]; mid: (number | null)[]; last: number | null;
+  empty?: boolean; on: boolean; /** it is on and nothing is written, since when and why */ stuck?: Stuck | null; venue: string; symbol: string; t0: number; t1: number; cols: number; t: number[]; mid: (number | null)[]; last: number | null;
   heat: { rows: number; cols: number; lo: number; tick: number; cells: number[] }; bubbles: { t: number; price: number; size: number; side: number }[]; trades: number; list: BookItem[];
 };
 
@@ -85,19 +85,20 @@ export function BookWall({ market }: { market: Market }) {
   const venue = VENUE[market.venue] || market.venue;
   if (err && !a) return <Note title="The order book could not be read" tone="dn">{err}</Note>;
   if (!a) return <div style={{ flex: 1 }} />;
+  const at = recording(a);
   if (a.empty || !heat) {
     return (
-      <Note title={a.on ? <Named s={market.symbol} z={20} gap={8}>Recording {tidy(market.symbol)} on {venue}</Named> : 'These nine read the order book'}
+      <Note title={a.on ? <Named s={market.symbol} z={20} gap={8}>{at.not ? 'Not recording' : 'Recording'} {tidy(market.symbol)} on {venue}</Named> : 'These nine read the order book'} tone={at.not ? 'dn' : undefined}
         action={a.on ? undefined : <B2 kind="main" icon="layers" onClick={() => void record(true)}>Record {tidy(market.symbol)} on {venue}</B2>}>
-        {a.on ? 'The book appears here in a few seconds.' : `Candles do not hold the order book. Record ${tidy(market.symbol)}'s book and these draw on it, a few looks a second. Recording runs while Truefill is open.`}
+        {a.on ? at.title || 'The book appears here in a few seconds.' : `Candles do not hold the order book. Record ${tidy(market.symbol)}'s book and these draw on it, a few looks a second. Recording runs while Truefill is open.`}
       </Note>
     );
   }
   return (
     <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', gap: 8 }}>
       <div style={{ flex: 'none', display: 'flex', alignItems: 'center', gap: 10, padding: '0 4px', fontSize: 12.5, color: 'var(--mid)' }}>
-        <span aria-hidden="true" style={{ width: 7, height: 7, borderRadius: 4, background: a.on ? 'var(--tr)' : 'var(--low)' }} />
-        <Named s={market.symbol} z={16}>{tidy(market.symbol)} on {venue}, {clock(a.t0)} to {clock(a.t1)} UTC{a.on ? '' : ', recording is off'}</Named>
+        <span aria-hidden="true" style={{ width: 7, height: 7, borderRadius: 4, background: at.dot ? 'var(--tr)' : 'var(--low)' }} />
+        <Named s={market.symbol} z={16}>{tidy(market.symbol)} on {venue}, {clock(a.t0)} to {clock(a.t1)} UTC{a.on ? '' : ', recording is off'}{at.not ? <span title={at.title} style={{ color: 'var(--dn)', fontWeight: 600 }}>, not recording {at.not}</span> : null}</Named>
         <span style={{ flex: 1 }} />
         {a.last === null ? null : <span style={{ color: 'var(--ink)', fontWeight: 650, fontSize: 15 }}>{price(a.last)}</span>}
         <B2 kind="ghost" h={28} onClick={() => void record(!a.on)}>{a.on ? 'Stop recording' : 'Record'}</B2>

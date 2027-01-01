@@ -66,7 +66,7 @@ export default function Publish({ id, market, onClose }: { id: string; market: s
       <>
         {title(`${s.name} is up`)}
         <div style={{ marginTop: 16, fontSize: 16 }}>Published as <b>{s.page.account || 'your account'}</b></div>
-        <div style={{ marginTop: 4, fontSize: 13.5, color: 'var(--mid)' }}>Not you? Take it down now.</div>
+        <div style={{ marginTop: 4, fontSize: 13.5, color: 'var(--mid)', lineHeight: 1.45 }}>Not you? Take it down now. If it is already down on getchord.xyz, take it down here too.</div>
         {s.page.changed ? <div style={{ marginTop: 16, fontSize: 14, color: 'var(--dn)', lineHeight: 1.45 }}>Changed since you published it: its page no longer gets its trades. Take it down and publish again.</div> : null}
         {sure ? <div style={{ marginTop: 16, fontSize: 14, color: 'var(--mid)', lineHeight: 1.45 }}>Its page, code and trades are deleted at once. This can not be undone.</div> : null}
         {failLine}
@@ -102,7 +102,7 @@ export default function Publish({ id, market, onClose }: { id: string; market: s
             <Row icon="up">The code, {s.lines.toLocaleString('en-US')} lines <button type="button" onClick={() => setCode((x) => !x)} aria-expanded={code} style={{ border: 0, padding: 0, background: 'none', color: 'var(--mid)', font: 'inherit', textDecoration: 'underline', textUnderlineOffset: 4, cursor: 'pointer' }}>{code ? 'Hide it' : 'See it'}</button></Row>
             <Row icon="up">{market} and its inputs</Row>
             {s.test && !s.test.stays ? <Row icon="up">This test: {pct(s.test.pct, 1)}, {s.test.trades.toLocaleString('en-US')} trades</Row> : null}
-            <Row icon="up">Every paper trade from now on</Row>
+            <Row icon="up">Its paper trades from now on</Row>
           </div>
           <div>
             <div style={label}>Stays on {HERE}</div>
@@ -113,9 +113,10 @@ export default function Publish({ id, market, onClose }: { id: string; market: s
             {s.test?.stays ? <Row icon="lock">Its test, made on Binance</Row> : null}
           </div>
         </div>
+        <div style={{ marginTop: 14, fontSize: 13.5, color: 'var(--mid)', lineHeight: 1.45 }}>Not on its page: orders over $10,000, and the close of a position when the bot is stopped.</div>
         {code ? <pre className="sel" style={{ margin: '16px 0 0', maxHeight: 240, overflow: 'auto', padding: '12px 14px', borderRadius: 10, background: 'var(--well)', font: '12px/1.6 var(--mono)', color: 'var(--mid)' }}>{s.code}</pre> : null}
         {stop ? <div role="alert" style={{ marginTop: 20, fontSize: 14.5, color: 'var(--dn)', lineHeight: 1.45 }}>{stop}</div>
-          : <div style={{ marginTop: 20 }}><Row icon="check">No key, email or wallet of yours found.</Row></div>}
+          : <div style={{ marginTop: 20 }} title="Bot tokens, access keys and paths with your name are looked for too. A wallet's address is not: see the code yourself."><Row icon="check">No private key, wallet phrase or email found.</Row></div>}
         {failLine}
       </>
     );

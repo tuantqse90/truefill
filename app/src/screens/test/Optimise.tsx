@@ -2,7 +2,7 @@
 // days. The host does it as a job (`test.optimise`) and keeps the finished result (`test.optimised`); this screen
 // asks, shows progress, draws the columns, and writes a picked pair into the bot's file.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { GRID, R } from '../../app';
+import { GRID, R, useApp } from '../../app';
 import { BotBar, botPath, Market, useBot } from '../../bot';
 import { pt, Surface, SurfaceHandle } from '../../chart/Surface';
 import { clamp, dtime, money } from '../../fmt';
@@ -12,13 +12,18 @@ import { alpha, FONT, P } from '../../theme';
 import { B2, Card, Grow, Icon, Named, Panel, Pills } from '../../ui';
 import { BotError, BotTrouble, Brief, calm, daysText, marketName, Num, numText, pairText, paramName, Problem, Say, writeNumbers } from './common';
 
-type Row = { params: Record<string, number>; search: Brief; unseen: Brief | null };
+/** `stopped`: why there is no figure of the unseen days, when the bot stopped only there. */
+type Row = { params: Record<string, number>; search: Brief; unseen: Brief | null; stopped?: string };
 type Range = { from: number; to: number; step: number };
 type Result = {
   file: string; market: Market; keys: string[]; values: number[][]; rows: Row[]; best: number | null; honest: number | null; both: number; top: number[]; cells: number;
   days: { search: number; unseen: number }; numbers: Num[]; asked?: Record<string, Range | number[]>; t: number;
 };
 type Progress = { done: number; total: number };
+/** The searches whose unseen days were on show since the app was opened: every setting picked after that was picked with them, wherever the switch
+ *  stands and also when the screen was left in between. */
+const shown = new Set<string>();
+const nameOf = (r: Result) => `${r.file} ${r.t}`;
 type About = { bots: { params: Num[] }[]; error?: BotError | null; printed?: string | null };
 /** One axis of the form: which number, and its range as the person typed it. */
 type Axis = { name: string; from: string; to: string; step: string };
@@ -51,15 +56,16 @@ function Columns({ res, sel, mode, onPick }: { res: Result; sel: number; mode: n
   // which row of the answer each cell is, and what a day earned there on each stretch
   const grid = useMemo(() => {
     const at = new Map<string, number>(); res.rows.forEach((r, k) => at.set(res.keys.map((key) => r.params[key]).join('|'), k));
-    const cells: { f: number; s: number; row: number; a: number; b: number }[] = [];
-    let top = 1e-9;
+    const cells: { f: number; s: number; row: number; a: number; b: number; none: boolean }[] = [];
+    // the search has its own scale: with the unseen days in it the heights would tell of them
+    let top = 1e-9, both = 1e-9;
     for (let f = 0; f < nF; f++) for (let q = 0; q < nS; q++) {
       const row = at.get(res.keys.length > 1 ? `${A[f]}|${B[q]}` : String(A[f]));
       if (row === undefined) continue;
       const r = res.rows[row], a = res.days.search > 0 ? r.search.net / res.days.search : 0, b = r.unseen && res.days.unseen > 0 ? r.unseen.net / res.days.unseen : 0;
-      top = Math.max(top, Math.abs(a), Math.abs(b)); cells.push({ f, s: q, row, a, b });
+      top = Math.max(top, Math.abs(a)); both = Math.max(both, Math.abs(a), Math.abs(b)); cells.push({ f, s: q, row, a, b, none: !r.unseen });
     }
-    return { cells, top };
+    return { cells, top, both };
   }, [res, A, B, nF, nS]);
 
   useEffect(() => {
@@ -80,10 +86,11 @@ function Columns({ res, sel, mode, onPick }: { res: Result; sel: number; mode: n
     const pr = (x: number, y: number, z: number) => { const X = x * cyw - y * syw, Y = x * syw + y * cyw, d = 1 + (Y * cp - z * spt * 0.2) / (46 * u); return [cx + X * S / d, cy + (Y * spt - z * cp) * S / d, Y]; };
     const poly = (q: number[][], c: string, st?: string) => { g.beginPath(); q.forEach((a, i) => (i ? g.lineTo(a[0], a[1]) : g.moveTo(a[0], a[1]))); g.closePath(); g.fillStyle = c; g.fill(); if (st) { g.strokeStyle = st; g.lineWidth = 1; g.stroke(); } };
     const shade = (c: string, k: number) => { const n = parseInt(c.slice(1), 16), f = (x: number) => Math.round(clamp(x * k, 0, 255)); return `rgb(${f(n >> 16)},${f((n >> 8) & 255)},${f(n & 255)})`; };
-    const cell = grid.cells.map((c) => { const val = c.a * (1 - v.mix) + c.b * v.mix, x = c.f - nF / 2, y = nS / 2 - 1 - c.s; return { ...c, v: val, z: val / grid.top * 2.6 * u, x, y, d: pr(x + 0.5, y + 0.5, 0)[2] }; }).sort((a, b) => a.d - b.d);
+    const most = grid.top * (1 - v.mix) + grid.both * v.mix;
+    const cell = grid.cells.map((c) => { const val = c.a * (1 - v.mix) + c.b * v.mix, x = c.f - nF / 2, y = nS / 2 - 1 - c.s; return { ...c, v: val, z: val / most * 2.6 * u, x, y, d: pr(x + 0.5, y + 0.5, 0)[2] }; }).sort((a, b) => a.d - b.d);
     const column = (q: (typeof cell)[number]) => {
-      const { x, y, z } = q, e = 0.1, x0 = x + e, x1 = x + 1 - e, y0 = y + e, y1 = y + 1 - e, on = sel === q.row, hv = v.hov === q.row, base = on ? p.yel : z >= 0 ? p.up : p.dn;
-      const t = on ? 1 : 0.42 + 0.58 * clamp(Math.abs(q.v) / grid.top, 0, 1), k = t * (hv ? 1.25 : 1), c = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+      const { x, y, z } = q, e = 0.1, x0 = x + e, x1 = x + 1 - e, y0 = y + e, y1 = y + 1 - e, on = sel === q.row, hv = v.hov === q.row, none = v.mix > 0.5 && q.none, base = on ? p.yel : none ? p.mid : z >= 0 ? p.up : p.dn;
+      const t = on ? 1 : 0.42 + 0.58 * clamp(Math.abs(q.v) / most, 0, 1), k = t * (hv ? 1.25 : 1), c = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
       const top = c.map(([a, b]) => pr(a, b, z)), bot = c.map(([a, b]) => pr(a, b, 0)), hiT = z >= 0 ? top : bot, hiB = z >= 0 ? bot : top;
       for (let i = 0; i < 4; i++) { const j = (i + 1) % 4, nx = [0, 1, 0, -1][i], ny = [-1, 0, 1, 0][i], face = nx * syw + ny * cyw; if (face <= 0) continue; poly([hiT[i], hiT[j], hiB[j], hiB[i]], shade(base, k * (0.5 + 0.28 * Math.abs(nx * cyw - ny * syw)))); }
       poly(hiT, shade(base, k), p.pan); v.polys.push([hiT, q.row]);
@@ -104,7 +111,7 @@ function Columns({ res, sel, mode, onPick }: { res: Result; sel: number; mode: n
     if (res.keys.length > 1) { q = pr(side * (nF / 2 + 2.6 * u), 0, 0); lab(names[1], q[0], q[1]); }
     const c = cell.find((z) => z.row === sel);
     if (c) {
-      const r = res.rows[c.row], net = v.mix > 0.5 && r.unseen ? r.unseen.net : r.search.net, tp = pr(c.x + 0.5, c.y + 0.5, Math.max(0, c.z)), tx = pairText(res.keys, r.params, res.numbers) + '   ' + money(net, 0);
+      const r = res.rows[c.row], net = v.mix > 0.5 && r.unseen ? r.unseen.net : r.search.net, tp = pr(c.x + 0.5, c.y + 0.5, Math.max(0, c.z)), tx = pairText(res.keys, r.params, res.numbers) + '   ' + (v.mix > 0.5 && r.stopped ? 'Stopped' : money(net, 0));
       g.font = '700 14px ' + FONT; const tw = g.measureText(tx).width + 22, bx = clamp(tp[0], tw / 2 + 4, w - tw / 2 - 4);
       g.strokeStyle = p.yel; g.lineWidth = 2; g.beginPath(); g.moveTo(tp[0], tp[1]); g.lineTo(tp[0], tp[1] - 34); g.stroke();
       g.fillStyle = p.yel; g.beginPath(); g.roundRect(bx - tw / 2, tp[1] - 62, tw, 28, 6); g.fill(); g.fillStyle = '#060708'; g.fillText(tx, bx, tp[1] - 47.5);
@@ -134,16 +141,16 @@ function Columns({ res, sel, mode, onPick }: { res: Result; sel: number; mode: n
 const inputCss = { height: 34, boxSizing: 'border-box', border: '1px solid var(--ln)', borderRadius: 8, background: 'var(--well)', color: 'var(--ink)', font: '550 13px/1 var(--font)', padding: '0 10px', width: '100%', minWidth: 0, outline: 'none' } as const;
 
 const Optimise: Screen = ({ params }) => {
-  const file = params.file, bot = useBot(file), reloadBot = bot.reload;
+  const file = params.file, bot = useBot(file), reloadBot = bot.reload, { state } = useApp();
   const [about, setAbout] = useState<About | null>(null), [res, setRes] = useState<Result | null>(null), [ready, setReady] = useState(false), [err, setErr] = useState<RpcError | null>(null);
   const [job, setJob] = useState<Job<Result, Progress> | null>(null), [form, setForm] = useState(false), [axes, setAxes] = useState<Axis[]>([]), [note, setNote] = useState<string | null>(null), [trouble, setTrouble] = useState<BotError | null>(null);
-  const [sel, setSel] = useState(-1), [mode, setMode] = useState<'Searched' | 'Unseen'>('Searched'), [busy, setBusy] = useState(false), [failed, setFailed] = useState<string | null>(null);
+  const [sel, setSel] = useState(-1), [peeked, setPeeked] = useState(false), [mode, setMode] = useState<'Searched' | 'Unseen'>('Searched'), [busy, setBusy] = useState(false), [failed, setFailed] = useState<string | null>(null);
   const live = useRef(true), turn = useRef(0);
   useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
 
   const nums = about?.bots[0]?.params || [];
   // opens on what the search alone found: `honest` was picked by looking at the unseen days, its figure there is too good (#844)
-  const showResult = useCallback((r: Result) => { setRes(r); setSel(r.best ?? 0); setMode('Searched'); setForm(false); }, []);
+  const showResult = useCallback((r: Result) => { setRes(r); setSel(r.best ?? 0); setPeeked(false); setMode('Searched'); setForm(false); }, []);
   /** Watch a search until it ends: its result is shown and kept, a stopped one changes nothing. */
   const watch = useCallback(async (id: string) => {
     const me = turn.current;
@@ -228,6 +235,8 @@ const Optimise: Screen = ({ params }) => {
 
   // ---- the form: which numbers, over what range
   if (!res || form) {
+    // a search sends no account of its own: the host takes the one in Settings (`Setup::on`, crates/host/src/cmd/test.rs)
+    const own = state.settings, venue = bot.meta?.market?.venue, fee = venue ? own.fees?.[venue] ?? 0.00028 : null;
     const count = (k: number) => { const r = ranges[k]; return r ? (r.n > 400 ? 'At most 400' : `${r.n} values`) : 'Not a range'; };
     return (
       <>{bar}
@@ -249,6 +258,7 @@ const Optimise: Screen = ({ params }) => {
                   {res ? <B2 onClick={() => { setForm(false); setNote(null); }}>Back to the result</B2> : null}
                   <B2 kind="main" icon="play" disabled={!fine} onClick={() => void run()}>{fine ? `Test ${cells.toLocaleString('en-US')} ${axes.length > 1 ? 'pairs' : 'values'}` : cells > 20000 ? 'At most 20,000 at once' : 'Test them'}</B2>
                 </div>
+                {fee !== null ? <div style={{ fontSize: 12.5, color: 'var(--low)', textAlign: 'right' }}>Deposit ${own.cash.toLocaleString('en-US', { maximumFractionDigits: 2 })}, leverage {+(own.lev ?? 1).toFixed(2)}x, fee {+(fee * 100).toFixed(5)}%, from Settings</div> : null}
                 {note ? <div role="status" style={{ fontSize: 13, color: 'var(--mid)' }}>{note.charAt(0).toUpperCase() + note.slice(1)}</div> : null}
               </div>
             </div>
@@ -259,40 +269,48 @@ const Optimise: Screen = ({ params }) => {
   }
 
   // ---- the result
-  const row = res.rows[sel] || res.rows[0], two = res.days.unseen > 0, label = res.keys.map(paramName).join(' and ').replace(/ and (\w)/, (_, c) => ' and ' + c.toLowerCase());
+  // a setting picked once the unseen days were on show was picked with them
+  const pick = (k: number) => { setSel(k); setPeeked(shown.has(nameOf(res))); };
+  const turnTo = (m: 'Searched' | 'Unseen') => { if (m === 'Unseen') shown.add(nameOf(res)); setMode(m); };
+  // nothing on this screen reads the unseen days until the person asks for them
+  const row = res.rows[sel] || res.rows[0], two = res.rows.some((r) => r.unseen || r.stopped), late = two && mode === 'Unseen', label = res.keys.map(paramName).join(' and ').replace(/ and (\w)/, (_, c) => ' and ' + c.toLowerCase());
+  const head = !two ? `${res.cells} tested, ${res.days.unseen > 0 ? 'no figure of the unseen days' : 'no days kept unseen'}`
+    : !late ? `${res.rows.filter((r) => r.search.net > 0).length} of ${res.cells} made money in the search`
+    : res.rows.every((r) => r.stopped) ? `${res.cells} tested, the bot stopped on the unseen days` : `${res.both} of ${res.cells} made money in both periods`;
   const text = (r: Row) => pairText(res.keys, r.params, res.numbers), tone = (x: number) => (x >= 0 ? 'var(--up)' : 'var(--dn)');
   const same = res.keys.every((k) => { const p = nums.find((q) => q.name === k); return p && Math.abs(p.value - row.params[k]) < 1e-12; });
   const use = async () => {
     setBusy(true); setFailed(null);
     try { await writeNumbers(file, row.params); setAbout(await rpc<About>('bots.describe', { file })); void reloadBot(); } catch (e) { setFailed((e as RpcError).message); } finally { setBusy(false); }
   };
-  const fig = (title: string, b: Brief | null) => (
+  const fig = (title: string, b: Brief | null, why?: string) => (
     <div style={{ padding: '14px 16px 12px', borderTop: '1px solid var(--ln)' }}>
       <div style={{ fontSize: 13, color: 'var(--mid)' }}>{title}</div>
-      <div style={{ fontSize: 58, lineHeight: 1.05, fontWeight: 650, letterSpacing: '-.045em', whiteSpace: 'nowrap', color: b ? tone(b.net) : 'var(--low)' }}>{b ? money(b.net, 0) : 'None'}</div>
+      <div style={{ fontSize: why ? 34 : 58, lineHeight: 1.05, fontWeight: 650, letterSpacing: '-.045em', whiteSpace: 'nowrap', color: b ? tone(b.net) : why ? 'var(--dn)' : 'var(--low)' }}>{b ? money(b.net, 0) : why ? 'Bot stopped' : 'None'}</div>
+      {why ? <div style={{ fontSize: 12.5, lineHeight: 1.4, color: 'var(--mid)', marginTop: 6, overflowWrap: 'anywhere' }}>Tested alone on those days, the bot stopped. {why}</div> : null}
       {b ? <div style={{ display: 'flex', gap: 18, fontSize: 12.5, color: 'var(--mid)', marginTop: 4 }}><span>Worst drop <span style={{ color: 'var(--ink)', fontWeight: 600 }}>{(b.dd * 100).toFixed(1)}%</span></span><span>Trades <span style={{ color: 'var(--ink)', fontWeight: 600 }}>{b.n}</span></span></div> : null}
     </div>
   );
   const chip = (title: string, k: number | null) => (k === null || !res.rows[k] ? null : (
-    <button type="button" onClick={() => setSel(k)} style={{ display: 'inline-flex', alignItems: 'center', gap: 8, height: 30, padding: '0 11px', border: 0, borderRadius: 8, background: sel === k ? 'var(--sel)' : 'var(--rai)', color: 'var(--mid)', font: '550 12.5px/1 var(--font)', whiteSpace: 'nowrap', pointerEvents: 'auto' }}>
+    <button type="button" onClick={() => pick(k)} style={{ display: 'inline-flex', alignItems: 'center', gap: 8, height: 30, padding: '0 11px', border: 0, borderRadius: 8, background: sel === k ? 'var(--sel)' : 'var(--rai)', color: 'var(--mid)', font: '550 12.5px/1 var(--font)', whiteSpace: 'nowrap', pointerEvents: 'auto' }}>
       {title}<span style={{ color: 'var(--ink)', fontWeight: 650 }}>{text(res.rows[k])}</span>
     </button>
   ));
-  const cols = { display: 'grid', gridTemplateColumns: 'minmax(0,1fr) 82px 78px', alignItems: 'center', padding: '0 14px', textAlign: 'right' } as const;
+  const cols = { display: 'grid', gridTemplateColumns: late ? 'minmax(0,1fr) 82px 78px' : 'minmax(0,1fr) 82px', alignItems: 'center', padding: '0 14px', textAlign: 'right' } as const;
   return (
     <>{bar}
       <main style={{ ...GRID, gridTemplateColumns: 'minmax(0,1fr) 320px' }}>
         <Card>
           <div style={{ flex: 1, position: 'relative', minHeight: 0 }}>
-            <Columns key={res.t} res={res} sel={sel} mode={mode === 'Unseen' && two ? 1 : 0} onPick={setSel} />
+            <Columns key={res.t} res={res} sel={sel} mode={late ? 1 : 0} onPick={pick} />
             <div style={{ position: 'absolute', left: 18, right: 18, top: 16, display: 'flex', alignItems: 'flex-start', pointerEvents: 'none' }}>
               <div>
-                <div style={{ fontSize: 30, fontWeight: 650, letterSpacing: '-.03em', lineHeight: 1.1 }}>{two ? `${res.both} of ${res.cells} made money in both periods` : `${res.cells} tested, no days kept unseen`}</div>
-                <div style={{ display: 'flex', gap: 6, marginTop: 12 }}>{chip('Best in the search', res.best)}{chip('Best on both', res.honest)}</div>
-                {two && res.honest !== null && res.honest !== res.best && sel === res.honest ? <div style={{ fontSize: 12.5, color: 'var(--mid)', marginTop: 8 }}>Picked with the unseen days, so for this setting they are no longer unseen</div> : null}
+                <div style={{ fontSize: 30, fontWeight: 650, letterSpacing: '-.03em', lineHeight: 1.1 }}>{head}</div>
+                <div style={{ display: 'flex', gap: 6, marginTop: 12 }}>{chip('Best in the search', res.best)}{late ? chip('Best on both', res.honest) : null}</div>
+                {two && peeked ? <div style={{ fontSize: 12.5, color: 'var(--mid)', marginTop: 8 }}>Picked with the unseen days, so for this setting they are no longer unseen</div> : null}
               </div>
               <Grow />
-              {two ? <div style={{ pointerEvents: 'auto' }}><Pills list={['Searched', 'Unseen'] as const} value={mode} onChange={setMode} h={38} onBg={mode === 'Unseen' ? 'var(--yel)' : 'var(--ink)'} onFg={mode === 'Unseen' ? '#060708' : 'var(--app)'} label="Which days" /></div> : null}
+              {two ? <div style={{ pointerEvents: 'auto' }}><Pills list={['Searched', 'Unseen'] as const} value={mode} onChange={turnTo} h={38} onBg={mode === 'Unseen' ? 'var(--yel)' : 'var(--ink)'} onFg={mode === 'Unseen' ? '#060708' : 'var(--app)'} label="Which days" /></div> : null}
             </div>
             <div style={{ position: 'absolute', left: 18, right: 14, bottom: 12, display: 'flex', alignItems: 'center', gap: 12, fontSize: 12.5, color: 'var(--mid)', pointerEvents: 'none' }}>
               <span>Height is profit per day. Drag to turn, click to pick.</span><Grow />
@@ -308,18 +326,18 @@ const Optimise: Screen = ({ params }) => {
               <div style={{ fontSize: 34, fontWeight: 650, letterSpacing: '-.03em', whiteSpace: 'nowrap' }}>{text(row)}</div>
             </div>
             {fig(`Searched, ${daysText(res.days.search)}`, row.search)}
-            {fig(two ? `Unseen, ${daysText(res.days.unseen)}` : 'Unseen', row.unseen)}
+            {late ? fig(`Unseen, ${daysText(res.days.unseen)}`, row.unseen, row.stopped) : null}
             <div style={{ padding: '12px 16px 16px' }}>
               <B2 kind="ink" icon="check" style={{ width: '100%' }} disabled={busy || same} onClick={() => void use()}>{same ? "These are the bot's numbers" : 'Use these numbers'}</B2>
               {failed ? <div role="alert" style={{ fontSize: 12, color: 'var(--dn)', marginTop: 8 }}>{failed.charAt(0).toUpperCase() + failed.slice(1)}</div> : null}
             </div>
           </Card>
           <Panel title="Best nine in the search" style={R}>
-            <div style={{ ...cols, height: 28, fontSize: 12, color: 'var(--low)', flex: 'none' }}><span style={{ textAlign: 'left' }}>Numbers</span><span>Searched</span><span>Unseen</span></div>
+            <div style={{ ...cols, height: 28, fontSize: 12, color: 'var(--low)', flex: 'none' }}><span style={{ textAlign: 'left' }}>Numbers</span><span>Searched</span>{late ? <span>Unseen</span> : null}</div>
             <div className="scroll" style={{ flex: 1 }}>
               {res.top.map((k) => { const r = res.rows[k]; return r ? (
-                <button key={k} type="button" onClick={() => setSel(k)} style={{ ...cols, height: 30, border: 0, borderTop: '1px solid var(--grid)', background: sel === k ? 'var(--sel)' : 'transparent', color: 'var(--ink)', font: '500 12.5px/1 var(--font)', width: '100%' }}>
-                  <span style={{ textAlign: 'left' }}>{text(r)}</span><span>{money(r.search.net, 0)}</span><span style={{ fontWeight: 650, color: r.unseen ? tone(r.unseen.net) : 'var(--low)' }}>{r.unseen ? money(r.unseen.net, 0) : ''}</span>
+                <button key={k} type="button" onClick={() => pick(k)} style={{ ...cols, height: 30, border: 0, borderTop: '1px solid var(--grid)', background: sel === k ? 'var(--sel)' : 'transparent', color: 'var(--ink)', font: '500 12.5px/1 var(--font)', width: '100%' }}>
+                  <span style={{ textAlign: 'left' }}>{text(r)}</span><span>{money(r.search.net, 0)}</span>{late ? <span style={{ fontWeight: 650, color: r.unseen ? tone(r.unseen.net) : 'var(--low)' }}>{r.unseen ? money(r.unseen.net, 0) : r.stopped ? 'Stopped' : ''}</span> : null}
                 </button>
               ) : null; })}
             </div>

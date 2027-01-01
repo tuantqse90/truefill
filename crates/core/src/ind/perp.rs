@@ -9,9 +9,9 @@ use crate::series::*;
 
 pub fn register(r: &mut Registry) {
     r.add("perp", "fund", "Funding rate", "funding", vec![], |d, _| vec![hs(d.ext("f"))],
-        "Over zero, longs pay shorts every hour.", Opts::new().own().mid(0.0).u("%").no_vote());
+        "Over zero, longs pay shorts, every 1 to 8 hours by venue.", Opts::new().own().mid(0.0).u("%").no_vote());
     r.add("perp", "fcum", "Funding paid", "funding_paid", vec![pf("n", "Hours", 168.0, 24.0, 720.0, 24.0)], |d, p| vec![ar(sum(&d.ext("f"), d.bars_in(p.u("n")))).c("ud")],
-        "What a long paid in the last week, in percent.", Opts::new().own().lv(&[0.0]).no_vote().u("%"));
+        "What a long paid over the hours you set, in percent.", Opts::new().own().lv(&[0.0]).no_vote().u("%"));
     // `mid` is not on this line of the reference: `combo.js` sets `IX.BY.fyr.mid = 0` when it loads, and the UI reads it.
     r.add("perp", "fyr", "Funding, yearly", "funding_yearly", vec![pf("n", "Hours", 24.0, 1.0, 168.0, 1.0)], |d, p| { let k = d.bars_a_year(); vec![ar(m1(&sma(&d.ext("f"), d.bars_in(p.u("n"))), |x, _| x * k)).c("ud")] },
         "The same rate held for a year.", Opts::new().own().lv(&[0.0]).mid(0.0).no_vote().u("%"));

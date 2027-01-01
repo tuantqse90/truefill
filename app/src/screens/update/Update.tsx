@@ -98,7 +98,7 @@ export default function Update() {
           </>
         ) : (
           <span style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 15 }}>
-            {s.error ? <><Icon n="warn" s={16} c="var(--dn)" />GitHub did not answer the last check.</> : s.checked ? <><Icon n="check" s={16} c="var(--up)" w={2.2} />Nothing newer than {s.version} is out.</> : 'Truefill has not looked yet.'}
+            {s.error ? <><Icon n="warn" s={16} c="var(--dn)" />The last check did not work.</> : s.checked ? <><Icon n="check" s={16} c="var(--up)" w={2.2} />Nothing newer than {s.version} is out.</> : 'Truefill has not looked yet.'}
           </span>
         )}
         <span style={{ fontSize: 13, color: 'var(--low)' }}>{checked}{s.error ? `: ${s.error}` : ''}</span>

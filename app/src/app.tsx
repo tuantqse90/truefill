@@ -22,7 +22,7 @@ import data from './screens/data';
 import docs from './screens/docs';
 import start from './screens/start';
 import settings from './screens/settings';
-import { MAC, TRAY } from './ui/os';
+import { HERE, MAC, TRAY } from './ui/os';
 
 const ROUTES: Route[] = [...chart, ...ind, ...combine, ...bots, ...bring, ...test, ...fill, ...paper, ...quote, ...data, ...docs, ...start, ...settings, ...update];
 know(ROUTES);
@@ -32,7 +32,7 @@ export type AppState = {
   settings: { theme: Theme; cash: number; unseen_days: number; lev: number; fees: Record<string, number>; market: { venue: string; symbol: string; tf: string }; chart: { indicators: any[]; tabs: { venue: string; symbol: string; tf: string }[]; bot: string | null }; notify: Record<string, boolean>; setup_done: boolean; [k: string]: any };
   markets_held: number; indicators: number; folder: string;
 };
-export type Venue = { id: string; name: string; timeframes: string[]; state: 'ok' | 'offline' | 'banned' | 'unknown'; checked: number | null; why: string | null; banned_until?: number | null; reach?: Record<string, number> };
+export type Venue = { id: string; name: string; timeframes: string[]; state: 'ok' | 'offline' | 'banned' | 'region' | 'unknown'; checked: number | null; why: string | null; banned_until?: number | null; reach?: Record<string, number>; /** where its past order books come from; null: it gives none */ past?: 'files' | 'chain' | null };
 type Ctx = { state: AppState; venues: Venue[]; reload: () => Promise<void>; set: (change: Record<string, unknown>) => Promise<void>; overlay: string | null; open: (o: string | null) => void };
 const AppCtx = createContext<Ctx | null>(null);
 /** The app's state (settings, venues) and the way to change settings or open an overlay ('search', 'notifications'). */
@@ -83,9 +83,9 @@ function Foot({ venues }: { venues: Venue[] }) {
   const dot = (s: Venue['state']) => (s === 'ok' ? 'var(--up)' : s === 'unknown' ? 'var(--low)' : 'var(--dn)');
   return (
     <footer style={{ height: 26, flex: 'none', display: 'flex', alignItems: 'center', gap: 18, padding: '0 16px', borderTop: '1px solid var(--ln)', fontSize: 11.5, color: 'var(--low)' }}>
-      {venues.map((v) => <span key={v.id} title={v.why || undefined} style={{ display: 'flex', alignItems: 'center', gap: 6 }}><span style={{ width: 6, height: 6, borderRadius: '50%', background: dot(v.state) }} />{v.name}{v.state === 'offline' ? ', offline' : v.state === 'banned' ? ', paused by the venue' : ''}</span>)}
+      {venues.map((v) => <span key={v.id} title={v.why || undefined} style={{ display: 'flex', alignItems: 'center', gap: 6 }}><span style={{ width: 6, height: 6, borderRadius: '50%', background: dot(v.state) }} />{v.name}{v.state === 'offline' ? ', offline' : v.state === 'banned' ? ', paused' : v.state === 'region' ? ', not in your region' : ''}</span>)}
       <span style={{ flex: 1 }} />
-      {t ? <span>Prices to {dtime(t)} UTC</span> : null}
+      {t ? <span title="Of all the markets on it, not only the one you see">Newest candle on {HERE}: {dtime(t)} UTC</span> : null}
     </footer>
   );
 }

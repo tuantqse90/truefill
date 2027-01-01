@@ -25,7 +25,8 @@ export default function Files() {
         <Card style={CARD}>
           <Ttl>Yours to take</Ttl>
           <BigRow first icon="fold" title="Every file" sub="Bots, tests and data in one folder" right={<B2 onClick={() => void folder()}>Open in {FILES}</B2>} />
-          <BigRow icon="down2" title="Export everything" sub={zip ? <span className="sel" title={zip.path}>{zip.name}, {many(zip.files, 'file')}, {bytes(zip.bytes)}</span> : 'Bots, tests and journal in one zip'}
+          <BigRow icon="down2" title="Export everything" sub={zip ? <span className="sel" title={zip.path}>{zip.name}, {many(zip.files, 'file')}, {bytes(zip.bytes)}</span>
+            : <span title="Imported candles and most recordings can not be loaded again. To move to another computer, copy the whole folder.">Bots, tests and journal, without candles and recordings</span>}
             right={zip ? <B2 onClick={() => void folder(zip.path)}>Show in {FILES}</B2> : <B2 disabled={packing} onClick={() => void exportAll()}>Export</B2>} />
           {err ? <Said>{err}</Said> : null}
         </Card>
@@ -35,6 +36,7 @@ export default function Files() {
           <BigRow icon="chart" title="Results" sub={l ? `${many(l.tests.count, 'test')}, ${bytes(l.tests.bytes)}` : ' '} />
           <BigRow icon="play" title="On paper" sub={l ? many(l.paper.count, 'bot') : ' '} right={<Open to="paper" />} />
           <BigRow icon="db" title="Market data" sub={l ? `${many(l.data.markets, 'market')}, ${bytes(l.data.bytes)}` : ' '} right={<Open to="data" />} />
+          {l?.recordings?.bytes ? <BigRow icon="layers" title="Order book recordings" sub={bytes(l.recordings.bytes)} right={<Open to="data" />} /> : null}
           {local.error ? <Said>{local.error.message}</Said> : null}
         </Card>
       </div>

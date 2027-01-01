@@ -2,7 +2,7 @@ from truefill import Bot, Param
 
 
 class FundingFade(Bot):
-    """When longs pay a lot of funding, go short for a few hours; when shorts pay, go long."""
+    """When longs pay a lot of funding, go short for eight bars; when shorts pay, go long."""
 
     market = "BTC"
     timeframe = "1h"

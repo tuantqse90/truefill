@@ -4,7 +4,7 @@
 use serde::Serialize;
 
 use crate::engine::{self, Act, Cfg, Market, Report, Size};
-use crate::ind::{num, registry, Ind, Params};
+use crate::ind::{num, registry, Ind, PVal, Params};
 use crate::Data;
 
 /// How a rule reads its indicator.
@@ -51,6 +51,8 @@ pub struct Rule {
     pub p: Params,
 }
 
+/// The bars `busy(1.5)` averages.
+const BUSY_BARS: f64 = 20.0;
 const GATES: &[&str] = &["adx", "adxw", "chop", "vhf", "natr", "bbw", "hv", "atr"];
 
 fn lv_of(id: &str) -> Option<f64> {
@@ -86,11 +88,19 @@ impl Rule {
         let way = way.unwrap_or_else(|| ways(x)[0]);
         Some(Rule { id: id.to_string(), way, lv: lv.unwrap_or_else(|| level(x, way)), p: x.defs(p) })
     }
+    /// "Busier than usual" against the average of `bars` (the volume's own number).
+    pub fn busy(times: f64, bars: Option<f64>) -> Option<Rule> {
+        let p = bars.map(|n| Params(std::collections::BTreeMap::from([("n".to_string(), PVal::Num(n))])));
+        Rule::new("volu", Some(Way::Busy), Some(times), p.as_ref())
+    }
+    fn bars(&self) -> Option<f64> { match self.p.0.get("n") { Some(PVal::Num(n)) => Some(*n), _ => None } }
     pub fn ind(&self) -> &'static Ind { registry().get(&self.id).expect("rule names a known indicator") }
     /// "RSI 14 above 50".
     pub fn say(&self) -> String {
         let x = self.ind();
-        let n = x.label(&self.p);
+        let mut n = x.label(&self.p);
+        // `read` takes the first plot. For Percent price that is the histogram, not the line its value is
+        if self.id == "ppo" && self.way != Way::Side { n.push_str(" minus its signal"); }
         match self.way {
             Way::Side => n,
             Way::Busy => format!("Volume {}x usual", num4(self.lv)),
@@ -102,7 +112,8 @@ impl Rule {
         let c = self.ind().code(&self.p);
         match self.way {
             Way::Side => format!("direction({c})"),
-            Way::Busy => format!("busy({})", num4(self.lv)),
+            // the average is written when it is not the usual one: without it the bot would trade on other bars than were tested
+            Way::Busy => match self.bars() { Some(n) if n != BUSY_BARS => format!("busy({}, {})", num4(self.lv), num4(n)), _ => format!("busy({})", num4(self.lv)) },
             w => format!("{}({c}, {})", match w { Way::Over => "above", Way::Dip => "below", Way::Gate => "at_least", _ => "at_most" }, num4(self.lv)),
         }
     }
@@ -220,12 +231,12 @@ pub fn ready_made() -> Vec<(&'static str, Vec<Rule>, &'static str)> {
     let s = |id: &str| r(id, None, None);
     vec![
         ("Trend with money behind it", vec![s("cross"), s("obv")], "Two averages pick the side. On balance volume has to agree."),
-        ("Breakout on heavy volume", vec![s("donch"), r("volu", Some(Way::Busy), Some(1.5))], "Price leaves its range while volume is 1.5 times normal."),
-        ("Trailing stop in a trend", vec![s("chand"), s("cross")], "The stop flips, and the slow trend already points there."),
+        ("Donchian and heavy volume", vec![s("donch"), r("volu", Some(Way::Busy), Some(1.5))], "Price is in the upper or lower half of its range while volume is 1.5 times normal."),
+        ("Trailing stop in a trend", vec![s("chand"), s("cross")], "The stop and the slow trend point the same way."),
         ("Two kinds of momentum", vec![s("tsi"), s("cross")], "A quick measure and a slow one say the same."),
-        ("Stretched twice", vec![r("bbp", Some(Way::Dip), Some(0.05)), r("rsi", Some(Way::Dip), Some(30.0))], "Outside the Bollinger band and RSI is low. Buys the fall."),
+        ("Stretched twice", vec![r("bbp", Some(Way::Dip), Some(0.05)), r("rsi", Some(Way::Dip), Some(30.0))], "At the edge of the Bollinger band and RSI is stretched too. Buys the fall, sells the rise."),
         ("Supertrend, confirmed", vec![s("super"), r("rsi", Some(Way::Over), Some(50.0)), r("volu", Some(Way::Busy), Some(1.5))], "Trend, momentum and volume together."),
-        ("Buy the dip in a trend", vec![s("cross"), r("rsi", Some(Way::Dip), Some(40.0))], "The trend is up and RSI has cooled off."),
+        ("Buy the dip in a trend", vec![s("cross"), r("rsi", Some(Way::Dip), Some(40.0))], "The trend is up and RSI has cooled off, or the other way round."),
         ("Bill Williams pair", vec![s("alli"), s("ao")], "Alligator is open and Awesome agrees."),
         ("Triple screen", vec![s("macd"), r("stoch", Some(Way::Dip), Some(20.0)), Rule::new("ema", Some(Way::Side), Some(0.0), Some(&Params::default().set("n", 200.0))).expect("ema rule")], "Long trend, then momentum, then a dip."),
         ("Trend, only when strong", vec![s("cross"), r("adx", Some(Way::Gate), Some(25.0))], "The filter every course teaches."),

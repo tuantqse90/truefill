@@ -112,7 +112,7 @@ export default function Docs({ query }: { query: URLSearchParams }) {
     const n = found.names.length + found.members.length;
     title = n ? `${n} for ${q.trim()}` : `Nothing for ${q.trim()}`;
     main = n ? <div>{found.members.map(({ m, t }) => <MemberRow key={t + m.name} m={m} owner={t} named />)}{found.names.map((e) => <EntryRow key={e.name} e={e} />)}</div>
-      : <Note title="No name, title or description holds that word">Try a shorter one, or look through the groups on the left.</Note>;
+      : <Note title="No name in the reference holds that word">The Guide on the left is not searched. Try a shorter word, or look there.</Note>;
   } else if (d) {
     const sec = d.guide.find((s) => s.id === at), type = at.startsWith('t:') ? d.types[at.slice(2)] : null, group = at.startsWith('g:') ? at.slice(2) : null;
     if (sec) { title = sec.title; main = <Blocks blocks={sec.blocks} />; }

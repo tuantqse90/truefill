@@ -7,20 +7,37 @@
 //! The signal of an exit is a name the author of the script gave it. It is not taken for a stop or a take: the
 //! candles tell that (`brought::judge`).
 
-use super::{cells, done, figure, when, Brought, Raw};
+use super::{cells, done, figure, from_profits, when, Brought, Raw};
 
 /// The most a side a commission can be before a profit is taken for one of a contract worth more than its price.
 const DEAR: f64 = 0.01;
 
-/// Where each figure of a line is.
-struct Cols { number: usize, kind: usize, time: usize, signal: Option<usize>, price: usize, size: usize, net: Option<usize>, fee: Option<usize> }
+/// Where each figure of a line is. `abroad`: the profit and the commission are in another money than the prices, and are left out.
+struct Cols { number: usize, kind: usize, time: usize, signal: Option<usize>, price: usize, size: usize, net: Option<usize>, fee: Option<usize>, abroad: Option<String> }
+
+const NET: [&str; 3] = ["net pnl", "net p&l", "profit"];
+
+/// The money a heading ends with, if it names one: the USDT of `price usdt` and of `net p&l usdt`.
+fn money(name: &str, want: &[&str]) -> Option<String> {
+    want.iter().find_map(|w| name.strip_prefix(w)).map(|m| m.trim().to_uppercase()).filter(|m| !m.is_empty())
+}
+
+/// A dollar is a dollar here, whichever stablecoin holds it: they are a fraction of a percent apart.
+fn dollar(m: &str) -> bool { matches!(m, "USD" | "USDT" | "USDC") }
 
 fn cols(names: &[String]) -> Result<Cols, String> {
     // a column beside its share ("Net P&L %") is never the share
     let find = |want: &[&str]| want.iter().find_map(|w| names.iter().position(|n| n.starts_with(w) && !n.ends_with('%')));
     let need = |want: &[&str], what: &str| find(want).ok_or(format!("This looks like TradingView's list of trades, but no column is the {what}. Download it again from the Strategy Tester, as a CSV."));
-    Ok(Cols { number: 0, kind: need(&["type"], "type")?, time: need(&["date and time", "date/time"], "date and time")?, signal: find(&["signal"]), price: need(&["price"], "price")?,
-        size: need(&["size (qty)", "position size (qty)", "contracts", "quantity", "qty"], "size")?, net: find(&["net pnl", "net p&l", "profit"]), fee: find(&["commission"]) })
+    let price = need(&["price"], "price")?;
+    let (mut net, mut fee) = (find(&NET), find(&["commission"]));
+    // a strategy can count in the money of the account: its profit and commission are then in that one, its prices in the chart's
+    let (chart, account) = (money(&names[price], &["price"]), net.and_then(|i| money(&names[i], &NET)).or(fee.and_then(|i| money(&names[i], &["commission"]))));
+    let abroad = chart.zip(account).filter(|(c, a)| c != a && !(dollar(c) && dollar(a)))
+        .map(|(c, a)| format!("Its prices are in {c} and its profits and fees in {a}: both figures here are by its prices, before any fee."));
+    if abroad.is_some() { (net, fee) = (None, None); }
+    Ok(Cols { number: 0, kind: need(&["type"], "type")?, time: need(&["date and time", "date/time"], "date and time")?, signal: find(&["signal"]), price,
+        size: need(&["size (qty)", "position size (qty)", "contracts", "quantity", "qty"], "size")?, net, fee, abroad })
 }
 
 /// The first line of its file, in any of its English forms.
@@ -70,14 +87,19 @@ fn trades(c: &Cols, lines: &[(usize, Vec<String>)]) -> Result<Brought, String> {
         })()));
     }
     // before 2026 the file had no commission: what a trade made less than its prices say is one, if every trade agrees
+    let mut told = false;
     if c.fee.is_none() {
         let paid = |r: &Raw| r.net.map(|n| r.side as f64 * r.q * (r.out - r.inp) - n);
         let turned = |r: &Raw| r.q * (r.inp + r.out);
         // a cent of the profit and half a unit of the size's last figure are lost to rounding
         let fair = |r: &Raw| paid(r).is_some_and(|f| f >= -0.02 - turned(r) * 1e-6 && f <= turned(r) * DEAR + 0.02);
-        if raws.iter().filter_map(|r| r.1.as_ref().ok()).all(fair) { for r in raws.iter_mut().filter_map(|r| r.1.as_mut().ok()) { r.fee = paid(r).map(|f| f.max(0.0)); } }
+        if raws.iter().filter_map(|r| r.1.as_ref().ok()).all(fair) { told = true; for r in raws.iter_mut().filter_map(|r| r.1.as_mut().ok()) { r.fee = paid(r).map(|f| f.max(0.0)); } }
     }
-    done(Some("TradingView"), raws, open, false, None)
+    done(Some("TradingView"), raws, open, false, None).map(|b| {
+        // under a thousandth of a percent it is rounding, and the strategy had no commission
+        let said = b.fee.filter(|f| told && *f > 1e-5).map(from_profits);
+        Brought { note: c.abroad.clone().or(said).or(b.note), ..b }
+    })
 }
 
 #[cfg(test)]
@@ -105,6 +127,29 @@ mod tests {
             assert_eq!((b.markets[0].symbol.as_deref(), t.side, t.inp, t.out, t.q, t.net, t.why.as_str()), (None, 1, 100.0, 102.0, 2.0, 3.798, "Close"));
             assert_eq!(t.t_out - t.t_in, 3 * HOUR);
             assert!((t.fee - 0.202).abs() < 1e-9 && (b.fee.unwrap() - 0.0005).abs() < 1e-9, "{} {:?}", t.fee, b.fee);
+            // a file with a commission is taken at its word; one without says where its fee is from
+            assert_eq!(b.note.as_deref(), (text != new).then_some("The file has no fees. What its profits are short of its prices was read as its fee: 0.05% a side."));
+        }
+    }
+
+    #[test]
+    fn a_profit_in_another_money_than_the_prices_is_left_out() {
+        // one bitcoin, 60,000 to 60,600 USDT, 0.05% a side, and an account in euros at 1.17
+        let list = |account: &str, net: f64, fee: Option<f64>| {
+            let (head, cell) = (fee.map(|_| format!(",Commission {account}")).unwrap_or_default(), fee.map(|f| format!(",{f}")).unwrap_or_default());
+            let mut b = read(&format!("Trade number,Type,Date and time,Signal,Price USDT,Size (qty),Net PnL {account},Return %{head}\n\
+                1,Exit long,2026-03-01 11:00,x,60600,1,{net},0.9{cell}\n1,Entry long,2026-03-01 08:00,go,60000,1,{net},0.9{cell}\n")).unwrap();
+            let t = b.markets.remove(0).trades.remove(0);
+            (b.fee, t.net, b.note)
+        };
+        for fee in [Some(51.54), None] {
+            let (rate, net, note) = list("EUR", 461.28, fee);
+            assert_eq!((rate, net, note.as_deref()), (None, 600.0, Some("Its prices are in USDT and its profits and fees in EUR: both figures here are by its prices, before any fee.")), "{fee:?}");
+        }
+        // the same money, and dollars in another coat
+        for account in ["USDT", "USD"] {
+            let (rate, net, note) = list(account, 539.7, Some(60.3));
+            assert!((rate.unwrap() - 0.0005).abs() < 1e-9 && net == 539.7 && note.is_none(), "{account} {rate:?} {net} {note:?}");
         }
     }
 

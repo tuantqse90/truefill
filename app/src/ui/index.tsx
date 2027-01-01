@@ -152,7 +152,7 @@ export function Note({ title, children, action, tone = 'low' }: { title: ReactNo
       <div style={{ maxWidth: 420, textAlign: 'center', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8 }}>
         <div style={{ fontSize: 15, fontWeight: 600, color: tone === 'dn' ? 'var(--dn)' : 'var(--ink)' }}>{title}</div>
         {children ? <div style={{ fontSize: 12.5, color: 'var(--mid)', lineHeight: 1.5 }}>{children}</div> : null}
-        {action ? <div style={{ marginTop: 6, display: 'flex', gap: 8 }}>{action}</div> : null}
+        {action ? <div style={{ marginTop: 6, display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: 8 }}>{action}</div> : null}
       </div>
     </div>
   );

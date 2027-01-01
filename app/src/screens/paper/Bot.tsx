@@ -18,7 +18,9 @@ import { HERE } from '../../ui/os';
 type Spread = { rank: number; lo: number; hi: number; bins: number[]; me: number; n: number; bars: number; days: number };
 type Answer = {
   now: number; bot: BotRow; started: number[]; offline: Offline | null;
-  versus: { paper: { net: number; days: number; bars: number; per_day: number | null }; test: { id: string; t: number; net: number; days: number; n: number; per_day: number | null } | null; spread: Spread | null };
+  versus: { paper: { net: number; days: number; bars: number; per_day: number | null }; test: { id: string; t: number; net: number; days: number; n: number; per_day: number | null } | null; spread: Spread | null;
+    /** No test on this bot's deposit, leverage, fee and funding: what sets its last one apart, as a sentence. */
+    differs: string | null };
   orders: FillRow[]; closed: TradeRow[]; log: [number, string][]; printed: string;
   bars: { from: number; n: number; step: number; t: number[]; o: number[]; h: number[]; l: number[]; c: number[]; eq: (number | null)[]; start: number; trades: Trade[] } | null; bars_error?: string;
 };
@@ -104,8 +106,8 @@ function Versus({ b, v }: { b: BotRow; v: Answer['versus'] }) {
     <Card style={{ flex: 'none' }}>
       <div style={{ padding: '16px 20px 0', fontSize: 14, fontWeight: 600 }}>{long ? `${long} on paper` : 'On paper'}</div>
       <div style={{ padding: '0 20px', fontSize: 60, lineHeight: 1.15, fontWeight: 650, letterSpacing: '-.05em', color: tone(b.net), whiteSpace: 'nowrap' }}>{money(b.net, 0)}</div>
-      <div style={{ padding: '6px 20px 12px', fontSize: 14, color: 'var(--mid)' }}>
-        {s ? `Better than ${Math.round(s.rank * 100)}% of ${long.replace(/s$/, '')} stretches in its test` : v.test ? 'Too short a run to place among the stretches of its test' : 'No saved test of this bot on this market to compare with'}
+      <div title={v.test ? 'A saved test with the same settings. If the code changed since, test it again to compare.' : undefined} style={{ padding: '6px 20px 12px', fontSize: 14, color: 'var(--mid)' }}>
+        {s ? `Better than ${Math.round(s.rank * 100)}% of ${long.replace(/s$/, '')} stretches in its test` : v.test ? (v.paper.bars ? 'Its test is too short, or made too little, to place this run in' : 'Placed among the stretches of its test once a bar has closed') : v.differs ?? 'No saved test of this bot on this market to compare with'}
       </div>
       {s ? (
         <>
@@ -117,7 +119,7 @@ function Versus({ b, v }: { b: BotRow; v: Answer['versus'] }) {
       ) : null}
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16, padding: '12px 20px 16px', marginTop: s ? 10 : 0, borderTop: '1px solid var(--ln)' }}>
         {day('A day on paper', v.paper.per_day, !v.paper.bars ? 'No bar has closed' : v.paper.per_day === null ? 'Less than a day so far' : `${v.paper.bars.toLocaleString('en-US')} bars`)}
-        {day('A day in its test', v.test ? v.test.per_day : null, v.test ? `${Math.round(v.test.days)} days, ${v.test.n.toLocaleString('en-US')} trades` : 'Not tested here')}
+        {day('A day in its test', v.test ? v.test.per_day : null, v.test ? `${Math.round(v.test.days)} days, ${v.test.n.toLocaleString('en-US')} trades` : v.differs ? 'Tested with other settings' : 'Not tested here')}
       </div>
     </Card>
   );
@@ -155,7 +157,7 @@ export default function Bot({ params }: { params: Record<string, string> }) {
       <B2 kind="ghost" icon="code" to={botPath(b.file, 'code')} title="The file as it is now. This paper bot runs the copy saved when it started.">Code</B2>
       <B2 kind="ghost" icon="up" onClick={() => setPub(true)} title="Its own page on getchord.xyz: the code and its paper trades from now on, for anyone to read">Publish</B2>
       {alive ? <>
-        {b.paused ? <B2 icon="play" disabled={!!busy || b.stopping} onClick={() => void act('resume', 'paper.resume')} title="It is shown bars again from the next one">Resume</B2>
+        {b.paused ? <B2 icon="play" disabled={!!busy || b.stopping} onClick={() => void act('resume', 'paper.resume')} title="It goes on from the last bar that closed. An order from that bar fills at the open of the bar now forming.">Resume</B2>
           : <B2 icon="pause" disabled={!!busy || b.stopping} onClick={() => void act('pause', 'paper.pause')} title="It is shown no new bar. What it holds keeps its stop and take.">Pause</B2>}
         <B2 icon="x" disabled={!!busy || !o || b.closing || b.stopping} onClick={() => setAsk('close')} title={o ? undefined : 'It holds nothing now'}>{b.closing ? 'Closing' : 'Close position'}</B2>
         <B2 kind="bad" icon="stop" disabled={!!busy} onClick={() => setAsk('stop')}>{b.stopping ? 'Stop now' : 'Stop bot'}</B2>
@@ -205,7 +207,7 @@ export default function Bot({ params }: { params: Record<string, string> }) {
       : none(b.bars ? 'It has not traded yet' : 'Orders show here once its first bar has closed')
   ) : tab === 1 ? (
     data.closed.length ? data.closed.map((t, i) => (
-      <div key={i} style={{ ...line, borderTop: i ? line.borderTop : 0 }} title={`${t.why === 'Stopped' ? 'Closed when the bot was stopped' : t.why === 'Stop' ? 'Closed by its stop' : t.why === 'Take' ? 'Closed by its take' : t.why === 'By hand' ? 'Closed by hand' : 'Closed by the bot'}: ${money(t.net, 2)} after fees ${money(t.fee, 2, false)} and funding ${money(-t.fund, 2)}`}>
+      <div key={i} style={{ ...line, borderTop: i ? line.borderTop : 0 }} title={`${t.why === 'Stopped' ? 'Closed when the bot was stopped' : t.why === 'Stop' ? 'Closed by its stop' : t.why === 'Take' ? 'Closed by its take' : t.why === 'By hand' ? 'Closed by hand' : t.why === 'Liquidated' ? 'Liquidated: its loss reached all of its paper money' : 'Closed by the bot'}: ${money(t.net, 2)} after fees ${money(t.fee, 2, false)} and funding ${money(-t.fund, 2)}`}>
         <span style={when}>{dtime(t.t_out)}</span><span style={{ color: t.side > 0 ? 'var(--up)' : 'var(--dn)', fontWeight: 600 }}>{t.side > 0 ? 'Long' : 'Short'}</span><span style={{ color: 'var(--mid)', fontSize: 12.5 }}>{px(t.entry)} to {px(t.exit)}</span><span style={{ flex: 1 }} /><span style={{ fontWeight: 650, color: tone(t.net) }}>{money(t.net, 0)}</span>
       </div>
     )) : none('No trade has closed yet')
@@ -241,7 +243,7 @@ export default function Bot({ params }: { params: Record<string, string> }) {
       ) : ask === 'close' ? (
         <Confirm bad={false} title={`Close what ${b.name} holds?`} yes="Close position" onNo={() => setAsk(null)} onYes={async () => { setAsk(null); await act('close', 'paper.close'); }}>{b.behind ? 'It takes in the bars it missed first. What it holds then is closed at the last close.' : `It is closed at the last close${o ? `, ${px(o.last)}` : ''}.`} The bot keeps running{b.paused ? '' : ' and may open again'}.</Confirm>
       ) : ask === 'delete' ? (
-        <Confirm title={`Delete ${b.name}?`} yes="Delete" onNo={() => setAsk(null)} onYes={async () => { setAsk(null); await act('delete', 'paper.delete', () => go('paper')); }}>Its trades and its history leave the paper account. This can not be undone.</Confirm>
+        <Confirm title={`Delete ${b.name}?`} yes="Delete" onNo={() => setAsk(null)} onYes={async () => { setAsk(null); await act('delete', 'paper.delete', () => go('paper')); }}>Its trades, its history and its copy of the code are deleted. This can not be undone. A page it has on getchord.xyz stays: take it down first, under Publish.</Confirm>
       ) : null}
     </>
   );

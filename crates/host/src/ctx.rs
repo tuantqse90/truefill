@@ -39,7 +39,12 @@ pub fn bad(message: impl Into<String>) -> Fail { Fail::new("bad_request", messag
 pub fn missing(message: impl Into<String>) -> Fail { Fail::new("not_found", message) }
 pub fn failed(message: impl Into<String>) -> Fail { Fail::new("failed", message) }
 
-impl From<std::io::Error> for Fail { fn from(e: std::io::Error) -> Fail { Fail::new("io", e.to_string()) } }
+impl From<std::io::Error> for Fail {
+    fn from(e: std::io::Error) -> Fail {
+        // 28 and 112: no room left, on a Mac or Linux and on Windows
+        Fail::new("io", if matches!(e.raw_os_error(), Some(28 | 112)) { truefill_data::DISK_FULL.to_string() } else { e.to_string() })
+    }
+}
 impl From<serde_json::Error> for Fail { fn from(e: serde_json::Error) -> Fail { Fail::new("json", e.to_string()) } }
 impl From<truefill_data::Error> for Fail {
     fn from(e: truefill_data::Error) -> Fail {
@@ -112,7 +117,7 @@ fn sum_of(d: &Data) -> u64 {
 
 impl Host {
     pub fn open(cfg: Config) -> std::io::Result<Arc<Host>> {
-        for d in ["", "data", "bots", "indicators", "tests", "paper", "cache"] { std::fs::create_dir_all(cfg.root.join(d))?; }
+        for d in ["", "data", "bots", "indicators", "tests", "paper", "cache", "kept"] { std::fs::create_dir_all(cfg.root.join(d))?; }
         let h = Arc::new(Host {
             store: Store::open(cfg.root.join("data")), jobs: Jobs::default(), workers: Workers::new(&cfg), cfg,
             open: Mutex::new(HashMap::new()), events: Mutex::new((0, VecDeque::new())), states: Mutex::new(HashMap::new()), seq: AtomicU64::new(1), notes: Mutex::new(()),
@@ -159,7 +164,12 @@ impl Host {
         // a longer timeframe built from a shorter one has no file of its own: its stamp is 0 and it is built again each time
         let stamp = self.store.stamp(&k.venue, &k.symbol, &k.tf);
         if let Some((s, sum, d)) = self.open.lock().unwrap().get(&k.id()) { if *s == stamp && stamp != 0 { return Ok((*sum, d.clone())); } }
-        let d = Arc::new(self.store.data(&k.venue, &k.symbol, &k.tf).map_err(|e| match e { truefill_data::Error::Io(_) => crate::cmd::market::not_here(k), e => e.into() })?);
+        let d = Arc::new(self.store.data(&k.venue, &k.symbol, &k.tf).map_err(|e| match e {
+            // the file is there (it has a stamp) and can not be read: a download is not what is missing
+            truefill_data::Error::Io(why) if stamp != 0 => Fail::new("io", format!("The candles of {} {} could not be read: {why}.", k.symbol, k.tf)),
+            truefill_data::Error::Io(_) => crate::cmd::market::not_here(k),
+            e => e.into(),
+        })?);
         if d.n == 0 { return Err(crate::cmd::market::not_here(k)); }
         let sum = sum_of(&d);
         self.open.lock().unwrap().insert(k.id(), (stamp, sum, d.clone()));
@@ -357,6 +367,6 @@ pub fn flag(a: &Value, k: &str) -> bool { a[k].as_bool().unwrap_or(false) }
 pub fn safe_name(name: &str, ext: &str) -> Result<String, Fail> {
     let stem = name.trim().trim_end_matches(ext);
     let ok = !stem.is_empty() && stem.len() <= 64 && stem.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') && !stem.starts_with('-');
-    if !ok { return Err(bad("a name is letters, digits, _ and -")); }
+    if !ok { return Err(bad("A name has only A to Z, digits, _ and -, at most 64 of them, and does not begin with -.")); }
     Ok(format!("{stem}{ext}"))
 }

@@ -156,12 +156,19 @@ pub fn parse(text: &str) -> Result<Read, String> {
     };
     // a bar that does not open on its timeframe's boundary is not a bar of it
     let before = bars.len();
+    let odd = bars.iter().map(|b| b.t).find(|t| t.rem_euclid(step) != 0);
     bars.retain(|b| b.t.rem_euclid(step) == 0);
     if bars.len() < before {
         skipped += before - bars.len();
         if first_bad.is_none() { first_bad = Some((0, format!("{} bars do not open on a {} boundary (UTC)", before - bars.len(), STEPS.iter().find(|s| s.1 == step).map(|s| s.2).unwrap_or("")))); }
     }
-    if bars.len() < 2 { return Err(format!("The bars do not open on {} boundaries of UTC.", STEPS.iter().find(|s| s.1 == step).map(|s| s.2).unwrap_or(""))); }
+    if bars.len() < 2 {
+        let name = STEPS.iter().find(|s| s.1 == step).map(|s| s.2).unwrap_or("");
+        let clock = |t: i64| { let m = t.div_euclid(60_000).rem_euclid(1_440); format!("{:02}:{:02}", m / 60, m % 60) };
+        let t = odd.unwrap_or(0);
+        return Err(format!("These bars open at {} UTC. A bar of {name} has to open at {}{} UTC{}.", clock(t), if tf == "1d" { "" } else { "a time like " }, clock(t.div_euclid(step) * step),
+            if tf == "1d" { ": write the date alone, without a time" } else { "" }));
+    }
     Ok(Read { repeated, changed, ..later(bars, tf, rows, skipped, first_bad, crate::ctx::now_ms())? })
 }
 
@@ -224,7 +231,7 @@ pub fn list(h: &Host) -> Value {
         // a file does not say how fine its prices are: as fine as a price of that size is usually written
         let decimals = if p >= 1000.0 { 1 } else if p >= 100.0 { 2 } else if p >= 1.0 { 3 } else if p >= 0.01 { 5 } else { 7 };
         let mut m = json!(data::Market { venue: VENUE.into(), symbol: x.symbol.clone(), name: x.symbol.clone(), price: p, change_24h: f64::NAN, volume_24h: f64::NAN,
-            funding: f64::NAN, open_interest: f64::NAN, taker_fee: f64::NAN, price_decimals: decimals, size_decimals: 3 });
+            funding: f64::NAN, open_interest: f64::NAN, taker_fee: f64::NAN, price_decimals: decimals, size_decimals: 3, stock: None });
         m["held"] = json!(held.iter().filter(|y| y.venue == VENUE && y.symbol == x.symbol).map(|y| y.tf.clone()).collect::<Vec<_>>());
         rows.push(m);
     }

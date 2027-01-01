@@ -2,7 +2,7 @@ from truefill import Bot, Param, price
 
 
 class TimeOfDay(Bot):
-    """Buy at one hour of the day (UTC) and sell a few hours later, every day. A test of whether the clock matters."""
+    """Buy at one hour of the day (UTC) and sell a few hours later, every day, on candles of 1h or shorter. A test of whether the clock matters."""
 
     market = "SOL"
     timeframe = "1h"

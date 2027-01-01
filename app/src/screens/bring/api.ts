@@ -13,10 +13,14 @@ export type Result = {
   /** Of `none`: a stop or a take OKX's price never got to, a take that was reached and not filled, one filled in part, and
    * what the test booked on all three. */
   untouched: number; unfilled: number; part: number; short: number;
+  /** Of `none`: orders larger than the whole book, and moments at which the book has a hole. */
+  thin: number; gap: number;
   delay_ms: number; rows: Row[]; from: number | null; to: number | null;
 };
 export type Brought = {
-  id: string; name: string; at: number; from: string | null; step: number | null; zoned: boolean; zone: number; zone_by: 'prices' | 'you' | null; fee: number | null; rows: number; open: number; skipped: number;
+  id: string; name: string; at: number; from: string | null; step: number | null; zoned: boolean; zone: number; zone_by: 'prices' | 'you' | null; fee: number | null;
+  /** How the file's fees and profits were read, and why no share of its profit is said to be kept: sentences of the host. */
+  note: string | null; unfit: string | null; funded: boolean; rows: number; open: number; skipped: number;
   first_bad: { line: number | null; why: string } | null; markets: { symbol: string | null; trades: number }[]; market: number; okx: string | null; okx_by: 'file' | 'name' | 'you' | null; scale: number;
   trades: number; net: number; t0: number; t1: number; result: Result | null; job: string | null;
   /** The venue whose candles the test was made of, once it was found; what only the person can say; why nothing can be priced. */
@@ -49,8 +53,8 @@ export type Sum = { n: number; net: number; fee: number; fund: number };
 /** `bring.beside`: a list beside a saved test, trade by trade (`cmd/bring/beside.rs`). */
 export type Beside = {
   id: string; name: string; from: string | null; test: string; bot: string; file: string; market: { venue: string; symbol: string; tf: string }; coin: string | null; named: boolean;
-  /** The clock the file was read on, and whether the file or its prices told it. */
-  zone: number; known: boolean;
+  /** The clock the file was read on, whether the file or its prices told it, and whether trades were checked on it. */
+  zone: number; known: boolean; checked: boolean;
   /** Every trade is off by this much: on the clock `zone` the first `same` are the same. `bar`: it is one bar of the test. */
   off: { ms: number; zone: number; same: number; bar: boolean } | null;
   /** No trade is on the same bar on any clock; from the first that differs on, all are an hour off. */
@@ -63,4 +67,4 @@ export type Beside = {
   candles: { at: number; t: number[]; o: number[]; h: number[]; l: number[]; c: number[] } | null; replay: number | null;
 };
 /** A saved test a list can be laid beside (`bring.tests`). */
-export type Saved = { id: string; file: string; name: string; market: { venue: string; symbol: string; tf: string }; net: number; n: number; t: number; t0: number; t1: number; params: Record<string, number>; percent?: string[] };
+export type Saved = { id: string; file: string; name: string; market: { venue: string; symbol: string; tf: string }; net: number; n: number; t: number; t0: number; t1: number; params: Record<string, number>; percent?: string[]; /** `net` holds the days kept unseen (`holdsUnseen`) */ unseen?: number | null; unseen_days?: number };

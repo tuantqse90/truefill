@@ -3,13 +3,17 @@
 # from the machine but glibc 2.28 (2018) or newer. In it: bin/truefill (`truefill test`, `truefill fill`), python/ (the
 # Python that runs bots, with the library in it: the command finds it beside bin/), the starter bots and a small sample.
 #
-#   sh scripts/linux_package.sh              on a Linux machine with Rust, uv, a C compiler, rsync and unzip
-#   sh scripts/linux_package.sh container    in a container of AlmaLinux 8 (glibc 2.28), from any system with Docker, then
+#   sh scripts/linux_package.sh              on a Linux machine with Rust, uv, node, a C compiler, rsync and unzip
+#   sh scripts/linux_package.sh container    in a container of AlmaLinux 8 (glibc 2.28), from any system with Docker and node, then
 #                                            tried in containers that have no Python and no Rust
 #
 # NETWORK=1 also prices a bot's trades on a real order book (a few MB of day files). Nothing is uploaded or published here.
 set -eu
 cd "$(dirname "$0")/.."
+
+# the Rust tests compare with the design's own figures, which are made here and not kept in git; the container has no node
+if command -v node >/dev/null; then node golden/export.mjs >/dev/null; fi
+[ -s golden/out/sol_h1.json ] || { echo "golden/out is missing: run node golden/export.mjs first" >&2; exit 2; }
 
 if [ "${1:-}" = container ]; then
   # the sources go in read-only and only the finished files come out
@@ -53,15 +57,7 @@ cp -a app/src-tauri/resources/python "$OUT/python"
 cp bots/*.py "$OUT/bots/"
 cp LICENSE README.md CHANGELOG.md "$OUT/"
 cp -R app/src-tauri/resources/licenses "$OUT/licenses"
-.venv/bin/python -I - crates/host/assets/sample_sol_lighter_1h.tfd "$OUT/SOL_1H.csv" <<'P'
-# the sample the app ships with, as a CSV of candles
-import sys, truefill
-s = truefill.Session.load(sys.argv[1])
-with open(sys.argv[2], "w") as f:
-    f.write("time,open,high,low,close,volume\n")
-    for t, o, h, l, c, v in zip(*(s.column(k) for k in ("time", "open", "high", "low", "close", "volume"))):
-        f.write(f"{int(t)},{float(o)!r},{float(h)!r},{float(l)!r},{float(c)!r},{float(v)!r}\n")
-P
+.venv/bin/python -I scripts/sample_csv.py crates/host/assets/sample_sol_lighter_1h.tfd "$OUT/SOL_1H.csv"
 ( cd target/linux && tar -czf "$NAME.tar.gz" "$NAME" )
 # the newest glibc anything in the folder asks for
 NEED=$(find "$OUT" -type f \( -name truefill -o -name '*.so*' -o -name 'python3*' \) -exec objdump -T {} + 2>/dev/null | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)

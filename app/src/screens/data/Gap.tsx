@@ -87,9 +87,9 @@ export default function Gap({ params }: { params: Params; query: URLSearchParams
             <span style={{ flex: 1 }} />
             <B2 icon="stop" h={50} style={{ fontSize: 17, borderRadius: 11, padding: '0 28px' }} onClick={dl.stop}>Stop</B2>
           </> : <>
-            <span style={{ fontSize: 15, color: 'var(--mid)' }}>{d.banned_until ? `${trouble(d.venue_name, { code: 'banned', detail: { until_ms: d.banned_until } })}. Nothing is asked of it until then.` : d.open === 0 ? `${d.venue_name} was asked and has no candles for ${d.count === 1 ? 'this stretch' : 'these stretches'}` : job?.state === 'cancelled' ? 'Stopped. What arrived is kept.' : ''}</span>
+            <span style={{ fontSize: 15, color: 'var(--mid)' }}>{market.venue === 'file' ? 'The file has no candles there.' : d.banned_until ? `${trouble(d.venue_name, { code: 'banned', detail: { until_ms: d.banned_until } })}. Nothing is asked of it until then.` : d.open === 0 ? `${d.venue_name} was asked and has no candles for ${d.count === 1 ? 'this stretch' : 'these stretches'}` : job?.state === 'cancelled' ? 'Stopped. What arrived is kept.' : ''}</span>
             <span style={{ flex: 1 }} />
-            {d.open === 0 ? <B2 h={50} disabled={!!d.banned_until} style={{ fontSize: 16, borderRadius: 11 }} onClick={() => void dl.start('market.fix', { market })}>Ask again</B2>
+            {market.venue === 'file' ? null : d.open === 0 ? <B2 h={50} disabled={!!d.banned_until} style={{ fontSize: 16, borderRadius: 11 }} onClick={() => void dl.start('market.fix', { market })}>Ask again</B2>
               : <B2 kind="main" h={50} disabled={!!d.banned_until} style={{ fontSize: 17, borderRadius: 11, padding: '0 40px' }} onClick={() => void dl.start('market.fix', { market })}>Fill it</B2>}
           </>}
         </div>
@@ -99,7 +99,7 @@ export default function Gap({ params }: { params: Params; query: URLSearchParams
   return (
     <>
       <DataBody />
-      <Sheet w={760} top={70} label="Fix a gap" onClose={close}>{body}</Sheet>
+      <Sheet w={760} top={70} label={market.venue === 'file' ? 'Gaps' : 'Fix a gap'} onClose={close}>{body}</Sheet>
     </>
   );
 }

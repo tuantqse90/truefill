@@ -22,12 +22,14 @@ const PAID: &str = "The figure says what the orders would have paid on OKX.";
 // The words of the app's page about what a figure is worth. Changed there and here in one commit.
 const LIGHT: &str = "Priced on OKX's book, once a second. A trade that says about can be well off, because the price ran just then. A stop gets the worse of the two books around it; a few still come out too good, others too harsh. Over many trades this mostly evens out, so trust the total more than any one trade.";
 const OWN: &str = "A report of Truefill is not compared with a venue's prices. If its test ran on another venue, the figure says what the orders would have paid on OKX.";
+const MOMENTS: &str = "A list with seconds in its times is not compared with a venue's prices. If its test ran on another venue, the figure says what the orders would have paid on OKX.";
 const FULL: &str = "Priced on OKX's full book.";
 const BY_PRICE: &str = " Your file gives no reasons, so stops, takes and sales at the close were told by their price. A few can be the wrong one.";
 const NO_FEES: &str = "The file has no fees, so none are taken.";
+const NO_FUNDING: &str = " No funding is in this figure.";
 const AHEAD: &str = "They opened or closed at a price their candle never had, so they are not priced. Your test may be reading ahead.";
 /// Why trades have no price: the host's count, the words for one, the words for more, the rest of the sentence.
-const REASONS: [(&str, &str, &str, &str); 12] = [
+const REASONS: [(&str, &str, &str, &str); 14] = [
     ("inside", "opened inside its bar", "opened inside their bars", ", by a stop or limit order. The file does not say when."),
     ("never", "has", "have", " a price its bar never had."),
     ("unknown", "gives", "give", " a reason Truefill does not know: "),
@@ -40,6 +42,8 @@ const REASONS: [(&str, &str, &str, &str); 12] = [
     ("untouched", "stop or take was", "stops or takes were", " never reached on OKX."),
     ("unfilled", "take was", "takes were", " reached and not filled."),
     ("part", "take was", "takes were", " filled only in part."),
+    ("thin", "was", "were", " larger than the whole book on OKX."),
+    ("gap", "has", "have", " a hole in the book at that moment."),
 ];
 
 pub fn days(v: &str) -> R<i64> {
@@ -137,7 +141,7 @@ fn read(ask: &Ask, want: &Want, file: &str, name: &str, text: &str, io: &mut Io,
     if b["okx"].is_null() {
         return Err(wrong(match markets.first().and_then(|m| m["symbol"].as_str()) {
             Some(s) => format!("The file says {s}. OKX has no such market. Say which: --market SOL"),
-            None => format!("{file} does not name its market. Say which: --market SOL"),
+            None => format!("{file} names no market, and there is none in capitals in its name (SOL_1H.csv). Say which: --market SOL"),
         }));
     }
     if let Some(z) = want.zone {
@@ -156,7 +160,7 @@ fn whose(ask: &Ask, id: &Value, market: &Value, days: &Value, okx: &str, io: &mu
     let off = w["off"].as_array().cloned().unwrap_or_default();
     let asked = w["asked"].as_array().into_iter().flatten().filter_map(|v| v.as_str()).collect::<Vec<_>>().join(" or ");
     Err(Stop(1, match (w["near"].as_str(), off.first()) {
-        (Some(v), Some(d)) if (off.len() as u64) < n(&w["days"]) => format!("The candles of {} are not {v}'s{}. Every day with a trade has to be, to the last digit: is the file in UTC all year, and of one venue? No figure is guessed.",
+        (Some(v), Some(d)) if (off.len() as u64) < n(&w["days"]) => format!("The candles of {} are not {v}'s{}. On every day with a trade at least 95 of 100 have to open and close at its prices, to the last digit. Is the file in UTC all year, and of one venue? No figure is guessed.",
             day(d), if off.len() > 1 { format!(", nor those of {}", plural(off.len() as u64 - 1, "more day", "more days")) } else { String::new() }),
         _ => format!("Too few candles match the prices of {asked} perpetuals of {} exactly. They are another venue's or spot prices, or their times are not UTC. No figure is guessed.", coin(okx)),
     }))
@@ -184,18 +188,20 @@ fn price(ask: &Ask, a: &Args, b: Value, candles: Option<&Value>, io: &mut Io, do
         }
         if let Some(v) = b["source"]["venue"].as_str() { say(io, j, format!("The prices are {v}'s.{}", if v == "OKX" { String::new() } else { format!(" {PAID}") })); }
         // a report of ours is not compared with a venue's prices (`own` in brought.rs), so nobody knows here which they are
-        if b["from"] == "Truefill" { say(io, j, OWN); }
+        if b["from"] == "Truefill" { say(io, j, OWN); } else if b["step"].is_null() { say(io, j, MOMENTS); }
+        // why no share of the test is said to be kept, before anything is downloaded
+        if let Some(why) = b["unfit"].as_str() { say(io, j, why); }
     }
     let (known, odd) = (n(&plan["known"]), n(&plan["odd"]));
     if known > 0 && odd * 5 > known {
-        return Err(wrong(format!("{} was not at these prices on OKX: {} of {}. Give another market (--market){}.", coin(&market), group(odd), trades(known), if own { "" } else { ", or the clock these times were written in (--zone)" })));
+        return Err(wrong(format!("{} was not at these prices on OKX: {} of {}. Give another market (--market){}.", coin(&market), group(odd), trades(known), if own || b["zoned"] == true { "" } else { ", or the clock these times were written in (--zone)" })));
     }
     if let Some(why) = b["shut"].as_str() { return Err(Stop(1, format!("These trades can't be checked. {why}"))); }
     if b["asks"].is_object() {
         let s = &b["asks"];
         let far = match (s["share"].as_f64(), n(&s["steps"])) { (Some(x), _) => format!("{}%", super::trim(x * 100.0)), (_, 1) => "one price step".into(), (_, k) => format!("{k} price steps") };
         let Some(yes) = want.slip else {
-            return Err(wrong(format!("Did your test add slippage? Every entry is {far} worse than its bar's {} on {}. If it did not, the orders filled inside their bars. Say --slippage yes or --slippage no.",
+            return Err(wrong(format!("Did your test add slippage? Nearly every entry is {far} worse than its bar's {} on {}. If it did not, the orders filled inside their bars. Say --slippage yes or --slippage no.",
                 if s["at_close"] == true { "close" } else { "open" }, b["source"]["venue"].as_str().unwrap_or("its venue"))));
         };
         b = ask("bring.set", json!({ "id": id, "slip": yes })).map_err(no)?;
@@ -226,20 +232,35 @@ fn price(ask: &Ask, a: &Args, b: Value, candles: Option<&Value>, io: &mut Io, do
 
     let job = ask("bring.start", json!({ "id": id, "days": c["days"] })).map_err(no)?;
     let done = wait(ask, job["job"].as_str().unwrap_or(""), io, &|p| Some(if p["phase"] != "book" { "laying the trades on the candles".into() } else {
-        format!("reading {}  day {} of {}  {} of {} checked{}", day(&p["day"]), n(&p["n"]) + 1, n(&p["days"]), group(n(&p["priced"])), trades(n(&p["of"])), p["left_s"].as_f64().map(|s| format!("  {} left", about(s))).unwrap_or_default())
+        format!("reading {}  day {} of {}  {} of {} priced{}", day(&p["day"]), n(&p["n"]) + 1, n(&p["days"]), group(n(&p["priced"])), trades(n(&p["of"])), p["left_s"].as_f64().map(|s| format!("  {} left", about(s))).unwrap_or_default())
     })).map_err(|(_, m)| Stop(1, m))?;
     let b = ask("bring.view", json!({ "id": id })).map_err(no)?;
     doc["fill"]["list"] = b.clone();
     doc["fill"]["run"] = done.clone();
     let r = &b["result"];
-    tell(&b, r, want.trades, io, j);
-    if !done["failed"].is_null() { return Err(Stop(1, format!("{} could not be read: {}", day(&done["failed"]["day"]), done["failed"]["message"].as_str().unwrap_or("")))); }
+    let fee = if own && a.fee.is_none() { dearer(ask, &b, &market) } else { None };
+    tell(&b, r, fee, want.trades, io, j);
+    if !done["failed"].is_null() {
+        let (on, bad) = (day(&done["failed"]["day"]), done["bad_days"].as_array().map_or(0, Vec::len));
+        let what = if bad > 1 { format!("{bad} days could not be read, the last {on}") } else { format!("{on} could not be read") };
+        return Err(Stop(1, format!("{what}: {}", done["failed"]["message"].as_str().unwrap_or(""))));
+    }
     if n(&r["priced"]) == 0 { return Err(Stop(1, "No trade has a price, so there is no figure.".into())); }
     Ok(())
 }
 
-/// The app's page of a priced list, as lines.
-fn tell(b: &Value, r: &Value, rows: bool, io: &mut Io, j: bool) {
+/// The trades of a test are priced at the fee of the test. When nobody named one, that is the fee of a CSV and not the venue's own:
+/// both are said, and how to give the venue's.
+fn dearer(ask: &Ask, b: &Value, market: &str) -> Option<String> {
+    let known = ask("market.list", json!({ "venue": "okx", "max_age": 86_400 })).ok()?;
+    let venue = known["markets"].as_array()?.iter().find(|m| m["symbol"] == market)?["taker_fee"].as_f64()?;
+    let paid = b["fee"].as_f64()?;
+    let of = |x: f64| super::trim(x * 100.0);
+    (of(paid) != of(venue)).then(|| format!("Fee {}% a side, as in the test. OKX takes {1}%: give --fee {1}%.", of(paid), of(venue)))
+}
+
+/// The app's page of a priced list, as lines. `fee`: what to say of a fee nobody named.
+fn tell(b: &Value, r: &Value, fee: Option<String>, rows: bool, io: &mut Io, j: bool) {
     let k = |x: &str| n(&r[x]);
     let out = k("left") + k("none");
     if rows {
@@ -251,6 +272,9 @@ fn tell(b: &Value, r: &Value, rows: bool, io: &mut Io, j: bool) {
     if k("priced") > 0 {
         say(io, j, format!("What a real fill leaves: {} of {} in your test, {}{}", usd(f(&r["net"])), usd(f(&r["mine"])), if out > 0 { format!("{} of {}", group(k("priced")), trades(k("priced") + out)) } else { trades(k("priced")) },
             r["kept"].as_f64().map(|x| format!(", {:.0}% kept", x * 100.0)).unwrap_or_default()));
+        // which days the figure is of: the newest first, so after a bot's test the ones kept unseen
+        if let (Some(from), Some(to)) = (r["from"].as_i64(), r["to"].as_i64()) { say(io, j, format!("These trades opened from {} to {} UTC.", &when(from)[..10], &when(to)[..10])); }
+        if let Some(l) = fee { say(io, j, l); }
         say(io, j, format!("Where it went: spread, depth {}   delay {}   stops slip {}", usd(f(&r["book"])), usd(f(&r["delay"])), usd(f(&r["stop"]))));
     }
     let short = k("untouched") + k("unfilled") + k("part");
@@ -262,7 +286,9 @@ fn tell(b: &Value, r: &Value, rows: bool, io: &mut Io, j: bool) {
     }
     if k("never") > 0 { say(io, j, format!("{} too good. {AHEAD}", plural(k("never"), "trade looks", "trades look"))); }
     if k("priced") > 0 {
-        say(io, j, format!("{}{} {} ms from order to book.{}", if k("full") == k("priced") { FULL } else { LIGHT }, if r["by_price"] == true { BY_PRICE } else { "" }, r["delay_ms"], if b["fee"].is_null() { format!(" {NO_FEES}") } else { String::new() }));
+        let fees = b["note"].as_str().or(b["fee"].is_null().then_some(NO_FEES));
+        say(io, j, format!("{}{} {} ms from order to book.{}{}", if k("full") == k("priced") { FULL } else { LIGHT }, if r["by_price"] == true { BY_PRICE } else { "" }, r["delay_ms"], fees.map(|s| format!(" {s}")).unwrap_or_default(),
+            if b["funded"] == true { "" } else { NO_FUNDING }));
     }
 }
 
@@ -298,7 +324,7 @@ mod tests {
     /// The same words about a figure's limits here and in the app.
     #[test]
     fn the_words_are_the_words_of_the_apps_page() {
-        for s in [LIGHT, FULL, OWN, BY_PRICE, NO_FEES, AHEAD, "What a real fill leaves", "Where it went", "No figure is guessed, and ", "that did not fill", "ms from order to book."] { assert!(PAGE.contains(s), "not in the app any more: {s}"); }
+        for s in [LIGHT, FULL, OWN, MOMENTS, BY_PRICE, NO_FEES, NO_FUNDING, AHEAD, "What a real fill leaves", "Where it went", "No figure is guessed, and ", "that did not fill", "ms from order to book."] { assert!(PAGE.contains(s), "not in the app any more: {s}"); }
         for (key, one, many, rest) in REASONS {
             assert!(PAGE.contains(&format!("r.{key} ? `${{one(r.{key}, '{one}', '{many}')}}{rest}")), "not in the app any more: {key}, {one}{rest}");
         }
@@ -322,7 +348,7 @@ mod tests {
     struct Fake { candles: Value, view: Value, plan: Value, done: Value, result: Value, said: RefCell<Vec<String>> }
     impl Fake {
         fn new() -> Fake {
-            let view = json!({ "id": "a1", "from": "backtesting.py", "trades": 40, "net": 1003.1, "t0": 1_794_182_400_000i64, "t1": 1_797_000_000_000i64, "skipped": 1, "first_bad": { "line": 7, "why": "its size is not a number" }, "open": 2,
+            let view = json!({ "id": "a1", "from": "backtesting.py", "step": 900_000, "trades": 40, "net": 1003.1, "t0": 1_794_182_400_000i64, "t1": 1_797_000_000_000i64, "skipped": 1, "first_bad": { "line": 7, "why": "its size is not a number" }, "open": 2,
                 "zoned": false, "zone": 420, "zone_by": "prices", "markets": [{ "symbol": "SOLUSDT", "trades": 40 }], "market": 0, "okx": "SOL-USDT-SWAP", "scale": 1.0, "fee": null, "source": { "venue": "Binance", "at_close": false }, "asks": null, "shut": null, "result": null });
             let result = json!({ "priced": 10, "none": 4, "left": 1, "mine": 900.0, "net": 700.5, "kept": 0.778, "book": -120.0, "delay": -50.0, "stop": -29.5, "about": 1, "full": 0, "by_price": true, "inside": 1, "never": 1, "no_bar": 0,
                 "closed": 0, "moved": 0, "both": 0, "maybe": 0, "beside": 0, "unknown": 1, "words": [["so: 49%", 1]], "untouched": 1, "unfilled": 0, "part": 0, "short": 33.0, "delay_ms": 100,
@@ -334,7 +360,7 @@ mod tests {
             if cmd != "job.get" { self.said.borrow_mut().push(format!("{cmd} {a}")); }
             let over = |k: &str, v: Value| { let mut x = self.view.clone(); x[k] = v; x };
             Ok(match cmd {
-                "market.list" => json!({ "markets": [{ "symbol": "SOL-USDT-SWAP" }, { "symbol": "BTC-USDT-SWAP" }] }),
+                "market.list" => json!({ "markets": [{ "symbol": "SOL-USDT-SWAP", "taker_fee": 0.0005 }, { "symbol": "BTC-USDT-SWAP", "taker_fee": 0.0005 }] }),
                 "bring.read" => self.view.clone(),
                 "bring.set" if a["okx"].is_string() => over("okx", a["okx"].clone()),
                 "bring.set" if a["slip"] == false => over("shut", json!("Then these orders filled inside their bars.")),
@@ -388,8 +414,37 @@ mod tests {
         assert!(out.contains(LIGHT) && out.contains(BY_PRICE) && !out.contains(FULL));
         assert_eq!(doc["fill"]["list"]["result"]["net"], 700.5);
         assert!(!out.contains("A report of Truefill"));
+        // an order the book could not hold is no order without a book
+        let mut h = Fake::new();
+        (h.result["none"], h.result["thin"], h.result["gap"]) = (json!(8), json!(2), json!(1));
+        let out = h.run("fill t.csv --yes").1;
+        for s in ["  2 were larger than the whole book on OKX.", "  1 has a hole in the book at that moment.", "  1 has no order book on OKX."] { assert!(out.contains(s), "{s}\n{out}"); }
+        let h = Fake::new();
         // as JSON the lines go to the messages
         assert_eq!(h.run("fill t.csv --yes --json").1, "");
+        // how the host read the fees, and why no share is kept, are the host's sentences
+        let mut h = Fake::new();
+        (h.view["fee"], h.view["note"], h.view["unfit"], h.result["kept"]) = (json!(0.0005), json!("The profit is before its fees."), json!("The two can not be compared."), Value::Null);
+        let (_, out, _, _) = h.run("fill t.csv --yes");
+        assert!(out.contains("from order to book. The profit is before its fees. No funding is in this figure.\n") && !out.contains(NO_FEES) && out.contains("10 of 15 trades\n"), "{out}");
+        assert!(out.find("The two can not be compared.").unwrap() < out.find("Newest 28 days").unwrap(), "{out}");
+        // a file with funding has it in the figure
+        h.view["funded"] = json!(true);
+        assert!(!h.run("fill t.csv --yes").1.contains(NO_FUNDING));
+    }
+
+    #[test]
+    fn a_fee_nobody_named_is_said_beside_the_venues() {
+        let mut h = Fake::new();
+        h.view["fee"] = json!(0.00028);
+        let line = "test b.py --data t.csv --fill --yes";
+        let out = h.run(line).1;
+        assert!(out.contains("10 of 15 trades, 78% kept\nFee 0.028% a side, as in the test. OKX takes 0.05%: give --fee 0.05%.\nWhere it went"), "{out}");
+        // the person named one, or the list is a file's: nothing to say
+        for line in ["test b.py --data t.csv --fill --yes --fee 0.028%", "fill t.csv --yes"] { let out = h.run(line).1; assert!(out.contains("What a real fill leaves") && !out.contains("as in the test"), "{out}"); }
+        // the venue's already
+        h.view["fee"] = json!(0.0005);
+        assert!(!h.run(line).1.contains("as in the test"));
     }
 
     /// The second reader of #899: a file can be right for its newest month and wrong before.
@@ -426,6 +481,8 @@ mod tests {
         h.done["failed"] = json!({ "day": 1_794_182_400_000i64, "message": "OKX can not be reached." });
         let (code, out, m, _) = h.run("fill t.csv --yes");
         assert!(code == 1 && out.contains("What a real fill leaves") && m == "2026-11-09 could not be read: OKX can not be reached.", "{code} {m}");
+        h.done["bad_days"] = json!([1_794_096_000_000i64, 1_794_182_400_000i64]);
+        assert_eq!(h.run("fill t.csv --yes").2, "2 days could not be read, the last 2026-11-09: OKX can not be reached.");
         h = Fake::new();
         (h.result["priced"], h.result["mine"], h.result["net"]) = (json!(0), json!(0.0), json!(0.0));
         let (code, out, m, _) = h.run("fill t.csv --yes");
@@ -447,14 +504,14 @@ mod tests {
         let mut h = Fake::new();
         h.view["asks"] = json!({ "steps": null, "share": 0.0005, "at_close": false });
         let (code, _, m, _) = h.run("fill t.csv --yes");
-        assert!((code, h.did("bring.start")) == (2, 0) && m == "Did your test add slippage? Every entry is 0.05% worse than its bar's open on Binance. If it did not, the orders filled inside their bars. Say --slippage yes or --slippage no.", "{m}");
+        assert!((code, h.did("bring.start")) == (2, 0) && m == "Did your test add slippage? Nearly every entry is 0.05% worse than its bar's open on Binance. If it did not, the orders filled inside their bars. Say --slippage yes or --slippage no.", "{m}");
         assert_eq!((h.run("fill t.csv --yes --slippage yes").0, h.did("bring.start")), (0, 1));
         let (code, _, m, _) = h.run("fill t.csv --yes --slippage no");
         assert!((code, h.did("bring.start")) == (1, 1) && m.starts_with("These trades can't be checked. Then these orders"), "{m}");
 
         h = Fake::new();
         (h.view["okx"], h.view["markets"]) = (Value::Null, json!([{ "symbol": null, "trades": 40 }]));
-        assert_eq!((h.run("fill t.csv").0, h.run("fill t.csv").2.as_str()), (2, "t.csv does not name its market. Say which: --market SOL"));
+        assert_eq!((h.run("fill t.csv").0, h.run("fill t.csv").2.as_str()), (2, "t.csv names no market, and there is none in capitals in its name (SOL_1H.csv). Say which: --market SOL"));
         assert!(h.run("fill t.csv --market DOGE").2.contains("OKX has no perpetual market named DOGE."));
         for w in ["btc", "BTC/USDT", "BTC-USDT-SWAP"] { h.run(&format!("fill t.csv --market {w}")); assert_eq!(h.said.borrow().iter().rev().find(|s| s.starts_with("bring.set")).unwrap(), r#"bring.set {"id":"a1","okx":"BTC-USDT-SWAP"}"#, "{w}"); }
 
@@ -467,6 +524,9 @@ mod tests {
         h = Fake::new();
         (h.view["from"], h.view["source"]) = (json!("Truefill"), Value::Null);
         assert!(h.run("fill t.csv").1.contains("A report of Truefill is not compared with a venue's prices."));
+        // so are times that stand on no bar
+        (h.view["from"], h.view["step"]) = (Value::Null, Value::Null);
+        assert!(h.run("fill t.csv").1.contains(MOMENTS));
         h = Fake::new();
         h.view["markets"] = json!([{ "symbol": "SOL/USDT", "trades": 30 }, { "symbol": "BTC/USDT", "trades": 10 }]);
         let (code, _, m, _) = h.run("fill t.csv");
